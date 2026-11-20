@@ -139,3 +139,63 @@ test("attach: 等待快照期间用户已切走 → 不画、不开流", async (
   assert.deepEqual(calls, []);
   assert.equal(r.skipped, true);
 });
+
+// ---------------- 补发定性（bootVerdict）----------------
+// 这几条对应真实踩过的两个反向 bug：
+//   A) 快照接管画出的回合被误判成"过期" → 反复切会话闪一下、按钮回发送；
+//   B) 反过来：从回合中段断线、补发只有尾巴时，一个已结束的回合被当成仍在跑。
+
+const V = (over) => T.bootVerdict({
+  caughtUp: { running: false },
+  localStreaming: true,
+  activeTurnMid: "um-r3",
+  completedMids: new Set(),
+  sawTurnStart: true,
+  ...over,
+});
+
+test("bootVerdict: 服务端仍在跑且有回合身份 → 保持生成中", () => {
+  const v = V({ caughtUp: { running: true, user_mid: "um-r3" } });
+  assert.equal(v.action, "running");
+});
+
+test("bootVerdict: 服务端在跑但本地挂着别的回合 identity 也不清掉本地（以服务端为准）", () => {
+  const v = V({ caughtUp: { running: true, user_mid: "um-other" } });
+  assert.equal(v.action, "running");
+});
+
+test("bootVerdict: 服务端在跑而本地没挂 → 也要接上（刷新/换标签页）", () => {
+  const v = V({ caughtUp: { running: true, user_mid: "x" }, localStreaming: false });
+  assert.equal(v.action, "running");
+});
+
+test("bootVerdict: 服务端已无回合、补发完整覆盖本回合 → 正常收尾（不是中断）", () => {
+  const v = V({ caughtUp: { running: false, user_mid: "um-r3" } });
+  assert.equal(v.action, "settle");
+});
+
+test("bootVerdict: 服务端已无回合、时间线证实本回合结束 → 正常收尾", () => {
+  const v = V({ caughtUp: { running: false, user_mid: null }, completedMids: new Set(["um-r3"]) });
+  assert.equal(v.action, "settle");
+});
+
+test("bootVerdict: 服务端已无回合、补发为中段且没看到 turn_start → 不擅断（等后续事件）", () => {
+  const v = V({ caughtUp: { running: false, user_mid: null, mid_turn_start: true }, sawTurnStart: false });
+  assert.equal(v.action, "none");
+});
+
+test("bootVerdict: 服务端已无回合、本回合从没在补发里出现结局 → 判断线中断", () => {
+  const v = V({ caughtUp: { running: false, user_mid: null, mid_turn_start: false } });
+  assert.equal(v.action, "interrupt");
+});
+
+test("bootVerdict: 本地没有进行中回合 → 什么都不做", () => {
+  const v = V({ localStreaming: false, activeTurnMid: null, caughtUp: { running: false } });
+  assert.equal(v.action, "none");
+});
+
+test("bootVerdict: 坏 caught_up 不抛，按'无进行中回合'处理", () => {
+  const v = V({ caughtUp: null });
+  assert.equal(v.action, "interrupt");
+  assert.equal(V({ caughtUp: undefined, localStreaming: false }).action, "none");
+});

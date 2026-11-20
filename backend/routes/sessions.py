@@ -402,10 +402,11 @@ class SessionRoutes:
             self.wfile.write(sse_frame(None, {"type": "caught_up", "running": bus.running,
                                               "started_at": bus.round_started_at,
                                               # 本回合的 user_mid：客户端据此判断"补发段里的
-                                              # 这一回合是不是我已经按快照画好的那个"——
-                                              # 否则会把它当成"服务端已在跑、本地却挂着生成中"
-                                              # 的过期回合，误判为中断并复位（实测反复切会话闪掉）。
-                                              "user_mid": (live.user_mid if live else None)}))
+                                              # 这一回合是不是我已经按快照画好的那个"。
+                                              "user_mid": (live.user_mid if live else None),
+                                              # 补发起点是否落在回合中段：中段补发看不到
+                                              # turn_start，客户端不能据此断言"这轮已结束"。
+                                              "mid_turn_start": bus.replay_starts_mid_turn(position)}))
             while True:
                 try:
                     item = sub.get(timeout=15)

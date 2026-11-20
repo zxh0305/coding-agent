@@ -276,6 +276,32 @@ class SessionEvents:
 
     # ---------- 断线补发计划 ----------
 
+    def replay_starts_mid_turn(self, position: int | None) -> bool:
+        """补发的第一条事件会不会落在**回合中段**（缺 turn_start）？
+
+        这是客户端判断"我手里这个进行中回合到底是不是服务端那个"的关键：
+          · 补发从 turn_start 或其之前开始 → 客户端能看到这段补发的起点，
+            自己就能定性；
+          · 补发从回合中间开始（环形缓冲把 turn_start 挤掉了，或客户端从
+            回合中途断线）→ 客户端看到的只是一段没有开头的尾巴，**不能**
+            据此断定"服务端这轮已经结束"。
+        无进行中回合时恒为 False（那时补发给的是历史尾巴，与"在跑的回合"无关）。
+
+        与 replay_plan 共用同一把锁与同一套边界判断，保证两者结论一致。
+        """
+        with self._lock:
+            cur = self._seq
+            oldest = self._buffer[0][0] if self._buffer else None
+            if not self.running or self._round_seq is None or oldest is None:
+                return False
+            if position is None:
+                # 新观看者：从回合开头补；turn_start 已被挤出时才是"中段"
+                return oldest > self._round_seq
+            start = position + 1
+            start = (min(start, self._round_seq) if oldest <= self._round_seq
+                     else max(start, oldest))
+            return start > self._round_seq
+
     def replay_plan(self, position: int | None) -> tuple[str, list[tuple[int, dict]]]:
         """计算补发计划。position = 客户端已看到的最大 seq（None = 全新
         观看者，什么都没看过，历史由分页接口负责）。返回 (模式, 事件列表)：

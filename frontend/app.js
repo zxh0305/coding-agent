@@ -2758,22 +2758,26 @@ function finishBoot(caughtUp) {
       }
     }
     const srvStart = Number(caughtUp && caughtUp.started_at) * 1000;
-    if (caughtUp && caughtUp.running === true) {
+    // 补发里是否出现了 turn_start：有 = 客户端亲眼看到某轮从哪儿开始，足以自行定性
+    // 结局；没有 = 只拿到一段"尾巴"，那就不许断言"这轮结束了"（见 bootVerdict）。
+    const sawTurnStart = segments.some((seg) => seg.events[0]?.evt.type === "turn_start");
+    const verdict = TurnSnapshot.bootVerdict({
+      caughtUp,
+      localStreaming: streaming,
+      activeTurnMid,
+      completedMids: historyCompletedMids,
+      sawTurnStart,
+    });
+    if (verdict.action === "settle") {
+      // 服务端这一轮已经结束了（补发段完整覆盖到 turn_end）：走正常收尾，
+      // 不能按"断线中断"处理——那会绕过已读标记与桌面通知。
+      applyRoundEndActions(endRound(refreshTurnState(), "normal"));
+    } else if (verdict.action === "interrupt") {
+      finalizeInterruptedRound();
+    } else if (verdict.action === "running") {
+      // 服务端仍在跑：确认生成中，并按服务端给出的回合起点续算计时。
       if (srvStart > 0 && !qStart) qStart = srvStart;
       setStreaming(true);
-    } else if (caughtUp && caughtUp.running === false && streaming) {
-      // 补发段完整包含了一整轮、而这一轮正是本地按快照画好的（caught_up.user_mid
-      // 与 activeTurnMid 相同）：说明"本地在跑"是过期的判断——服务端这一轮已结束，
-      // 走正常收尾。注意不能只看 historyCompletedMids：快照接管路径画的回合没有
-      // 经历 turn_start 落库，那份集合里没有它。
-      if (activeTurnMid && caughtUp.user_mid && caughtUp.user_mid === activeTurnMid) {
-        applyRoundEndActions(endRound(refreshTurnState(), "normal"));
-      } else if (activeTurnMid && historyCompletedMids.has(activeTurnMid)) {
-        applyRoundEndActions(endRound(refreshTurnState(), "normal"));
-      } else if (activeTurnMid || !myNonce) {
-        // A local optimistic submission with no turn_start is still awaiting acceptance.
-        finalizeInterruptedRound();
-      }
     }
   } finally {
     finishingBoot = false;

@@ -222,6 +222,47 @@ class TurnEndpointTest(unittest.TestCase):
         self.assertIn("state", body)
 
 
+class ReplayMidTurnTest(unittest.TestCase):
+    """replay_starts_mid_turn：补发起点是否落在回合中段。
+
+    这是"客户端能不能据此断言本回合已结束"的唯一依据：
+      · 补发从 turn_start 或更早开始 → 客户端看得见开头，自己就能定性；
+      · 只给了一段没有开头的尾巴 → 不能断言（否则会把还在跑的回合掐掉）。
+    """
+
+    def bus_in_turn(self, before=3):
+        bus = SessionEvents(buffer_size=6)
+        for i in range(before):
+            bus.publish({"type": "tool_result", "name": f"old{i}"})   # 回合之前的旧事件
+        bus.publish({"type": "turn_start", "user_mid": "um", "started_at": time.time()})
+        bus.publish({"type": "round", "round": 1})
+        return bus
+
+    def test_new_viewer_with_turn_start_in_buffer_is_not_mid(self):
+        bus = self.bus_in_turn()
+        self.assertFalse(bus.replay_starts_mid_turn(None))
+
+    def test_reconnect_from_mid_turn_is_not_mid(self):
+        bus = self.bus_in_turn()
+        # 客户端在回合进行中见过 round 之后断线：从回合内续补，能看到后续事件
+        self.assertFalse(bus.replay_starts_mid_turn(bus.current_seq))
+
+    def test_turn_start_pushed_out_of_buffer_is_mid(self):
+        bus = self.bus_in_turn()
+        for i in range(10):   # 环形缓冲只有 6 条：turn_start 会被挤掉
+            bus.publish({"type": "answer_delta", "text": str(i)})
+        self.assertTrue(bus.replay_starts_mid_turn(None), "新观看者从头补也补不到 turn_start")
+        self.assertTrue(bus.replay_starts_mid_turn(0), "老锚点已被挤出：只能给尾巴")
+
+    def test_no_turn_running_is_never_mid(self):
+        bus = SessionEvents()
+        bus.publish({"type": "answer_delta", "text": "x"})
+        self.assertFalse(bus.replay_starts_mid_turn(None))
+        bus.publish({"type": "turn_start", "user_mid": "um", "started_at": time.time()})
+        bus.publish({"type": "turn_end", "user_mid": "um"})
+        self.assertFalse(bus.replay_starts_mid_turn(None))
+
+
 class PermissionPendingListTest(unittest.TestCase):
     def test_pending_list_is_read_only_snapshot(self):
         from permissions import PermissionGate

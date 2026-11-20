@@ -108,7 +108,7 @@ delta 归并规则：`answer_delta` 带 `mid` → 归并进同一气泡；`reaso
 
 | type | 载荷 | 要点 |
 |---|---|---|
-| `caught_up` | `{running, started_at, user_mid}` | 补发完成。`running: false` 而前端仍挂在生成中 → 回合死于断线间，提示重发。`user_mid` 是服务端**当前**进行中回合的输入 mid（无则在跑字段为 null）：前端据此识别"我正在渲染的这轮"是否就是服务端那一轮 |
+| `caught_up` | `{running, started_at, user_mid, mid_turn_start}` | 补发完成。`running: false` 而前端仍挂在生成中 → 回合死于断线间，提示重发。`user_mid` 是服务端**当前**进行中回合的输入 mid（无则在跑字段为 null）：前端据此识别"我正在渲染的这轮"是否就是服务端那一轮。`mid_turn_start`：补发起点落在回合中段（看不到 `turn_start`）时为 true——此时客户端**不能**据此断言"该回合已结束"，否则会把还在跑的回合掐掉 |
 | `resync` | `{current_seq}` | 补不齐（§5）：客户端全量刷新后以 current_seq 为锚重连 |
 
 ## 5. 补发规则（replay_plan）

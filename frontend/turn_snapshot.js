@@ -116,7 +116,57 @@ const TurnSnapshot = (() => {
     return { skipped: false, snap: normalize(snap) };
   }
 
-  return { STATES, normalize, planApply, withRunningTrace, statusLabel, attach };
+  /**
+   * 补发定性：拿到 caught_up 之后，本地"正在跑"的那个回合到底该收尾、继续，还是判中断。
+   *
+   * 这是"切回进行中回合"误判的最后一道关。以前只看两个本地旗标：
+   *   caughtUp.running === false 且 本地 streaming → 判"回合死在了断线期间"
+   * 但快照接管路径画的回合没有走 turn_start 落库，`historyCompletedMids` 里没有它，
+   * 于是反复切会话会把它误判成过期回合、闪一下再复位。反过来也有坑：如果只信
+   * "本地有某个在跑的回合"，那么客户端从回合中段断线、补发只给了一段没开头的
+   * 尾巴时，就会把一个**已经结束**的回合当成仍在跑（生成中永远不消失）。
+   *
+   * 所以判断必须同时用上服务端给的两条事实（caught_up）：
+   *   running        —— 服务端此刻是否有回合在跑
+   *   user_mid       —— 那是哪一轮（本前端是否正在渲染它）
+   *   mid_turn_start —— 补发起点是否落在回合中段（看不到 turn_start，不可据此断言结局）
+   *
+   * @returns {{action: "running"|"settle"|"interrupt"|"none", reason: string}}
+   *   running   服务端仍在跑 → 保持生成中，计时以服务端起点为准
+   *   settle    服务端没有在跑、且本地这一轮已被补发/时间线证实结束 → 走正常收尾
+   *   interrupt 服务端没有在跑、本地这一轮没有在补发里出现完整结局 → 判断线中断
+   *   none      本地本来就没挂着生成中：什么都不做
+   */
+  function bootVerdict({ caughtUp, localStreaming, activeTurnMid, completedMids, sawTurnStart }) {
+    const cu = caughtUp && typeof caughtUp === "object" ? caughtUp : {};
+    const local = Boolean(localStreaming);
+    if (cu.running === true) {
+      // 服务端在跑：本地没挂生成中也要接上（换了标签页/刚刷新）；
+      // 本地已挂且指向同一回合则保持不动——重画会闪。
+      if (!local) return { action: "running", reason: "服务端仍在跑，本地未挂生成中" };
+      if (activeTurnMid && cu.user_mid && activeTurnMid !== cu.user_mid) {
+        return { action: "running", reason: "服务端已在跑更新的回合，以服务端为准" };
+      }
+      return { action: "running", reason: "本地正在渲染同一回合" };
+    }
+    if (!local) return { action: "none", reason: "本地没有进行中的回合" };
+    // 服务端没有在跑的回合，但本地仍挂在生成中：必须决定它是"已结束"还是"中断了"。
+    if (cu.mid_turn_start === true && !sawTurnStart) {
+      // 补发只给了中段的尾巴：看不到结局，不能断言。让事件流/下一次恢复来定，
+      // 宁可短暂多显示一会儿"生成中"，也不要把一个还在跑的回合掐掉。
+      return { action: "none", reason: "补发为中段，结局未知：等后续事件" };
+    }
+    if (activeTurnMid && cu.user_mid && activeTurnMid === cu.user_mid) {
+      // 补发段完整覆盖了这一轮（含 turn_end）：是本地判断过期了，正常收尾。
+      return { action: "settle", reason: "补发段显示本回合已结束" };
+    }
+    if (activeTurnMid && completedMids && completedMids.has(activeTurnMid)) {
+      return { action: "settle", reason: "时间线里本回合已完成" };
+    }
+    return { action: "interrupt", reason: "服务端无进行中回合，本回合未见结局" };
+  }
+
+  return { STATES, normalize, planApply, withRunningTrace, statusLabel, attach, bootVerdict };
 })();
 
 if (typeof module === "object" && module.exports) module.exports = { TurnSnapshot };
