@@ -5,34 +5,10 @@ const $ = (id) => document.getElementById(id);
 const chatEl = $("chat");
 const inputEl = $("input");
 
-// ---------- 设备模式（桌面 / 手机） ----------
-// 判定逻辑与 html[data-mode] 由 mode.js 负责（<head> 里先于本文件同步加载，
-// 保证首帧渲染就带对模式），这里只读，不重复判定规则。
-function isMobileMode() {
-  const m = document.documentElement.dataset.mode;
-  if (m) return m === "mobile";
-  return window.CodingAgentMode ? window.CodingAgentMode.isMobile() : window.innerWidth <= 720;
-}
-
-// 输入框提示语随模式切换：手机没有 Shift 键，写"Shift+Enter 换行"只会让人困惑
-const INPUT_PLACEHOLDER = {
-  desktop: "输入问题或任务，Enter 发送（Shift+Enter 换行）",
-  mobile: "输入问题或任务，点发送",
-};
-function applyPlaceholder() {
-  if (!inputEl) return;
-  const composer = document.querySelector(".composer");
-  inputEl.placeholder = composer?.classList.contains("archived-locked")
-    ? "该任务已归档（只读），恢复后可继续对话"
-    : composer?.dataset.loading === "true"
-      ? "正在加载对话，可以先输入，加载完成后发送"
-      : composer?.dataset.streaming === "true"
-        ? "继续输入以排队后续修改"
-        : INPUT_PLACEHOLDER[isMobileMode() ? "mobile" : "desktop"];
-}
-applyPlaceholder();
-document.addEventListener("modechange", applyPlaceholder);
-
+// 应用级共享状态。R2 拆文件前这些声明挂在「设备模式」节顶部，那段搬去
+// device_mode.js 后它们留在这里继续当门面——currentSession 是全文件最热的读取点
+// （100+ 处），下次拆分也只把"读它的叶子模块"改成注入 getter，变量本身留在这。
+// 注意：删本节里任何一行之前先 grep，单测和静态检查都发现不了缺声明（只用真机会炸）。
 let messageSkillRequest = 0, messageSkillTrigger = null, messageSkillBody = "";
 let messageSkillRetry = null;
 let executionPhase = "";
@@ -42,27 +18,6 @@ let sessionViewVersion = 0; // Invalidates asynchronous work when the chat view 
 let currentSession = null;   // 当前任务（会话）id；null = 将开新任务
 let streaming = false;       // 正在生成回答：此时发送按钮变身停止按钮（由 turn_start/turn_end 事件驱动）
 
-// ---------- 卡住自证 ----------
-// 传输层有 seq 补发与重连，但「什么都没来」和「来得很慢」在界面上长得一样。
-// 记录最近一次收到任何 SSE 事件的时刻，超过阈值就把状态条换成「仍在等待 N 秒」，
-// 让「假死」变成可解释的等待，而不是一个转不完的圈。
-// 阈值与判定逻辑在 stall_watch.js（可被 node --test 覆盖），这里只持有状态
-const STALL_HINT_SECONDS = window.StallWatch?.STALL_HINT_SECONDS ?? 45;
-let lastEventAt = Date.now();    // 最近一次收到 SSE 事件的时间戳（ms）
-let stallTimer = null;           // 流式期间的秒数刷新定时器
-
-function idleSeconds() {
-  return window.StallWatch ? window.StallWatch.idleSeconds(Date.now(), lastEventAt) : 0;
-}
-
-// 流式期间每秒刷新一次状态条，让「已 N 秒」会走；结束即停，不空转。
-function syncStallTimer() {
-  if (streaming && !stallTimer) {
-    stallTimer = setInterval(() => refreshConversationHeader(), 1000);
-  } else if (!streaming && stallTimer) {
-    clearInterval(stallTimer); stallTimer = null;
-  }
-}
 let contextWindow = 262144;  // 上下文容量显示上限（/api/config 提供）
 let usageNow = null;         // 最近一次 usage 事件（含上下文构成）
 
@@ -173,6 +128,61 @@ async function api(path, options = {}) {
 // Markdown 渲染引擎在 md.js（marked+DOMPurify+hljs，加载顺序见 index.html）；
 // 这里只保留调用方。小工具（格式化/JSON 美化等）继续在本文件。
 
+// ---------- 拆出去的模块：委托与装配 ----------
+// R2 拆文件第 1 步。以下四类东西搬到了独立模块，但在本文件里**保持同名**，
+// 其余几百处调用点一行都不改；后续步骤再逐块改成显式依赖。
+//
+//   device_mode.js     isMobileMode / INPUT_PLACEHOLDER（模块级全局）；applyPlaceholder（委托）
+//   stall_runtime.js   STALL_HINT_SECONDS / lastEventAt / idleSeconds（全局绑定，无需委托）
+//   bubble_actions.js  wrapWithActions / copyText / copyIdentifier / makeCopyBtn
+//   drafts.js          saveDraft / restoreDraft / DRAFT_NEW
+//
+// 为什么用委托而不是一次性改名：这些名字在本文件里出现 100+ 次，一次改完的
+// diff 没法 review，回归也看不出哪一处是真错。分步走，每步只引入一类新依赖。
+//
+// 为什么放进 DOMContentLoaded：四个模块里有定义期副作用（copy-session-id 的点击
+// 绑定、输入框的 input 监听）。脚本本来就在 </body> 前执行、元素已存在，但那样
+// 只是"碰巧能跑"——包一层把"依赖 DOM 就绪"变成显式契约。此时 boot() 尚未调用，
+// 因此这里也刻意不建模型、不发请求。
+
+// 流式期间每秒刷新一次状态条，让「已 N 秒」会走；结束即停，不空转。
+// 计时器句柄归 stall_runtime.js 所有（它同时持有 lastEventAt，两者生命周期绑定）。
+function syncStallTimer() {
+  if (window.StallRuntime) window.StallRuntime.syncStallTimer(streaming, refreshConversationHeader);
+}
+
+// 被抽出模块的导出：闭包里持有，再赋给同名绑定（全局函数声明可以整体重赋值）。
+let wrapWithActions = null, copyText = null, copyIdentifier = null, makeCopyBtn = null;
+let saveDraft = null, restoreDraft = null;
+let applyPlaceholder = null;     // 由 device_mode.js 提供（见 wireExtractedModules）
+let DRAFT_NEW = "__new__";       // 新任务占位 id，语义与 drafts.js 一致
+
+function wireExtractedModules() {
+  // 顺序：设备模式（只读 DOM）→ 草稿（绑输入框）→ 气泡动作条（绑会话 ID 按钮）。
+  // 三者互不依赖，顺序只决定谁先挂监听，不改行为。任何一步失败只影响自己的功能：
+  // 装不上气泡动作条不该连带草稿失效（反过来也一样）。
+  const tryWire = (name, fn) => {
+    try { return fn(); } catch (e) {
+      console.error(`[app] 模块装配失败：${name}`, e);
+      return null;
+    }
+  };
+  const device = tryWire("device_mode", () => window.createDeviceMode?.({ $ }));
+  applyPlaceholder = device?.applyPlaceholder || null;
+  const drafts = tryWire("drafts", () => window.createDrafts({
+    inputEl, currentSession: () => currentSession, saveAttachDraft, restoreAttachDraft,
+  }));
+  if (drafts) { ({ saveDraft, restoreDraft } = drafts); DRAFT_NEW = drafts.DRAFT_NEW; }
+  const bubbles = tryWire("bubble_actions", () => window.createBubbleActions({
+    $, toast, currentSession: () => currentSession,
+  }));
+  if (bubbles) ({ wrapWithActions, copyText, copyIdentifier, makeCopyBtn } = bubbles);
+  // applyPlaceholder 会被多个延迟回调调用，且可能早于本函数执行；调用点一律用
+  // 可选调用（applyPlaceholder?.()），装配失败时只是不刷新提示语，不炸回调链。
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wireExtractedModules);
+else wireExtractedModules();
+
 // 复制按钮用的「消息原文」登记表：Markdown 定稿（renderIntoBubble）会把气泡
 // 子节点整体重建，之后再想从 DOM 拼回带换行的原文已经不可能——所以在构造/
 // 定稿的时刻把原文存进来，📋 点击时取。key 是气泡节点，节点移除后自动回收。
@@ -200,71 +210,6 @@ function renderIntoBubble(el, text) {
   el.classList.add("md");
   el.replaceChildren(renderMarkdown(text));
   msgRawText.set(el, text);  // 定稿才登记：流式期间的半截话不值得复制
-}
-
-// ---------- 气泡动作条：📋 复制 / ✏️ 回退编辑 ----------
-
-// 气泡 + 动作条打包成一组：悬停组内任意位置（包括气泡与按钮之间的空隙）
-// 动作条都保持可见，不会在鼠标从气泡移向下排按钮的半路消失。组是普通
-// 纵向容器，内部元素各自的 align-self 不受影响，布局与气泡直挂等价。
-function wrapWithActions(bubbleEl, actionsEl) {
-  const group = document.createElement("div");
-  group.className = "msg-group";
-  // 对齐方向记在组上（用户消息的动作条靠右、助手靠左），CSS 不必用 :has 反查
-  if (bubbleEl.classList.contains("user")) group.classList.add("is-user");
-  group.appendChild(bubbleEl);
-  group.appendChild(actionsEl);
-  return group;
-}
-
-// 剪贴板：优先 async API；非 https 环境（局域网手机访问 http://ip:端口）
-// 没有 navigator.clipboard，退回 execCommand——两条路都失败才算失败。
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch (e) {
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand("copy");
-      ta.remove();
-      return ok;
-    } catch (e2) {
-      return false;
-    }
-  }
-}
-
-async function copyIdentifier(label, id) {
-  if (!id) { toast("这条需求尚未获得 ID，请在发送开始后重试"); return; }
-  const ok = await copyText(id);
-  toast(ok ? `已复制${label}` : "复制失败：浏览器拒绝了剪贴板访问", ok ? "success" : "error");
-}
-
-$("copy-session-id").addEventListener("click", () => {
-  const sid = currentSession;
-  if (sid) void copyIdentifier("会话 ID", sid);
-});
-
-// 📋 复制按钮：复制一条消息的原文（助手=Markdown 源码，用户=输入原文）。
-// 点击后短暂变 ✅/❌ 给个反馈，再弹 toast 兜底说明。
-function makeCopyBtn(rawText) {
-  const btn = document.createElement("button");
-  btn.className = "msg-copy";
-  btn.textContent = "📋";
-  btn.title = "复制原文";
-  btn.addEventListener("click", async (e) => {
-    e.stopPropagation();
-    const ok = await copyText(rawText);
-    btn.textContent = ok ? "✅" : "❌";
-    setTimeout(() => { btn.textContent = "📋"; }, 1200);
-    toast(ok ? "已复制到剪贴板" : "复制失败：浏览器拒绝了剪贴板访问", ok ? "success" : "error");
-  });
-  return btn;
 }
 
 // ---------- 贴底滚动（stick-to-bottom，全局统一规则） ----------
@@ -1095,7 +1040,7 @@ async function newTask(presetProject = null) {
   historyCompletedMids = new Set();
   historyMids = new Set();
   // presetProject = 项目组头「＋」传入的绝对路径：新建即绑定该项目
-  saveDraft(currentSession);   // 离开当前会话前存草稿
+  saveDraft?.(currentSession);   // 离开当前会话前存草稿
   closePicker();
   currentSession = null;
   setComposerArchived(false);
@@ -1122,7 +1067,7 @@ async function newTask(presetProject = null) {
   rebuildRail();       // 新任务时间线为空：导航条收起
   renderQueueBar();    // 队列条属于上一个任务：这里隐藏（消息保持排队，切回时接着发）
   restoreQueue(null);
-  restoreDraft(null);  // 新任务自己的草稿位（__new__）
+  restoreDraft?.(null);  // 新任务自己的草稿位（__new__）
   window.SkillUI?.startProject(presetProject);
   resetDocsPanel();    // 新任务态：收起文档栏并清空内容
   loadDocsList();      // 新任务态：文档计数清零
@@ -1146,38 +1091,6 @@ async function newTask(presetProject = null) {
   refreshGitChip();    // 分支徽章随项目预选立即更新（新任务态也能显示目标项目的分支）
   await loadSessions();  // 重新拉取列表：旧任务仍显示，只是没有选中项；首条消息后新任务才出现
 }
-// ---------- 输入框草稿：按会话归属 ----------
-// 输入框与附件托盘都是全局唯一的 DOM/内存状态，切换会话时若不处理，A 会话打的字、
-// 挂的图会原样留在框里、看起来像"被带到了 B 会话"（截图里的 image.png 就是这么来的）。
-// 文本草稿按会话 id 存 localStorage；附件是内存对象（含 base64，动辄几 MB），
-// 写 localStorage 会撑爆配额，所以按会话 id 存在内存表里，随会话切换存/取。
-// 新任务用 __new__ 占位，语义与文本草稿一致。
-const DRAFT_NEW = "__new__";
-const draftKey = (sid) => `draft_${sid || DRAFT_NEW}`;
-
-function saveDraft(sid) {
-  const text = inputEl.value;
-  if (text) localStorage.setItem(draftKey(sid), text);
-  else localStorage.removeItem(draftKey(sid));  // 空草稿不留残留，避免下次误恢复
-  if (window.SkillUI) SkillUI.saveDraft(sid);
-  window.ConversationInputsUI?.save(sid);
-  saveAttachDraft(sid);                          // 附件与文本同一归属，一起存
-}
-
-function restoreDraft(sid) {
-  inputEl.value = localStorage.getItem(draftKey(sid)) || "";
-  if (window.SkillUI) SkillUI.restoreDraft(sid);
-  window.ConversationInputsUI?.restore(sid);
-  restoreAttachDraft(sid);                       // 并恢复该会话自己的附件托盘
-}
-
-// 边打字边存草稿：防抖 300ms，避免每个按键都写 localStorage。
-let draftTimer = null;
-inputEl.addEventListener("input", () => {
-  clearTimeout(draftTimer);
-  draftTimer = setTimeout(() => saveDraft(currentSession), 300);
-});
-
 // ---------- 会话缩略导航条（minimap rail） ----------
 // 只画【用户提问】：条目来自服务端返回的全量 user_index（mid+ord），因此进入
 // 会话即显示整个会话的提问分布，不受"时间线只加载最近 N 条"的窗口限制。
@@ -1438,7 +1351,7 @@ function setHistoryLoading(loading) {
   document.querySelector(".composer").dataset.loading = String(loading);
   chatEl.setAttribute("aria-busy", String(loading));
   $("send").disabled = !streaming && (chatLoading || workspacePending || currentSessionArchived);
-  applyPlaceholder(); refreshConversationHeader();
+  applyPlaceholder?.(); refreshConversationHeader();
 }
 
 function setComposerArchived(archived) {
@@ -1452,7 +1365,7 @@ function setComposerArchived(archived) {
   input.placeholder = archived
     ? "该任务已归档（只读），↩ 恢复后可继续对话"
     : INPUT_PLACEHOLDER[isMobileMode() ? "mobile" : "desktop"];
-  applyPlaceholder(); refreshConversationHeader();
+  applyPlaceholder?.(); refreshConversationHeader();
 }
 
 // 切会话的对外入口：只负责兜住异常，实现在 doSwitchSession。
@@ -1472,7 +1385,7 @@ async function doSwitchSession(id, forceReload) {
   window.ProjectContextUI?.close();
   const viewVersion = ++sessionViewVersion;
   const isCurrentView = () => currentSession === id && sessionViewVersion === viewVersion;
-  saveDraft(currentSession);     // 离开前：把输入框内容存进旧会话的草稿
+  saveDraft?.(currentSession);     // 离开前：把输入框内容存进旧会话的草稿
   // 【必须先关旧流，再清界面】下面 loadHistoryPage() 是 await（一次历史请求），
   // 期间如果旧会话的 es 还活着，它推来的 answer_delta 会被 applyEvent 直接画进
   // 刚清空的聊天区——实测：切到一个正在长篇输出的会话，新会话视图里会出现
@@ -1495,7 +1408,7 @@ async function doSwitchSession(id, forceReload) {
   welcome();
   railItems = [];                 // 上一个会话的提问索引作废
   rebuildRail();                  // 时间线已清空：导航条随之收起（等历史装载后再出现）
-  restoreDraft(id);              // 进入后：载入该会话自己的草稿（不串到别的会话）
+  restoreDraft?.(id);              // 进入后：载入该会话自己的草稿（不串到别的会话）
   histOldestOrd = null;
   histHasMore = false;
   historyCompletedMids = new Set();
@@ -1686,7 +1599,7 @@ const blocksRenderer = window.CodingAgentRenderBlocks.createRenderer({
       "以下是上次检查输出，仅作为排查证据。\n<check_output>\n" +
       (check.output || "无输出") + "\n</check_output>";
     inputEl.value += (inputEl.value ? "\n\n" : "") + prompt;
-    saveDraft(currentSession);
+    saveDraft?.(currentSession);
     inputEl.focus();
     inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
     toast("已放入输入框，确认后发送");
@@ -2304,7 +2217,7 @@ function buildUserBubble(text, atts, skills = [], mid = null, instruction = text
   // 构造时不知道，所以不能在渲染期绑定。动作条在气泡下方，不再叠在文字上。
   const actions = document.createElement("div");
   actions.className = "msg-actions";
-  actions.appendChild(makeCopyBtn(text || ""));
+  actions.appendChild(makeCopyBtn?.(text || "") ?? document.createTextNode(""));
   const copyId = document.createElement("button");
   copyId.type = "button";
   copyId.className = "copy-requirement-id";
@@ -2313,7 +2226,7 @@ function buildUserBubble(text, atts, skills = [], mid = null, instruction = text
   copyId.setAttribute("aria-label", "复制需求 ID");
   copyId.addEventListener("click", () => {
     const id = copyId.closest(".msg-group")?.querySelector('[data-role="user"]')?.dataset.mid || mid;
-    void copyIdentifier("需求 ID", id);
+    void copyIdentifier?.("需求 ID", id);
   });
   actions.appendChild(copyId);
   if (instruction?.trim() && instruction !== "（仅附件）" && !(atts?.length && instruction.startsWith("[附件] ")) && !instruction.startsWith("用户附带了以下文件：\n\n### 附件文件：")) {
@@ -2328,7 +2241,7 @@ function buildUserBubble(text, atts, skills = [], mid = null, instruction = text
   edit.textContent = "✏️";
   edit.title = "退回到这一轮重新编辑";
   actions.appendChild(edit);
-  return wrapWithActions(div, actions);
+  return wrapWithActions ? wrapWithActions(div, actions) : div;
 }
 
 function userBubble(text, atts, mid, skills = [], references = []) {
@@ -3385,7 +3298,7 @@ function onSSEEvent(e) {
   let evt;
   try { evt = JSON.parse(e.data); } catch { return; }
   // 任何事件（含心跳 caught_up）都算「后端还活着」：卡住自证看的是这个时间戳。
-  lastEventAt = Date.now();
+  noteEventActivity();
   const seq = e.lastEventId ? Number(e.lastEventId) : null;
   if (seq != null && !Number.isNaN(seq) && currentSession) {
     // 续存"看过的最新 seq"：页面随时刷新都能以它续接。合帧写（见 noteSeq）
@@ -4578,8 +4491,8 @@ function finalizeAnswer(el, text, mid) {
   // 答案下方挂 📋 复制动作条（与用户气泡的 ✏️ 条同一套悬停交互）
   const actions = document.createElement("div");
   actions.className = "msg-actions";
-  actions.appendChild(makeCopyBtn(text));
-  const group = wrapWithActions(el, actions);
+  actions.appendChild(makeCopyBtn?.(text) ?? document.createTextNode(""));
+  const group = wrapWithActions ? wrapWithActions(el, actions) : el;
   // 【归属】这个答案属于当前回合（用户发的那条提问）。session-level-model 之后
   // 模型跟会话走，这里记的是"哪一问的答案"，用于把答案锚定在本回合之内——
   // 回合进行中用户还能继续提问（steer 插入），那些气泡直接 append 到 chatEl
@@ -5224,7 +5137,7 @@ function setStreaming(on) {
   streaming = on;
   // 进入流式时把「最近事件时刻」重置为现在：否则上一回合结束到本回合开始之间的
   // 空闲时间会立刻被算成本回合的静默，一进流式就误报「仍在等待」。
-  if (on) lastEventAt = Date.now();
+  if (on) noteEventActivity();
   syncStallTimer();   // 流式期间每秒刷新状态条；结束时停，避免空闲空转
   window.ConversationInputsUI?.sync();
   const btn = $("send");
@@ -5241,7 +5154,7 @@ function setStreaming(on) {
     : on
       ? "继续输入以排队后续修改"
       : "输入问题或任务，Enter 发送（Shift+Enter 换行）";
-  applyPlaceholder(); refreshConversationHeader();
+  applyPlaceholder?.(); refreshConversationHeader();
   // 任务清单跟随任务状态：生成中自动展开常驻（清单随 todo_update 实时刷新）。
   if (on) {
     todoAutoOpened = true;
@@ -5542,7 +5455,7 @@ async function send() {
   renderAttachTray();            // 写回会话槽，若带着刚发出的附件存，它们会留在
                                  // __new__ 槽里，之后开任何新会话都会被恢复出来
   clearTimeout(draftTimer);      // 已发出：取消待写的防抖存盘
-  saveDraft(currentSession);     // 并立即清掉该会话草稿（此刻输入框/托盘已空 → 删除）
+  saveDraft?.(currentSession);     // 并立即清掉该会话草稿（此刻输入框/托盘已空 → 删除）
 
   if (item.delivery === "steer") { pendingQueue.push(item); renderQueueBar(); dispatchNextQueued(); return; }
 
@@ -5744,7 +5657,7 @@ function renderQueueBar() {
       }
       renderAttachTray();
       if (!currentSession) { pendingProjectPath = item.chosenPath || null; loadWorkspace(); }
-      saveDraft(currentSession);
+      saveDraft?.(currentSession);
       await Outbox.remove(item);
       inputEl.focus();
       dispatchNextQueued();
@@ -5870,7 +5783,7 @@ async function performSend(item) {
       currentSession = data.session_id;
       if (lastSent?.nonce === item.nonce) lastSent.sessionId = currentSession;
       if (window.SkillUI) SkillUI.adoptSession(currentSession);
-      localStorage.removeItem(draftKey(null));  // 新任务已实体化：清掉 __new__ 草稿位
+      localStorage.removeItem(`draft_${DRAFT_NEW}`);  // 新任务已实体化：清掉 __new__ 草稿位
       openEvents(currentSession);  // 立刻接事件流：turn_start 可能已在缓冲里等着补发
       loadWorkspace();             // 新任务按用户默认解析了自己的工作区，工具栏对齐
       loadAttachments();           // 新任务的附件计数（刚发送的附件此时已落盘）
@@ -5910,7 +5823,7 @@ bind("message-skill-close", "click", () => closeMessageSkill(true));
 bind("message-skill-retry", "click", () => messageSkillRetry?.());
 bind("message-skill-copy", "click", async () => {
   const request = messageSkillRequest;
-  const copied = await copyText(messageSkillBody);
+  const copied = await (copyText ? copyText(messageSkillBody) : false);
   if (request === messageSkillRequest) $("message-skill-status").textContent = copied ? "已复制指令" : "复制失败，请选择文字后复制";
 });
 $("message-skill-popover").addEventListener("toggle", e => {
@@ -7697,10 +7610,10 @@ async function copyCurrentDoc() {
       await navigator.clipboard.write([item]);
       ok = true;
     } else {
-      ok = await copyText(doc.content);
+      ok = copyText ? await copyText(doc.content) : false;
     }
   } catch (e) {
-    ok = await copyText(doc.content);
+    ok = copyText ? await copyText(doc.content) : false;
   }
   setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
   if (btn) {

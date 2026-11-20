@@ -31,3 +31,12 @@ jobs:
           node-version: "22"
       - name: 前端单元测试
         run: node --test frontend/*.test.mjs
+      # 真机冒烟：单测与语法检查都看不见「承重全局被连同所在分节一起删掉」这类回归
+      # （R2 拆文件时踩过一次：页面照常打开，但所有事件处理器 ReferenceError）。
+      # 在副本库上起临时服务，用 Chromium 加载页面并 eval 每个承重全局的 typeof。
+      - name: 安装真机冒烟依赖
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: 前端真机冒烟（加载即无异常）
+        run: python frontend/app_boot_smoke.py

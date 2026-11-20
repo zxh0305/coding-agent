@@ -597,6 +597,14 @@
   <script src="md.js"></script>
   <!-- 卡住自证：静默超阈值时把状态条换成「仍在等待 N 秒」（纯展示，有单测） -->
   <script src="stall_watch.js"></script>
+  <!-- R2 拆文件（第 1 步）：从 app.js 搬出的四个模块。都导出 create* 工厂，
+       app.js 在 DOMContentLoaded 时调用它们并把结果挂回同名全局。
+       这里用**经典脚本**（不是 type="module"）：模块里没有 import/export，
+       且 app.js 目前仍是经典脚本，混用两种脚本类型会引入时序差异。 -->
+  <script src="stall_runtime.js"></script>
+  <script src="device_mode.js"></script>
+  <script src="drafts.js"></script>
+  <script src="bubble_actions.js"></script>
   <script src="blocks.js"></script>
   <script src="render_blocks.js"></script>
   <!-- 回合状态机与排队队列的纯逻辑（有单测：queue_state.test.mjs）。

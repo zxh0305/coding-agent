@@ -1,0 +1,298 @@
+# 大规模重构：技术栈、框架与设计
+
+> 调研日期 2026-11-20。本文是 `docs/framework-analysis-2026-10.md` 的续篇——那份回答"要不要上框架"，
+> 这份回答"如果要重构得稳、用得顺，技术栈和架构该长成什么样"。
+>
+> 所有版本号与仓库事实均于 2026-11-20 从官方仓库、npm/PyPI 注册表、二进制产物现场取证；
+> 二手来源与未核实项在文末「不确定性」中单列。
+
+---
+
+## 0. 结论
+
+1. **不换技术栈主干。** 2026 年抽样 15 个 coding agent（Codex / Claude Code / Gemini CLI / Qwen Code / Aider /
+   OpenHands / Amp / Crush / opencode / goose / Cline / Roo / Continue / Zed），**没有任何一个改用 agent 框架**，
+   全部自研 harness。Python 后端 + 浏览器前端不是短板——OpenHands 至今就是 Python SDK + HTTP 契约 + React 画布。
+2. **"稳定"的行业配方是四件事**：显式回合状态 + 可回放的事件日志 + 前后端共用契约 + 大规模回归。
+   本项目四件已全部具备（后端 1028 测 / 前端 139 测全绿、`contracts/events.py`、`turn_state.py`、SSE seq 补发）。
+   **剩下的空间在第五件：模块边界。**
+3. **"流畅"的全部故障集中在"切回进行中回合"这一条路径上。** 62 个 fix 中至少 11 条属于它
+   （双过程卡、快照不被消费、停止按钮停在发送态、trace 快照节流、计时不停走……），而且 HEAD 仍在改同一块。
+   这是本项目唯一高频、可复现、且仍在出错的抱怨类别。
+4. **重构的正确形态是"按已有测试基线切模块"，不是换语言/换框架/换前端"重写。** 三条主线：
+
+   | 优先级 | 做什么 | 为什么是它 | 量级 |
+   |---|---|---|---|
+   | **R1** | 后端：`agent.py` 把"回合状态机"抽成纯函数式 reducer | 回合进行中状态是唯一需要跨"进程重启/前端刷新/并发控制"的一致性对象 | 2–3 天 |
+   | **R2** | 前端：`app.js` 8381 行按现有 42 个分节切成 ES Module（原生，无构建） | 唯一在持续长胖、且出 bug 最多的文件；单个 `let` 全局有 127 个 | 3–5 天 |
+   | **R3** | 前端：把"进行中回合"改成服务端快照驱动的幂等投影 | 11 条 fix 的同一个根因：前端靠本地旗标猜回合状态 | 3–4 天 |
+   | 可选 R4 | 虚拟列表（原生 IntersectionObserver 或引入 TanStack Virtual） | 长会话（1000+ 消息）才需要；当前不是高频抱怨 | 1–2 天 |
+   | 暂缓 | React/Solid 重写、Rust/Go 后端、ACP 协议、Electron 壳 | 成本数百小时，稳定性收益在 R1–R3 完成后接近 0 | — |
+
+5. **"借库不借框架"继续成立，但可以松一点**：pydantic（工具 schema 校验）、uv（环境）、
+   TanStack Virtual（虚拟列表）这三个是"单点侵入、可单独撤掉"的，符合 09-25 定下的依赖原则。
+   LangGraph / Pydantic AI / OpenAI Agents SDK / Claude Agent SDK 继续不碰——理由见 §3。
+
+---
+
+## 1. 本项目现状（2026-11-20 实测）
+
+| 维度 | 数值 | 备注 |
+|---|---|---|
+| 后端 Python | 20,876 行（业务代码，不含 tests/manual） | 标准库 + playwright/pymysql/cryptography |
+| 最大文件 | `db.py` 2865、`agent.py` 2432、`memory.py` 1348、`permissions.py` 1022、`llm_client.py` 1005 | |
+| 前端 | `app.js` 8381 行，共 42 个 `// ----------` 分节；另有 21 个小模块；`style.css` 3206 行 | 无构建，`<script>` 顺序加载，全局命名空间 |
+| 后端测试 | **1028 个用例全绿**（72 s） | `python3 -m unittest discover -s tests -t .` |
+| 前端测试 | **139 个用例全绿** | `node --test frontend/*.test.mjs` |
+| 架构门禁 | 已存在（`tests/test_architecture.py`，R1–R4 分层 + import 环） | 分层已经在守，缺的是"文件内部"的边界 |
+| 稳定性设施 | 13/14 项已完成（`docs/stability-plan-and-status.md`） | 唯一未做：3-4 拆文件 |
+| 提交 / 修复 | 331 提交 / 62 个 `fix` | |
+| 改动热点 | `frontend/app.js` 201 次、`style.css` 123、`index.html` 71、`backend/app.py` 69、`db.py` 57、`agent.py` 57 | |
+| 工具面 | 24 个工具 schema | 浏览器 6 + 数据库 4 + 文件 6 + 其它 8 |
+
+**判断**：这不是一个"要推倒重来"的代码库，而是一个**质量已过线、但内部边界被规模压穿**的代码库。
+`app.js` 单文件 8381 行、127 个顶层 `let`、201 次被改动，是它自己最大的稳定性风险。
+
+---
+
+## 2. 行业参照：市面稳定运行的 coding agent 长什么样
+
+### 2.1 技术栈抽样（2026-11-20 实测）
+
+| 产品 | 语言/运行时 | UI | 通信 | 持久化 | 用 agent 框架吗 |
+|---|---|---|---|---|---|
+| OpenAI Codex | **Rust**（codex-rs，约 170 crate；`tui`/`app-server`/`rollout`/`exec-server`） | ratatui TUI | app-server（JSONL 协议，TS SDK 是 spawn CLI 的薄封装） | SQLite + JSONL rollout，item 带 ordinal | 否 |
+| Claude Code | TypeScript 源码，**Bun 编译**成原生二进制（产物取证） | 终端 | 内部 | 内部 | 否（对外只给 Agent SDK） |
+| Gemini CLI | TS / Node | Ink（React 19） | 另有 A2A server、ACP、MCP | — | 否 |
+| Qwen Code | Gemini CLI fork，已扩多端 + channels | Ink | A2A / ACP | — | 否 |
+| Aider | Python | rich/prompt-toolkit | 无 | git 回滚 | 否（维护停滞） |
+| **OpenHands** | **Python SDK** + HTTP | **React 19 + TanStack Virtual + zustand** | REST / WS，OpenAPI 生成 TS client | 事件流 | 否 |
+| opencode | Bun / TS（Effect） | **Solid**（TUI=OpenTUI） | 本地 server + **SSE** | SQLite（drizzle） | 否 |
+| goose | Rust | Electron + React 19 | **ACP** | sqlx | 否 |
+| Crush | Go（Bubble Tea） | TUI | 无 | SQLite（sqlc） | 否 |
+| Cline | TS（VS Code 扩展，另有 CLI/SDK） | React webview | gRPC + protobuf | — | 否 |
+| Continue | TS | React + Redux | — | — | 仅用 AI SDK 做 provider |
+| Zed | Rust | GPUI | **ACP** | sqlez | 否 |
+
+### 2.2 五个可迁移的模式
+
+**① 回合状态是服务端的"事实"，客户端只做投影。**
+Codex 用 `rollout` 模块持久化每个 item 的 ordinal，回放与续接都用它；opencode 用 `Bus` + `EventFeed`
+把事件流作为 UI 的唯一数据源；OpenHands 用 Action/Observation 事件流。**没有一家让前端自己维护
+"这一回合跑到哪了"。** 本项目的 `turn_state.py` 已经落了库，但前端仍在 `app.js` 顶层维护
+`streaming` / `chatLoading` / `executionPhase` / `sessionViewVersion` 等旗标——这就是 11 条 fix 的根。
+
+**② 前端本地服务器 + 事件流是主流，且用 SSE 不是问题。**
+opencode 用 SSE、OpenHands 用 WS、goose 用 axum+ws。不是"必须换 WebSocket"。
+本项目的 seq 补发 + resync 设计在这个抽样里属于优等生，不需要动。
+
+**③ 前后端之间用"生成的类型"，而不是手抄字段名。**
+OpenHands 的链路是 `SDK → OpenAPI → typescript-client → Agent Canvas`。本项目已有
+`contracts/events.py → frontend/events.schema.json → event_contract.test.mjs`，**同一条思路，已做完**。
+
+**④ 前端框架选型跟"流式"关系不大，跟"团队规模/更新频率"关系大。**
+React 主导（6/12），Solid 只有 opencode 一家。Vercel AI SDK 文档反而在教用户对流式更新做
+`throttle: 50`、用 `smoothStream` 做字符级节流——**证明即使上了 React，流式抖动仍然要手工调**。
+换句话说：**框架不解决流式稳定性，节流与幂等投影才解决。**
+
+**⑤ 单二进制分发是 2026 的"分发"趋势，不是"稳定性"趋势。**
+Claude Code / Amp / opencode 都用 Bun 编译成原生二进制，Codex 用 Rust。这是为了安装体验；
+本项目是单机甲自用 + 浏览器，分发不是痛点。
+
+---
+
+## 3. 为什么仍然不上框架（更新后的证据）
+
+10-08 那份分析的四条结论在 2026-11-20 依然成立，且新增三条硬证据：
+
+- **样本扩大后反例依然是 0**：15 个产品里没有一个在 2026 年采用 LangGraph / Pydantic AI /
+  OpenAI Agents SDK / Google ADK / Mastra / Claude Agent SDK / Temporal / Inngest。
+- **框架的卖点（持久状态、中断恢复）本项目已有**：`turn_state.py` 落库、`permissions.py` 的 ask/wait/resume、
+  `db.py` 的会话增量落盘、`crash_tail.py` 的崩溃尾配平。上框架意味着**双写**（框架 checkpoint + 自己的库表）。
+- **框架碰不到这项目最烂的那层**：62 个 fix 里，`app.js` 被改 201 次。LangGraph 一行 JSDOM 都不管。
+
+**如果哪天要接框架，唯一值得考虑的位置是 `executor.py` → Temporal**（把"长时 bash / 浏览器会话 /
+多步骤验证"变成可恢复的工作流）。当前单机场景用不上，列在此处仅备忘。
+
+**明确仍然不做**（与 09-25 定位修正、09-29 多 agent 定论一致）：monorepo / Electron / React 重写 /
+RPC 框架 / SSH 远程 / supervisor-swarm 多 agent 协作。
+
+---
+
+## 4. 重构设计
+
+### R1（后端，优先级最高）· 回合状态机抽成纯 reducer
+
+**问题**：`agent.py:_run()` 240 行、12 层缩进、内含 `for` 重试、预算延长、压缩重来、
+收尾轮复用流、子代理派生——回合状态散落在实例字段 `self._round`、`self._completion_final`、
+`self._budget_remind_rounds` 和局部变量里。`turn_state.py` 已经在**观察**这些迁移并告警，
+但它不是**驱动**这些迁移的那一个。
+
+**目标形态**（借鉴 Codex `rollout` 与 LangGraph 的 reducer 思想，但只取 reducer，不取图）：
+
+```
+backend/turns/
+  state.py      TurnState (frozen dataclass) + TurnEvent (联合类型)
+  reducer.py    reduce(state, event) -> state     ← 纯函数，零 IO
+  effects.py    reduce 返回的副作用意图列表（调 LLM / 跑工具 / 落库 / 发事件）
+  engine.py     执行 effects、把结果转回 TurnEvent、循环
+```
+
+**关键约束**：
+- `reducer.py` 必须**零 import**（不碰 llm/db/tools），这样它可以用几百个事件序列做性质测试。
+- 现存的 `turn_state.py` 从"事后断言"升级为"reducer 的唯一出口"——两者合并，不新增第二套状态定义。
+- `_run()` 变成 `for event in engine.run(...)`，每个 `yield` 点对应当前代码里的一处 `_trace()` 或落库点。
+
+**验收**：
+- `test_turn_machine.py` / `test_reconstruction.py` / `test_crash_tail.py` 全绿且**不用改断言**（它们锁的是行为）。
+- 新增：给定任意事件序列，`replay(events)` 得到的最终 `TurnState` 与在线 reducer 一致（回放不变量，扩展自 `test_reconstruction.py`）。
+- `agent.py` 降到 ~1500 行以内。
+
+**为什么不更早做**：这是唯一会让你"不能随时回退一个版本"的改动。必须有 R1 之前先冻结一版 tag。
+
+---
+
+### R2（前端，3-4-5 天）· `app.js` 按现有分节切成 ES Module
+
+**现状**：单文件 8381 行、42 个分节、127 个顶层 `let`。已有 21 个小模块（`blocks.js`、`render_blocks.js`、
+`queue_state.js`…）证明"拆出来"这条路在本项目是走得通的，只是最核心那一大块没拆。
+
+**目标形态**（原生 ES Module，`<script type="module">`，**仍然零构建**）：
+
+```
+frontend/
+  core/        bus.js（事件订阅）  state.js（可订阅状态容器）  api.js  dom.js
+  ui/          theme · sessionList · composer · permissions · contextMeter · git · browserPanel …
+  render/      history.js  live.js  timeline.js  subagent.js  blocks.js  render_blocks.js
+  features/    drafts · attachments · queue · models · skills · memory · databases  （已存在，迁入）
+  app.js       ≈ 150 行装配根：new Store() → 订阅 → 挂载各模块
+```
+
+**拆分顺序**（按"危险度低 → 高"，每一步单独提交、单独跑 139 个前端测试）：
+
+1. 纯 UI 面板（主题、侧栏、Git 浮窗、浏览器面板、文档栏、记忆面板）——不碰消息状态。
+2. 输入层（草稿、附件、发送与排队）——`outbox.js`/`queue_state.js` 已经拆过一部分。
+3. 渲染层（历史回放、实时流、timeline、子代理）——**最后做，因为它是 bug 集中区**。
+4. 事件流（SSE 接线）——只剩订阅与分发。
+
+**迁移规则**（避免"拆了但更乱"）：
+- 顶层 `let` 逐个搬进一个**显式的 `Store`**（`state.js`：`get/set/subscribe`），不允许用 ES Module 的
+  `export let` 做活绑定替代（那是把全局变量换个写法）。
+- 所有跨模块调用改成**显式 import**；禁止继续在 `window` 上挂。
+- 每个搬迁的模块补一个 `*.test.mjs`（现有 `node --test` 模式不用改）。
+- `index.html` 只保留 `<script type="module" src="app.js">`，加载顺序问题消失。
+
+**验收**：`app.js` < 200 行；顶层 `let` 归零；139 → 180+ 前端用例；`event_contract.test.mjs` 不变绿。
+
+#### 实施进度 · 2026-11-20
+
+| 批次 | 内容 | 状态 |
+|---|---|---|
+| 工具 | `frontend/view_sections.mjs`：把某节预览成模块视图，用词法器识别外部依赖（字符串/注释/属性名不算），并报告"剩余文件仍引用的符号" | ✅ |
+| 1-a | 卡住自证状态 → `stall_runtime.js`（含计时器，app.js 只传 streaming 与刷新回调） | ✅ |
+| 1-b | 设备模式 → `device_mode.js`（`applyPlaceholder` 定义期有副作用，做成工厂） | ✅ |
+| 1-c | 气泡动作条 / 剪贴板 → `bubble_actions.js` | ✅ |
+| 1-d | 输入框草稿 → `drafts.js` | ✅ |
+| 1-e | 真机冒烟 `frontend/app_boot_smoke.py` | ✅ |
+| 2+ | 输入层 / 渲染层 / 事件流拆分 | ⬜ |
+
+**本批踩到的坑，写下来给后面几批用**：
+
+1. **静态检查会漏"整段连同声明一起删除"**。删设备模式那节时把 `let currentSession` 一起删了，
+   所有单测、`node --check` 全绿——因为读取点都在别的分节里。只有真机 `ReferenceError`
+   才暴露。所以每批必须跑 `app_boot_smoke.py`，它会在页面里 eval 每个承重全局的 `typeof`。
+2. **`const` 绑定在全局词法环境里不能被重赋值**，`let` 可以。委托 `const f` 到模块导出会抛
+   `TypeError: Assignment to constant`，改成 `let`。
+3. **经典脚本的顶层函数声明不会出现在 `globalThis` 上**，但会被 `typeof` 看到；
+   所以"在 window 上找模块"类检查要覆盖三种：全局对象属性、顶层 `typeof`、函数声明。
+4. **装配时机**：模块里的定义期副作用（`$("copy-session-id").addEventListener`）依赖 DOM。
+   统一在 `DOMContentLoaded` 里调用工厂——脚本放在 `</body>` 前本来就能跑，但那是"碰巧"，
+   包一层让依赖变成显式契约，也保证 `boot()` 尚未执行时没有网络请求。
+5. **抽取顺序不等于风险顺序**：`drafts.js` 看似纯逻辑，实际通过 `window.SkillUI` 反向依赖了
+   后加载的模块；`bubble_actions.js` 依赖 `copyText`（历史上就在同节的全局）。
+   下一个可疑点是 `handleEvents` 一侧会调 `refreshConversationHeader`、`renderQueueBar` 等
+   本文件函数——渲染层拆分时要先画清这组"被调回调"的清单，再动刀。
+
+---
+
+### R3（前后端，3-4 天）· 进行中回合 = 服务端快照的幂等投影
+
+**这是"流畅"的真正修复点。** 11 条 fix 全部同一个形状：前端在"切回一个仍在跑的会话"时，
+用本地旗标 + 局部补丁（`ensureTrace` 优先接管 `data-livetrace`、`running_trace` 节流落库）去猜状态。
+
+**目标**：
+
+```
+GET /api/sessions/<sid>/turn             → { state: "idle|running|waiting_permission|finished",
+                                             turn_id, current_mid, started_at,
+                                             trace: [...], checks: [...], pending_permission: {...} }
+GET /api/sessions/<sid>/events?after=N   → 既有 SSE（已具备 seq 补发）
+```
+
+前端变成：
+- `render(history)` + `render(turn_snapshot)` + `apply(event)` → **同一个幂等函数**
+- 刷新/切回时：先 `GET turn` 一次拿全貌，再用 `after=last_seq` 接流。**不再存在"先猜后补"**。
+- 所有"进行中"的视觉（停止按钮、过程卡展开、计时、检查状态）**只读 snapshot + event**，不读局部变量。
+
+**验收**：新增回放用例——同一组 (快照 + 事件序列) 无论以"实时"还是"刷新后接入"哪种顺序喂给
+渲染层，DOM 结构一致（复用 `test_replay_eval.py` 的剧本格式，前端用 `render_blocks.test.mjs` 的假 DOM）。
+
+**注意**：`turn_state.py` 已经落库，这一步大半是"接线"而非"新建数据"。
+
+---
+
+### R4（可选）· 长会话虚拟列表与流式节流
+
+- **虚拟列表**：opencode（TanStack Solid Virtual）、OpenHands（React Virtual）、Roo（react-virtuoso）都在用。
+  本项目无构建，可用原生 `IntersectionObserver` 做窗口化，或引入 `@tanstack/virtual-core`（无框架依赖的 core 包）。
+  **只在会话 > 800 条消息时收益明显**，先加指标（`/api/stability` 里的渲染耗时）再决定。
+- **流式节流**：Vercel AI SDK 官方文档对复杂 Markdown 组件建议 `throttle: 50ms`。本项目已有打字机效果 +
+  `scrollRafQueued`，若真机出现抖动，优先加"Markdown 重解析节流"而非引入框架。
+- **`smoothStream` 思路**可借：按 `Intl.Segmenter` 切中文词再逐词吐，比逐字符更平滑（CJK 已有 `estimate_tokens` 的前例）。
+
+---
+
+## 5. 依赖引入清单（按"哪里买来真实稳健就用哪里"原则）
+
+| 依赖 | 用在哪 | 侵入性 | 是否推荐 |
+|---|---|---|---|
+| pydantic v2 | 工具参数 schema → 模型校验（替代手写 `_run_tool` 里的 `json.loads` + 字段检查） | 单函数级，工具层 | **推荐** |
+| uv | 依赖安装与锁定（替代手写 `requirements.lock` sha256 校验链） | 仅开发/部署 | 推荐（但要保留免安装启动路径） |
+| TanStack Virtual（core） | R4 长会话窗口化 | 单模块 | 条件推荐（先出指标） |
+| playwright（已在用） | 浏览器工具 | — | 保持 |
+| LangChain / LangGraph / Agents SDK / ADK / Mastra | — | 全局 | **不引入**（§3） |
+| React / Solid / Svelte | 前端 | 全局重写 | **不引入**（R2 完成后收益接近 0） |
+
+---
+
+## 6. 执行顺序与风险
+
+```
+先打 tag v0.x-baseline
+  └─ R2 第 1 步（纯后面板拆分）       ← 零行为改动，先验证"拆分流程"本身
+  └─ R1 reducer 抽取（后端）           ← 最大收益，行为由 1028 测兜底
+  └─ R3 回合快照接口 + 前端投影       ← 依赖 R1 产出的 TurnState
+  └─ R2 第 2–4 步（输入 → 渲染 → 事件流）
+  └─ R4（可选）
+```
+
+**风险与对策**：
+
+| 风险 | 对策 |
+|---|---|
+| 拆文件后 import 顺序/环问题复活 | 已有 `test_architecture.py`；R2 时把它的检查扩展到前端 `import` 图 |
+| R1 改 reducer 时"合法但少见"的路径被丢掉 | `AGENT_STATE_STRICT=1` 观察一段时间后再动；先把现有路径写成事件序列测试 |
+| R3 与现有 `running_trace` 节流落库重复 | 二选一：保留快照节流写库作为"重启后恢复"的来源，`GET /turn` 从它读；不要再造第三份 |
+| 拆分期间两套代码并存 | 每个 PR 只搬一个模块并删除旧代码；`app.js` 只减不增 |
+
+---
+
+## 7. 不确定性
+
+1. Claude Code 的 Bun 运行时结论来自 npm 产物字符串取证，Anthropic 无公开声明。
+2. Cursor / Windsurf / Devin 的"Rust 重写"说法仅有二手来源，均未核实，未纳入结论。
+3. OpenHands V1 是否保留 EventStream 组件未确认（官方架构页两次抓取超时）；其"事件流"定性依据旧版文档。
+4. Codex `app-server` 的具体线协议（JSON-RPC vs 自定义 JSONL）未打开协议文件核实。
+5. "没有 coding agent 采用 agent 框架"是 15 个样本的**抽样结论**，不是全域统计；闭源产品（Cursor、Devin）
+   的实现不可见，无法排除。
+6. 本项目各重构项的工期为量级估计，未做逐文件核对。
