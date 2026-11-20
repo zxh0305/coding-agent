@@ -17,6 +17,8 @@ let chatLoading = false, connectionState = "idle";
 let sessionViewVersion = 0; // Invalidates asynchronous work when the chat view changes.
 let currentSession = null;   // 当前任务（会话）id；null = 将开新任务
 let streaming = false;       // 正在生成回答：此时发送按钮变身停止按钮（由 turn_start/turn_end 事件驱动）
+let pendingProjectPath = null;  // 项目组头「＋」/chip 预选的项目：首条消息建会话时绑定
+                                // （必须在顶层求值前就位：newTask 在初始化阶段调用就会读它）
 
 let contextWindow = 262144;  // 上下文容量显示上限（/api/config 提供）
 let usageNow = null;         // 最近一次 usage 事件（含上下文构成）
@@ -2586,7 +2588,7 @@ const seqKey = (sid) => `sse_seq_${sid}`;
 // 原先每条带 id 的事件都同步 setItem 一次，而 answer_delta 是逐 token 到达的
 // ——一条长回答就是几千次同步 localStorage 写（同步 API，会阻塞主线程并触发
 // 落盘），期间点击/滚动都发涩。真正需要持久化的只是最大 seq，逐条写是纯冗余。
-// 与 pendingDeltas 用 rAF 合帧渲染同一个套路，保持前端只有一套节流节奏。
+// 与流式增量（stream_buffer.js）用 rAF 合帧同一个套路，保持前端只有一套节流节奏。
 let pendingSeq = null;     // 待写锚点；null = 无待写
 let seqSession = null;     // 该锚点属于哪个会话（切会话时防止写到新会话名下）
 
@@ -3048,18 +3050,18 @@ function ensureTrace() {
 
 // 生成中的折叠条文案：有工具步显示"已工作"，纯思考阶段（reasoning 流不算步）
 // 显示"已思考"。步数取自 liveTracker.state().steps（见 traceTick）。
-function fmtElapsed(sec) {
-  const n = Number(sec) || 0;
-  return n < 60 ? `${n.toFixed(n < 10 ? 1 : 0)} 秒`
-    : `${Math.floor(n / 60)} 分 ${Math.round(n % 60)} 秒`;
-}
+// 文案规则（时长格式 / 防闪窗口）搬去了 trace_status.js（纯函数、有单测）。
+// 用函数声明而不是 `const = TraceStatus.fmtElapsed`：本文件里有一处在顶层求值
+// 阶段就会被引用（别处的对象字面量早于这一行执行），const 会踩 TDZ——
+// 实测报 "Cannot access 'fmtElapsed' before initialization"。
+function fmtElapsed(sec) { return TraceStatus.fmtElapsed(sec); }
 
 // 回合计时起点（毫秒时间戳）。优先本 tab 自己的 qStart；补发/刷新/切会话
 // 路径上没有它（qStart 为 0），退回服务端给的回合起点 startedAt——这样切回来
 // 时秒数接着数，而不是从 0 重新爬。
 function traceStart() {
   const st = liveTracker.state();
-  return qStart || (st && st.startedAt) || 0;
+  return TraceStatus.startOf({ qStart, trackerStartedAt: st && st.startedAt });
 }
 
 // 从 turn_start 事件取回合起点（毫秒）。服务端 started_at 是秒（浮点）。
@@ -3116,26 +3118,19 @@ function traceTick() {
   if (!traceEl.classList.contains("running")) return;
   const st = liveTracker.state();
   const steps = st ? st.steps : 0;
-  const el = fmtElapsed((Date.now() - traceStart()) / 1000);
   // traceCurrent 是本 tab 自己发工具时设的即时值；补发/刷新场景下为空，
   // 此时从 tracker 记账里现取「正在跑的工具」——两处同源，不会各说各话。
   const cur = traceCurrent || traceCurrentFromTracker();
-  // 目标状态优先级：正在执行的工具 > 阶段文案（toolResultLine 设置的"✓ 完成"
-  // 定格态写入 traceLast，由下面节流延续）> 无。
-  // 防闪：刚渲染的状态不满 TRACE_MIN_STATE_MS 不被下一个取代——git 等秒回命令
-  // 下"深度思考中→命令→深度思考中"每秒切好几次，视觉即闪烁。例外：正在执行
-  // 的工具（cur 非空）直接切换，"正在跑什么"必须实时可信。
-  let doing = cur || tracePhase;
-  if (doing && traceLast && doing !== traceLast && !cur &&
-      Date.now() - traceLastAt < TRACE_MIN_STATE_MS) {
-    doing = traceLast;  // 上一状态（含"✓ 完成"定格）停留不满 2s：延续它，不闪
-  } else if (doing !== traceLast) {
-    traceLast = doing; traceLastAt = Date.now();
-  }
-  const prefix = doing ? `${doing} · ` : "";
-  const label = steps > 0 ? "已工作" : "已思考";
+  // 目标状态优先级：正在执行的工具 > 阶段文案（"✓ 完成"这类定格态写入
+  // traceLast，由防闪延续）。防闪窗口见 TRACE_MIN_STATE_MS；正在执行的工具
+  // 直接切换，不吃防闪。选文案与拼句都在 trace_status.js：这里只取数、写 DOM。
+  const picked = TraceStatus.pickDoing({
+    current: cur, phase: tracePhase, last: traceLast, lastAt: traceLastAt,
+    now: Date.now(), minMs: TRACE_MIN_STATE_MS,
+  });
+  traceLast = picked.last; traceLastAt = picked.lastAt;
   traceEl.querySelector("summary").textContent =
-    `${prefix}${label} ${el} · ${steps} 步`;
+    TraceStatus.summaryLine({ doing: picked.doing, elapsedSec: (Date.now() - traceStart()) / 1000, steps });
 }
 
 // 【过程监视窗】：思考流 + 工具行 + 子代理卡共居的【一个】内滚框。它是整个
@@ -4023,22 +4018,20 @@ function nextTurnStart(fromNode) {
   return null;
 }
 
-// 流式增量按帧合并：delta 到达频率远高于屏幕刷新率，逐条 textContent += 和
-// scrollTop = scrollHeight 会各自强制一次重排，把主线程切碎——生成期间整个页面的
-// 点击都会因此变迟钝。这里只攒增量（回答按 mid 分桶），requestAnimationFrame
-// 每帧最多刷一次。
-let pendingDeltas = new Map(), pendingThink = "", deltaFlushQueued = false;
+// 流式增量按帧合并：delta 到达频率远高于屏幕刷新率，逐条写 DOM 会各强制一次
+// 重排，把主线程切碎——生成期间整个页面都会变迟钝。合帧与"丢弃未刷增量"的
+// 语义在 stream_buffer.js（有单测）；这里只负责把取出的增量写进 DOM。原因与做法见该文件头：三个模块级变量 + 四处手写 clear() 的写法
+// 曾让"done 之后 rAF 晚到、把旧增量追加到权威回答后面"这类 bug 只能靠翻日志找。
+const streamBuffer = createStreamBuffer();
+let pendingThinkText = "";   // 本次帧里取出的推理文本（下面的贴底逻辑用它判断）
 
 function flushStreamBuffers() {
-  deltaFlushQueued = false;
-  if (pendingDeltas.size) {
-    for (const [mid, text] of pendingDeltas) {
-      const b = ensureLiveMsg(mid);
-      b.text += text;
-      b.el.textContent = b.text;
-      // 流式正文不住对话框：它挂在顶部折叠条里，或已升级为底部答案气泡。
-    }
-    pendingDeltas.clear();
+  if (streamBuffer.flush((mid, text) => {
+    const b = ensureLiveMsg(mid);
+    b.text += text;
+    b.el.textContent = b.text;
+    // 流式正文不住对话框：它挂在顶部折叠条里，或已升级为底部答案气泡。
+  }, (text) => { pendingThinkText = text; })) {
     // 正文/说明流住在说明卡（.note-box）里：卡限高内滚，页面不被流式文字撑长
     // （那正是"刷屏"的观感来源；实测模型把逐轮推理都发进这个流）。
     // 【贴底】卡内走 pinInside、页面走 pinBoxBottomAtView（applyEvent 增量分支）：
@@ -4046,11 +4039,11 @@ function flushStreamBuffers() {
     // scrollBottom：绝对跳底会跳过中间内容，还与基线补偿互抢 scrollTop。
     pinInside(noteBox);
   }
-  if (pendingThink) {
+  if (pendingThinkText) {
     if (thinkSeg) {
-      thinkSeg.textContent += pendingThink;
+      thinkSeg.textContent += pendingThinkText;
     }
-    pendingThink = "";
+    pendingThinkText = "";
     // 【贴底】思考窗同口径：跟随态才钉底，用户上滚即停止跟随、滚回底部自动
     // 恢复直播贴底。不给 force=true：无条件强拽会压过 boxStick 的"上滚停止
     // 跟随"，用户上翻看历史时被每帧拉回窗底（2026-10-12 用户反馈）。
@@ -4222,11 +4215,9 @@ function bindBoxScroll(box) {
 }
 
 function queueStreamDelta(kind, mid, text) {
-  if (kind === "answer") pendingDeltas.set(mid, (pendingDeltas.get(mid) || "") + text);
-  else pendingThink += text;
-  if (deltaFlushQueued) return;
-  deltaFlushQueued = true;
-  requestAnimationFrame(flushStreamBuffers);
+  if (!text) return;
+  // 推理增量走同一个缓冲（文档模型不同、单桶即可），answer 按 mid 分桶。
+  streamBuffer.push(kind === "answer" ? "answer" : "thinking", mid, text);
 }
 
 // 事件应用（常驻事件流与补发段共用同一条路径——补发重放的就是当初的事件流）。
@@ -4294,7 +4285,7 @@ function applyEvent(evt, seq) {
     // traceStart() 退回 tracker.startedAt——没有这条，秒数基准会漂移闪跳。
     liveTracker.feed({ type: "turn_start", started_at: evt.started_at });
     permissionCards = new Map();  // 新回合的确认卡是新的请求：旧卡引用随时间线一起失效
-    pendingDeltas = new Map(); pendingThink = "";
+    streamBuffer.discard();
     usageNow = null; curMid = null;
     // 计时起点：本 tab 自己发消息时不存在 evt.started_at（该字段是服务端给
     // 补发/多标签页路径用的），取当下；有则用服务端给的回合真起点。
@@ -4408,7 +4399,7 @@ function applyEvent(evt, seq) {
     if (metaEl) metaEl.textContent = metaText(evt.elapsed_s, usageNow);
   } else if (t === "done") {
     flushStreamBuffers(); // Preserve same-frame reasoning before the authoritative answer is finalized.
-    pendingDeltas = new Map(); pendingThink = "";  // 完整回答直接覆盖，丢弃未刷的增量，防止 rAF 晚到追加旧文本
+    streamBuffer.discard();  // 完整回答直接覆盖：丢弃未刷增量，防止 rAF 晚到追加旧文本
     const b = ensureLiveMsg(evt.mid);
     b.el.classList.remove("streaming");
     // done.answer 是权威正文，但只在它"确有内容"时才覆盖气泡：
@@ -4680,7 +4671,7 @@ function resetStreamState() {
   traceEl = null;
   liveMsgs = new Map(); pendingCalls = [];
   permissionCards = new Map();
-  pendingDeltas = new Map(); pendingThink = "";
+  streamBuffer.discard();
   curMid = null; usageNow = null;
   qStart = 0;  // 计时起点随会话一起作废：否则切回来的新回合会接着上一个会话的时间数
   resetStatBar();  // 统计数字随会话作废（随后由回放/refreshCtx 回填）
@@ -4859,7 +4850,6 @@ async function runManualCompact() {
 }
 
 
-let pendingProjectPath = null;  // 项目组头「＋」/chip 预选的项目：首条消息建会话时绑定
 
 let savingMessage = false;
 const inFlight = new Map();

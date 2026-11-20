@@ -48,7 +48,9 @@ EXTRACTED_MODULES = {
     "SidebarPrefs": ["read", "saveOrder", "orderGroups", "saveCollapsed"],
     "SessionListModel": ["groupSessions", "orderedKeys", "computeTaskOrder", "dropTarget"],
     "createSessionList": None,
-    "TurnSnapshot": ["normalize", "planApply", "withRunningTrace", "statusLabel", "attach"],
+    "TurnSnapshot": ["normalize", "planApply", "withRunningTrace", "statusLabel", "attach", "bootVerdict"],
+    "TraceStatus": ["fmtElapsed", "pickDoing", "summaryLine", "startOf"],
+    "createStreamBuffer": None,
 }
 
 
