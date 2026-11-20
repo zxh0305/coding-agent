@@ -21,19 +21,22 @@ let streaming = false;       // 正在生成回答：此时发送按钮变身停
 let contextWindow = 262144;  // 上下文容量显示上限（/api/config 提供）
 let usageNow = null;         // 最近一次 usage 事件（含上下文构成）
 
-// ---------- 登录状态 ----------
-// token 放 localStorage：刷新不掉线；后端把它存进 agent_data.db，服务重启也不掉线。
-let authToken = localStorage.getItem("auth_token") || "";
-let who = localStorage.getItem("auth_username") || "";
-let loginMode = "login";    // "login" | "register"
+// ---------- 登录状态（状态部分见 auth.js） ----------
+// token / 用户名 / 登录页模式归 auth.js 所有（单一来源）；本文件只保留同步出来的
+// 旧全局名，供几十处 `authToken === sendToken` 这样的快照比较继续使用。
+// 这样写而不是把它们全改成函数调用：那些比较点只关心"值有没有变"，改成函数反而
+// 每一处都要重新审一遍语义。等渲染层拆分时再统一收口。
+let authToken = Auth.getToken();
+let who = Auth.getOwner();
+let loginMode = Auth.getMode();     // "login" | "register"（由 setLoginMode 透传）
 
 function authHeaders() {
-  return authToken ? { Authorization: `Bearer ${authToken}` } : {};
+  return Auth.headers();
 }
 
 function setWho(name) {
   // 左下角头像取用户名首字符；设置面板同步
-  who = name || "";
+  who = Auth.setOwner(name);
   if (window.SkillUI && who) SkillUI.refresh();
   const initial = (who || "牛").slice(0, 1);
   $("user-avatar").textContent = initial;
@@ -47,6 +50,7 @@ function showLogin() {
   sessionViewVersion++;
   if (window.ExperimentsUI) window.ExperimentsUI.close();
   if (window.SkillUI) SkillUI.reset();
+  Auth.clear();
   authToken = "";
   who = "";
   currentSession = null;      // 下一个登录者不能沿用上一个用户的任务 id
@@ -55,8 +59,6 @@ function showLogin() {
   renderQueueBar();
   closeEvents();              // 事件流属于上一个登录者，立即断开
   resetStreamState();         // 流式状态同样属于上一个用户/任务
-  localStorage.removeItem("auth_token");
-  localStorage.removeItem("auth_username");
   $("login-error").textContent = "";
   $("layout").classList.add("hidden");     // 隐藏对话页
   $("login-page").classList.remove("hidden");  // 显示独立登录页
@@ -64,9 +66,10 @@ function showLogin() {
 }
 
 function setLoginMode(mode) {
-  loginMode = mode;
-  $("login-mode").textContent = mode === "login" ? "没有账号？点此注册" : "已有账号？点此登录";
-  $("login-submit").textContent = mode === "login" ? "登录" : "注册并进入";
+  const r = Auth.setMode(mode);
+  loginMode = r.mode;
+  $("login-mode").textContent = r.modeLabel;
+  $("login-submit").textContent = r.submitLabel;
   $("login-error").textContent = "";
 }
 
@@ -81,10 +84,9 @@ async function submitLogin() {
       method: "POST",
       body: JSON.stringify({ username, password }),
     });
-    authToken = data.token;
+    Auth.adopt(data.token, data.username);
+    authToken = data.token;     // 同步本文件的旧全局名（见本节说明）
     who = data.username;
-    localStorage.setItem("auth_token", authToken);
-    localStorage.setItem("auth_username", who);
     $("login-page").classList.add("hidden");
     $("login-pass").value = "";
     boot();
@@ -365,15 +367,13 @@ let sessionsCache = [];       // 最近一次拉取的任务列表，删除的�
 let sessionsLoadFailed = false;  // 最近一次列表拉取失败（要在列表区说出来，见 loadSessions）
 let sessionsLoadError = "";      // 失败原因：放进提示行的 title，正文只放短句
 let renamingSession = null;   // 正在重命名的任务 id（行内出现输入框）
-const collapsedGroups = new Set();  // 已折叠的项目组（存组名）
 
-// ---------- 会话栏显示偏好：文件夹顺序 + 折叠（本浏览器持久化） ----------
-// 为什么只在这里存、不进库：文件夹顺序/折叠都是"这个窗口怎么看列表"，不是
-// 任务数据；换设备/清缓存无非回到默认（最近更新降序、全展开），不会丢任务。
-// 项目文件夹本身不是实体，标识就是目录名（组键），所以顺序表里存组键。
-const SIDEBAR_PREFS_KEY = "sessionSidebarPrefs";
-const GROUP_ORDER_MAX = 500;   // 顺序表上限：防 localStorage 被历史项目名无限撑大
-const UNGROUPED_KEY = "__other__";  // "其他"组：固定垫底，不可拖动
+// ---------- 会话栏显示偏好（逻辑在 sidebar_prefs.js） ----------
+// 顺序/折叠的读写与排序算法搬去了 sidebar_prefs.js（纯逻辑、可单测）；这里只保留
+// 应用内的可变状态与两个"顺手写盘"的薄封装。键名与过去完全一致，已有用户的
+// 偏好设置不受影响。
+const GROUP_ORDER_MAX = SidebarPrefs.GROUP_ORDER_MAX;
+const UNGROUPED_KEY = SidebarPrefs.UNGROUPED_KEY;
 
 // 选择器里的 id/目录名转义：目录名可能带引号或反斜杠，CSS.escape 缺失时退化为
 // 转义引号（与文件里既有的写法一致）。
@@ -381,47 +381,18 @@ function cssEsc(value) {
   return (window.CSS && CSS.escape) ? CSS.escape(String(value)) : String(value).replace(/["\\]/g, "\\$&");
 }
 
-function readSidebarPrefs() {
-  const prefs = { order: [], collapsed: [] };
-  try {
-    const raw = JSON.parse(localStorage.getItem(SIDEBAR_PREFS_KEY) || "null");
-    if (raw && Array.isArray(raw.order)) prefs.order = raw.order.filter(k => typeof k === "string");
-    if (raw && Array.isArray(raw.collapsed)) prefs.collapsed = raw.collapsed.filter(k => typeof k === "string");
-  } catch (e) { /* 损坏的偏好当作没有：默认顺序/展开，不影响任务数据 */ }
-  return prefs;
-}
-
-function writeSidebarPrefs(prefs) {
-  try { localStorage.setItem(SIDEBAR_PREFS_KEY, JSON.stringify(prefs)); }
-  catch (e) { /* 配额满/隐私模式：本次会话内仍然生效，只是刷新后回到默认 */ }
-}
-
-const sidebarPrefs = readSidebarPrefs();
-for (const key of sidebarPrefs.collapsed) collapsedGroups.add(key);
+let sidebarPrefs = SidebarPrefs.read();
+const collapsedGroups = new Set(sidebarPrefs.collapsed);
 
 function saveCollapsedGroups() {
-  sidebarPrefs.collapsed = [...collapsedGroups].slice(-GROUP_ORDER_MAX);
-  writeSidebarPrefs(sidebarPrefs);
+  sidebarPrefs = SidebarPrefs.saveCollapsed(sidebarPrefs, collapsedGroups);
 }
 
-// 按保存的顺序排列项目组：保存过的按保存次序在前，没保存过的（新项目）按名排在其后。
-// 这样"新建项目"永远出现在列表末尾而不是插进老项目中间，用户上次摆的次序也不被打乱。
-function orderGroupKeys(labels, order) {
-  const rank = new Map(order.map((key, i) => [key, i]));
-  const known = [...rank.keys()].filter(k => labels.has(k));
-  const unknown = [...labels.keys()].filter(k => !rank.has(k)).sort(
-    (a, b) => labels.get(a).localeCompare(labels.get(b), "zh"));
-  return [...known, ...unknown];
-}
+const orderGroupKeys = SidebarPrefs.orderGroups;
 
-// 只对"完整顺序"（拖拽后的实际可拖动组）落盘：与拖动事件共用同一套相邻计算，
-// 保证相邻两项一定能换位——否则下一次加载会算出不同的起点，顺序看着"没生效"。
 function saveGroupOrder(keys) {
-  const movable = keys.filter(k => k !== UNGROUPED_KEY).slice(0, GROUP_ORDER_MAX);
-  // 只剩一个文件夹时不能把 order 清空：顺序里已不存在的键会被 orderGroupKeys 过滤，
-  // 但用户之前摆好的相对次序要留着（项目换回来时才不乱）
-  if (movable.length > 1 || sidebarPrefs.order.length === 0) sidebarPrefs.order = movable;
-  writeSidebarPrefs(sidebarPrefs);
+  const saved = SidebarPrefs.saveOrder(sidebarPrefs, keys);
+  if (saved) sidebarPrefs = saved;
 }
 
 // 拖动中的文件夹/任务：只记 id 与"指针是否真的动过"。拖动期间列表不重画——

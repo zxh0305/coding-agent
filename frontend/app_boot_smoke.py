@@ -44,6 +44,8 @@ EXTRACTED_MODULES = {
     "createDeviceMode": None,
     "createDrafts": None,
     "createBubbleActions": None,
+    "Auth": ["getToken", "getOwner", "headers", "adopt", "clear", "setMode"],
+    "SidebarPrefs": ["read", "saveOrder", "orderGroups", "saveCollapsed"],
 }
 
 

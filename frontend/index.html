@@ -601,6 +601,8 @@
        app.js 在 DOMContentLoaded 时调用它们并把结果挂回同名全局。
        这里用**经典脚本**（不是 type="module"）：模块里没有 import/export，
        且 app.js 目前仍是经典脚本，混用两种脚本类型会引入时序差异。 -->
+  <script src="auth.js"></script>
+  <script src="sidebar_prefs.js"></script>
   <script src="stall_runtime.js"></script>
   <script src="device_mode.js"></script>
   <script src="drafts.js"></script>
