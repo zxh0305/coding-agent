@@ -196,8 +196,21 @@ frontend/
 | 1-e | 真机冒烟 `frontend/app_boot_smoke.py` | ✅ |
 | 2-a | 登录 token/用户名/模式 → `auth.js`（纯状态 + 落盘；UI 副作用仍留 app.js） | ✅ |
 | 2-b | 会话栏顺序/折叠偏好 → `sidebar_prefs.js`（纯逻辑 + 单测） | ✅ |
-| 2-c | 会话列表渲染 + 拖动（约 300 行） | ⬜ 耦合最重，单独一批 |
+| 2-c-1 | 列表纯逻辑 → `session_list_model.js`（分组 / 组序 / 拖动落位换算，12 测） | ✅ |
+| 2-c-2 | 列表渲染 + 拖动 → `session_list.js`（`createSessionList`，状态收进闭包） | ✅ |
 | 3 | 渲染层 / 事件流拆分 | ⬜ |
+
+**2-c 的做法（为什么先拆纯逻辑再拆控制器）**：这块原本已是一个自然的内聚块（列表状态 +
+渲染 + 拖动），难点不在"要不要拆"而在"它写 10 个 app.js 全局"。分两步：
+先把**判定规则**抽成纯函数（`groupSessions` / `orderedKeys` / `computeTaskOrder` /
+`dropTarget`，几何信息由调用方传），这些正是历史上 "拖动没反应 / 插到自己旁边" 的出处，
+现在可以按任意坐标单测；再把**状态与 DOM**收进 `createSessionList` 的闭包。
+app.js 侧只剩 5 个触点：`loadSessions` / `renderSessions` / `removeSessionLocal` /
+`onSessionTitle` / 全局点击里的 `clearArchiveConfirm`。侧栏偏好（顺序表 + 折叠集合）
+也一并归控制器持有——它只在渲染时被读、在折叠/拖动时被写。
+
+**刻意没做的**：归档区列表（`renderArchiveList`）没有合并进来。它外观相似，但没有
+顺序表、不能拖动、组头没有「＋」、组内按名字排——合并只会给它引入不需要的顺序状态。
 
 **2-a / 2-b 的取舍（为什么没搬 `showLogin` / `renderSessions`）**：
 这两块看似同属"会话"域，实际都**写**十几个 app.js 全局（`pendingQueue`、`currentSession`、

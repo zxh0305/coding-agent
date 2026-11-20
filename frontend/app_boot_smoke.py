@@ -46,6 +46,8 @@ EXTRACTED_MODULES = {
     "createBubbleActions": None,
     "Auth": ["getToken", "getOwner", "headers", "adopt", "clear", "setMode"],
     "SidebarPrefs": ["read", "saveOrder", "orderGroups", "saveCollapsed"],
+    "SessionListModel": ["groupSessions", "orderedKeys", "computeTaskOrder", "dropTarget"],
+    "createSessionList": None,
 }
 
 

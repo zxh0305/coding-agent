@@ -175,6 +175,20 @@ function wireExtractedModules() {
     inputEl, currentSession: () => currentSession, saveAttachDraft, restoreAttachDraft,
   }));
   if (drafts) { ({ saveDraft, restoreDraft } = drafts); DRAFT_NEW = drafts.DRAFT_NEW; }
+  tryWire("session_list", () => {
+    sessionList = window.createSessionList({
+      $, api, toast, fmtTime, cssEsc,
+      currentSession: () => currentSession,
+      SidebarPrefs, SessionListModel,
+      onRowClick: (sid) => switchSession(sid),
+      onNewTaskInGroup: (workspace) => newTask(workspace),
+      onDeleteSession: (sid) => doDeleteSession(sid),
+      onArchiveSession: (sid) => doArchiveSession(sid),
+      onLoadError: (message) => console.warn("[session-list] 拉取失败：" + message),
+      onFlushSeq: () => flushSeq(),
+    });
+    return sessionList;
+  });
   const bubbles = tryWire("bubble_actions", () => window.createBubbleActions({
     $, toast, currentSession: () => currentSession,
   }));
@@ -360,622 +374,18 @@ function toast(text, type = "success") {
   toast._timer = setTimeout(() => t.classList.add("hidden"), 2500);
 }
 
-// ---------- 任务列表：按项目（工作区）分组 + 折叠 + 重命名 ----------
-let confirmingDelete = null;  // 正处于"确认删除"状态的任务 id（二次确认，防误触）
-let confirmingArchive = null; // 正处于"确认归档"状态的任务 id（行内「确认」按钮，点其他地方即消失）
-let sessionsCache = [];       // 最近一次拉取的任务列表，删除的乐观更新直接改它
-let sessionsLoadFailed = false;  // 最近一次列表拉取失败（要在列表区说出来，见 loadSessions）
-let sessionsLoadError = "";      // 失败原因：放进提示行的 title，正文只放短句
-let renamingSession = null;   // 正在重命名的任务 id（行内出现输入框）
+// ---------- 任务列表（渲染/折叠/重命名/拖动都在 session_list.js） ----------
+// 列表自己的状态（缓存、加载失败、重命名/确认态、拖动态、自动滚动）已收进
+// createSessionList 的闭包；这里只保留装配与少量需要与其它模块共享的读写。
+let sessionList = null;          // 由 wireExtractedModules 创建（见本节）
 
-// ---------- 会话栏显示偏好（逻辑在 sidebar_prefs.js） ----------
-// 顺序/折叠的读写与排序算法搬去了 sidebar_prefs.js（纯逻辑、可单测）；这里只保留
-// 应用内的可变状态与两个"顺手写盘"的薄封装。键名与过去完全一致，已有用户的
-// 偏好设置不受影响。
-const GROUP_ORDER_MAX = SidebarPrefs.GROUP_ORDER_MAX;
-const UNGROUPED_KEY = SidebarPrefs.UNGROUPED_KEY;
+function loadSessions() { return sessionList ? sessionList.load() : Promise.resolve(); }
+function renderSessions() { return sessionList ? sessionList.render() : undefined; }
+function removeSessionLocal(id) { return sessionList ? sessionList.removeLocal(id) : undefined; }
+function onSessionTitle(id, title) { return sessionList ? sessionList.onSessionTitle(id, title) : undefined; }
 
-// 选择器里的 id/目录名转义：目录名可能带引号或反斜杠，CSS.escape 缺失时退化为
-// 转义引号（与文件里既有的写法一致）。
-function cssEsc(value) {
-  return (window.CSS && CSS.escape) ? CSS.escape(String(value)) : String(value).replace(/["\\]/g, "\\$&");
-}
-
-let sidebarPrefs = SidebarPrefs.read();
-const collapsedGroups = new Set(sidebarPrefs.collapsed);
-
-function saveCollapsedGroups() {
-  sidebarPrefs = SidebarPrefs.saveCollapsed(sidebarPrefs, collapsedGroups);
-}
-
-const orderGroupKeys = SidebarPrefs.orderGroups;
-
-function saveGroupOrder(keys) {
-  const saved = SidebarPrefs.saveOrder(sidebarPrefs, keys);
-  if (saved) sidebarPrefs = saved;
-}
-
-// 拖动中的文件夹/任务：只记 id 与"指针是否真的动过"。拖动期间列表不重画——
-// 重画会掐断浏览器原生拖动会话——轮询回来的新列表先攒在 pendingSessionList，
-// 松手后再换上并画一次。任务行在拖动中就按坐标落位（见 insertTaskRow）。
-let groupDragId = null;
-let groupDragMoved = false;
-let taskDragId = null;
-let taskDragMoved = false;
-let pendingSessionList = null;  // 拖动期间到达的新列表：dragend 时再换上
-
-async function loadSessions() {
-  try {
-    const list = await api("/api/sessions");
-    sessionsLoadFailed = false;
-    sessionsLoadError = "";
-    const next = Array.isArray(list) ? list : [];
-    // 正在拖着任务行时后台轮询回来了：先接住数据（拖拽落点按最新列表算），
-    // 不重画——重画会抹掉浏览器原生拖动，手一松就"什么都没发生"。
-    if (taskDragId === null) sessionsCache = next;
-    else pendingSessionList = next;
-    refreshConversationHeader();
-  } catch (e) {
-    // 拉取失败必须显式说出来：接口 500 时列表区原先只剩"还没有任务，发一条消息
-    // 即创建"，用户读到的结论是"任务数据丢了"，而真因只在 backend 日志里
-    //（2026-10-09 GET /api/sessions 因注入点被 import 期取成 None 而 500，
-    // 就被当成"改了之后没数据了"）。这里保留上一次成功的缓存继续显示，
-    // 另在列表顶部顶一行可点击重试的提示。
-    sessionsLoadFailed = true;
-    sessionsLoadError = String((e && e.message) || "未知错误");
-  }
-  if (taskDragId !== null || groupDragId !== null) return;  // 拖动中：等收尾再画（见 pendingSessionList）
-  renderSessions(sessionsCache);   // 两条路径都重画：失败时也要把提示行画出来
-}
-
-// 列表状态轮询：state 是服务端内存态，只在"当前会话"的回合边界事件里刷新
-// 列表是不够的——别的会话在别处跑完时本页看不到。低频轮询兜住这个缺口；
-// 页面隐藏（切标签/最小化）时跳过，不白费请求，回到前台立刻补一次。
-let statePollTimer = null;
-function startStatePolling() {
-  if (statePollTimer) return;
-  statePollTimer = setInterval(() => {
-    if (!document.hidden) loadSessions();
-  }, 8000);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) loadSessions();
-    else flushSeq();   // 切走/后台：把待写的续接锚点落盘（rAF 在后台会暂停）
-  });
-  // 关页面/刷新：同步冲刷待写锚点，否则最近 1 秒内的 seq 会丢——刷新后
-  // 会从更早的位置补发（内容正确，但白重放一段，且可能重复渲染用户气泡）
-  window.addEventListener("pagehide", flushSeq);
-}
-
-function removeSessionLocal(id) {
-  // 乐观更新：点击"删除"瞬间先在本地移除该行（请求后台进行），失败再回滚刷新。
-  // 原先要等 DELETE + 列表刷新两个往返都回来 UI 才动，页面忙时会被感知成"点了没反应"。
-  sessionsCache = sessionsCache.filter(s => s.id !== id);
-  renderSessions(sessionsCache);
-}
-
-async function submitRename(id, title) {
-  title = (title || "").trim();
-  if (!title) { renamingSession = null; renderSessions(sessionsCache); return; }
-  try {
-    await api(`/api/sessions/${encodeURIComponent(id)}/rename`,
-      { method: "POST", body: JSON.stringify({ title }) });
-    const s = sessionsCache.find(x => x.id === id);
-    if (s) s.title = title;
-  } catch (e) { toast("重命名失败：" + e.message, "error"); }
-  renamingSession = null;
-  renderSessions(sessionsCache);
-}
-
-// 任务状态徽标：state 来自 GET /api/sessions（后端内存态现算）。
-// none / 未知值返回 null（不占位）——"从没跑过"和"老后端不返回 state"都
-// 退化成原样，不画空点。其余返回一个小圆点元素。
-function stateBadge(state) {
-  const meta = {
-    running: { cls: "running", text: "●", title: "运行中" },
-    waiting: { cls: "waiting", text: "● 等待确认", title: "等待你确认权限" },
-    done: { cls: "done", text: "●", title: "已完成" },
-    error: { cls: "error", text: "●", title: "上一轮出错" },
-    // 上次进程退出时这一轮还没跑完：与绿/红点同为"结果未查看"徽标，
-    // 但从库里恢复（重启后依然在，直到用户点进去看过）。
-    interrupted: { cls: "interrupted", text: "◐", title: "上次运行被中断" },
-    // 已请求停止、回合还在退：通常卡在正在执行的那个工具上（模型请求、
-    // 权限等待、轮间检查点都是毫秒级响应停止）。报 running 会让用户
-    // 以为"点了停止没反应"。
-    stopping: { cls: "stopping", text: "◌ 停止中", title: "已请求停止，正在结束当前步骤" },
-  }[state];
-  if (!meta) return null;
-  const el = document.createElement("span");
-  el.className = "t-state " + meta.cls;
-  el.textContent = meta.text;
-  el.title = meta.title;
-  return el;
-}
-
-function taskRow(s, list, groupKey = UNGROUPED_KEY) {
-  const li = document.createElement("li");
-  li.className = "task" + (s.id === currentSession ? " active" : "");
-
-  // 重命名状态：标题位置换成输入框（Enter 确认 / Esc 或失焦取消）
-  if (s.id === renamingSession) {
-    const inp = document.createElement("input");
-    inp.className = "t-rename";
-    inp.value = s.title || "";
-    const done = () => submitRename(s.id, inp.value);
-    inp.addEventListener("keydown", (e) => {
-      // IME 组合态：Enter 交给输入法选词，别当确认（否则拼音没上屏就提交了）
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === "Enter") done();
-      if (e.key === "Escape") { renamingSession = null; renderSessions(sessionsCache); }
-    });
-    inp.addEventListener("blur", () => { if (renamingSession === s.id) done(); });
-    inp.addEventListener("click", (e) => e.stopPropagation());
-    li.appendChild(inp);
-    return li;
-  }
-
-  // 二次确认状态：这一行变成"确认删除？[删除][取消]"，不做弹窗
-  if (s.id === confirmingDelete) {
-    li.classList.add("confirming");
-    const q = document.createElement("div");
-    q.className = "t-question";
-    q.textContent = "确认删除？";
-    const yes = document.createElement("button");
-    yes.className = "t-yes";
-    yes.textContent = "删除";
-    yes.addEventListener("click", (e) => {
-      e.stopPropagation();
-      confirmingDelete = null;
-      doDeleteSession(s.id);
-    });
-    const no = document.createElement("button");
-    no.className = "t-no";
-    no.textContent = "取消";
-    no.addEventListener("click", (e) => {
-      e.stopPropagation();
-      confirmingDelete = null;
-      renderSessions(list);
-    });
-    li.append(q, yes, no);
-    return li;
-  }
-
-  // 归档二次确认状态：这一行变成「标题 + 红色确认按钮」，不做弹窗。
-  // 点「确认」才真正归档；点其他任何地方由 document 的全局 click 收起。
-  if (s.id === confirmingArchive) {
-    const title = document.createElement("div");
-    title.className = "t-title";
-    title.textContent = s.title || "新任务";
-    const yes = document.createElement("button");
-    yes.className = "t-yes";
-    yes.textContent = "确认";
-    yes.title = "确认归档";
-    yes.addEventListener("click", (e) => {
-      e.stopPropagation();
-      confirmingArchive = null;
-      doArchiveSession(s.id);
-    });
-    // 行内其余区域的点击也算"其他地方"：取消确认，不切会话
-    li.addEventListener("click", (e) => {
-      e.stopPropagation();
-      confirmingArchive = null;
-      renderSessions(sessionsCache);
-    });
-    li.append(title, yes);
-    li.title = s.title || "";
-    return li;
-  }
-
-  const title = document.createElement("div");
-  title.className = "t-title";
-  const name = document.createElement("span");
-  name.className = "t-name";
-  name.textContent = s.title || "新任务";
-  title.appendChild(name);
-  if (s.preview) {  // 预览行：最后一条消息的一句话摘要（无消息的会话不占位）
-    const prev = document.createElement("span");
-    prev.className = "t-prev";
-    prev.textContent = String(s.preview).replace(/\*\*|__|`/g, "")
-      .replace(/^\s{0,3}#{1,6}\s+/, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-      .replace(/\s+/g, " ").trim();
-    title.appendChild(prev);
-    title.classList.add("has-prev");
-  }
-  const time = document.createElement("span");
-  time.className = "t-time";
-  time.textContent = fmtTime(s.updated);
-  // 状态徽标：只在非 idle 时出现（idle 就是平时的样子，不画点免得满屏灰）。
-  // 不只靠颜色区分——running 用会呼吸的圆点，waiting 额外给文字，色盲也可辨。
-  const state = stateBadge(s.state);
-  const rename = document.createElement("button");
-  rename.className = "t-del";
-  rename.textContent = "✏️";
-  rename.title = "重命名";
-  rename.addEventListener("click", (e) => {
-    e.stopPropagation();
-    confirmingArchive = null;  // 进重命名态：别的行上挂着的确认按钮一并收起
-    renamingSession = s.id;
-    renderSessions(sessionsCache);
-    const inp = document.querySelector(".t-rename");
-    if (inp) { inp.focus(); inp.select(); }
-  });
-  const del = document.createElement("button");
-  del.className = "t-del";
-  del.textContent = "🗄";
-  del.title = "归档任务";
-  del.addEventListener("click", (e) => {
-    e.stopPropagation();
-    confirmingDelete = null;
-    confirmingArchive = s.id;  // 行内二次确认：浮出「确认」按钮，点其他地方即消失
-    renderSessions(sessionsCache);
-  });
-  // 注意 state 可能是 null（idle 无徽标）：appendChild(null) 会插入字面量
-  // "null"，必须过滤掉空值再 append。
-  li.classList.add("task-standard");
-  const heading = document.createElement("div"); heading.className = "t-heading";
-  heading.append(name, time); title.prepend(heading);
-  const actions = document.createElement("span"); actions.className = "task-actions";
-  actions.append(rename, del);
-  li.append(...[title, state, actions].filter(Boolean));
-  li.title = s.title || "";
-  li.addEventListener("click", () => {
-    confirmingDelete = null;
-    confirmingArchive = null;
-    switchSession(s.id);
-  });
-  makeTaskDraggable(li, s, groupKey);
-  return li;
-}
-
-function makeTaskDraggable(li, s, groupKey) {
-  // 行本身不可拖：拖动源只给行首的 ⠿ 抓手（见文件里的拖动说明）
-  li.dataset.sid = s.id;
-  li.dataset.gkey = groupKey;
-  const grip = document.createElement("span");
-  grip.className = "t-grip";
-  grip.textContent = "⠿";
-  grip.title = "拖动调整顺序";
-  grip.setAttribute("aria-hidden", "true");
-  grip.draggable = true;
-  grip.addEventListener("dragstart", (e) => {
-    if (groupDragId !== null) { e.preventDefault(); return; }   // 两条拖动通道互斥
-    taskDragId = s.id;
-    taskDragMoved = false;
-    li.classList.add("dragging");
-    e.stopPropagation();   // 不让 dragstart 冒泡到组头
-    e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("text/plain", `s:${s.id}`);  // 只用于让 Firefox 起拖
-  });
-  li.prepend(grip);
-}
-
-// ---------- 拖动：任务行 / 文件夹 ----------
-// 拖动源是行首的 ⠿ 抓手（不是整行）：整行可拖会吞掉"点组头折叠""点行切会话"
-// 这样最常用的点击——鼠标一抖就叫拖动，用户读到的却是"点了没反应"。
-// 落点由列表层按指针坐标统一算（taskDropTarget），拖动中就把行/组插到 DOM 的
-// 对应槽位（insertTaskRow / placeGroupLocally）：看到的插入线与松手结果永远一致。
-//
-// 状态机刻意做简单：拖动期间列表不重画（重画会掐断浏览器原生拖动），轮询或
-// 其他路径发起的重画一律记进 pendingSessionList，由 dragend 统一收尾（见
-// finishDrag）。dragend 挂在 document 捕获阶段，不依赖拖动源元素还在原处——
-// 拖动中组头会被搬到别的位置，依赖元素事件在部分引擎上并不牢靠。
-function insertTaskRow(ul, source, target) {
-  if (!source || !target) return;
-  const parent = target.li.parentNode;
-  if (!parent) return;
-  if (target.pos === "before" || target.pos === "after") {
-    const items = [...ul.querySelectorAll(`.task[data-gkey="${cssEsc(target.gkey)}"]`)];
-    const order = computeTaskOrder(items.map(r => r.dataset.sid), source.dataset.gkey === target.gkey,
-      source.dataset.sid, target);
-    if (order === null) return;   // 落在原处：不动
-    const at = order.indexOf(source.dataset.sid);
-    const prevId = at > 0 ? order[at - 1] : null;
-    const prevRow = prevId === null ? null : items.find(r => r.dataset.sid === prevId);
-    let ref;
-    if (prevRow) ref = prevRow.nextSibling;   // 跟在上一行后面
-    else {
-      const head = ul.querySelector(`:scope > .group-head[data-gkey="${cssEsc(target.gkey)}"]`);
-      if (!head) return;
-      ref = head.nextSibling;                 // 空文件夹：跟在组头后面
-    }
-    if (ref === source) return;               // 已经在位
-    source.dataset.gkey = target.gkey;
-    parent.insertBefore(source, ref);         // 目标行与源行同一父节点：插到它前面即落在槽位
-    return;
-  }
-  // 落在组头 / 末尾落点：接到该文件夹末尾
-  const head = ul.querySelector(`:scope > .group-head[data-gkey="${cssEsc(target.gkey)}"]`);
-  if (!head) return;
-  let last = head;
-  for (let el = head.nextElementSibling; el && !el.classList.contains("group-head"); el = el.nextElementSibling) {
-    if (el.classList.contains("task")) last = el;
-  }
-  if (last === source) return;
-  source.dataset.gkey = target.gkey;
-  parent.insertBefore(source, last.nextSibling);
-}
-
-// 拖动文件夹时把该组（组头 + 它的任务行）整体挪到目标组之前/之后。先用
-// DocumentFragment 把整组从原位置"整段摘下"（一次插入即整组移除，不会出现
-// "组头走了、任务行还留在原地"的半截状态），再一次性插到落点。
-function placeGroupLocally(ul, movingKey, targetKey, after = false) {
-  const heads = [...ul.querySelectorAll(":scope > .group-head[data-gkey]")];
-  const from = heads.find(h => h.dataset.gkey === movingKey);
-  const to = heads.find(h => h.dataset.gkey === targetKey);
-  if (!from || !to || from === to) return;
-  const rows = [];
-  // 先用 nextElementSibling 把整段行收齐再动 DOM：移动后前后指针都会变
-  for (let el = from.nextElementSibling; el && !el.classList.contains("group-head"); el = el.nextElementSibling) {
-    rows.push(el);
-  }
-  // 落点：插到目标组之前 / 之后（最后一段行之后，没有行就是组头之后）
-  let ref = to;
-  if (after) {
-    ref = to.nextElementSibling;
-    while (ref && !ref.classList.contains("group-head")) ref = ref.nextElementSibling;
-  }
-  const fragment = document.createDocumentFragment();
-  fragment.append(from, ...rows);
-  ul.insertBefore(fragment, ref);
-}
-
-// 文件夹顺序以 DOM 为准落盘：把每个组头后面的任务行归到该组名下（拖动只改了
-// 位置，没改数据），"其他"/平铺区属于此前最近的那个项目组。
-function orderGroupsFromDom(ul) {
-  let current = UNGROUPED_KEY;
-  for (const el of ul.children) {
-    if (el.classList.contains("group-head") && el.dataset.gkey) current = el.dataset.gkey;
-    else if (el.classList.contains("task") && el.dataset.sid && el.dataset.gkey !== current) {
-      el.dataset.gkey = current;
-    }
-  }
-}
-
-let dropHintNow = null;   // 当前显示的落点提示（el + class）
-function clearTaskDropHint() {
-  dropHintNow = null;
-  const ul = $("task-list");
-  if (!ul) return;
-  for (const el of ul.querySelectorAll(".drop-before, .drop-after, .drop-into")) {
-    el.classList.remove("drop-before", "drop-after", "drop-into");
-  }
-}
-
-function showOnly(el, cls) {
-  if (dropHintNow && dropHintNow.el === el && dropHintNow.cls === cls) return;
-  clearTaskDropHint();
-  dropHintNow = el ? { el, cls } : null;
-  if (el) el.classList.add(cls);
-}
-
-// 按指针位置算出落点：{ li, pos: "before"|"after"|"into", gkey }。
-// 只有指针真正进入某一行才算行间落点；落在组头上就是"拖进这个文件夹末尾"；
-// 都不命中时钳到最近一次越过的行，最后退到列表末尾落点。
-function taskDropTarget(ul, clientY) {
-  if (!ul) return null;
-  let best = null;
-  for (const li of ul.querySelectorAll(".task[data-sid]")) {
-    const r = li.getBoundingClientRect();
-    if (r.height === 0) continue;
-    if (clientY < r.top) break;   // 已在上方：钳到它之前
-    best = { li, pos: clientY < r.top + r.height / 2 ? "before" : "after", gkey: li.dataset.gkey || UNGROUPED_KEY };
-  }
-  for (const head of ul.querySelectorAll(":scope > .group-head[data-gkey]")) {
-    const r = head.getBoundingClientRect();
-    if (clientY >= r.top && clientY <= r.bottom) {
-      return { li: head, pos: "into", gkey: head.dataset.gkey };
-    }
-  }
-  if (best) return best;
-  const tail = ul.querySelector(":scope > .list-tail");
-  return tail ? { li: tail, pos: "into", gkey: tail.dataset.gkey || UNGROUPED_KEY } : null;
-}
-
-// 把「源行 + 落点」换算成目标文件夹的完整任务顺序；null = 落到原处（不必落位）。
-// 源行本来就属于目标文件夹时先从原位置摘出来，再按落点插回，避免"插到自己旁边"
-// 造成的错位（这也是"拖动没反应"最常见的来源）。
-function computeTaskOrder(rows, sourceInGroup, sid, target) {
-  const i = sourceInGroup ? rows.indexOf(sid) : -1;
-  const pool = rows.filter(id => id !== sid);
-  const at = rows.indexOf(target.li.dataset.sid);
-  if (at < 0) return null;   // 落点不在目标文件夹里（数据已变）：放弃，等下次重画
-  let insertAt = target.pos === "after" ? at + 1 : at;
-  if (i >= 0 && i < insertAt) insertAt -= 1;   // 源行先被摘走，落点序号随之左移
-  insertAt = Math.max(0, Math.min(pool.length, insertAt));
-  const order = [...pool.slice(0, insertAt), sid, ...pool.slice(insertAt)];
-  return order.join() === rows.join() ? null : order;
-}
-
-// 拖动收尾（document 上只挂一次）：清状态、换上新列表、按需重画一次。
-// 任何路径（松手、拖到窗口外、列表被外部原因重建）都走这里，标志位不会漏清。
-function finishDrag() {
-  if (taskDragId === null && groupDragId === null) return;
-  const ul = $("task-list");
-  const movedTask = taskDragMoved;
-  const movedGroup = groupDragMoved;
-  taskDragId = null;
-  groupDragId = null;
-  taskDragMoved = false;
-  groupDragMoved = false;
-  autoScrollStep = 0;
-  cancelAnimationFrame(autoScrollFrame);
-  autoScrollFrame = 0;
-  if (ul) {
-    for (const el of ul.querySelectorAll(".dragging")) el.classList.remove("dragging");
-    if (movedGroup) {
-      orderGroupsFromDom(ul);
-      saveGroupOrder([...ul.querySelectorAll(":scope > .group-head[data-gkey]")].map(h => h.dataset.gkey));
-    }
-  }
-  clearTaskDropHint();
-  const latest = pendingSessionList;
-  pendingSessionList = null;
-  if (latest) sessionsCache = latest;
-  if (movedTask || movedGroup || latest) renderSessions(sessionsCache);
-}
-
-let autoScrollStep = 0;    // 边缘自动滚动速度（px/帧），0 = 不滚
-let autoScrollFrame = 0;   // 正在跑的 rAF 句柄
-
-// 列表拉取失败时的一行提示：点一下立刻重试（比等 8 秒轮询快）。用 role/tabIndex
-// 让它键盘可达——这行是"列表为什么是空的"的唯一解释，读屏用户也得够得着。
-function listErrorRow() {
-  const li = document.createElement("li");
-  li.className = "task error";
-  li.setAttribute("role", "button");
-  li.tabIndex = 0;
-  li.textContent = "列表加载失败 · 点此重试";
-  li.title = sessionsLoadError;
-  const retry = () => loadSessions();
-  li.addEventListener("click", retry);
-  li.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); retry(); }
-  });
-  return li;
-}
-
-function renderSessions(list) {
-  // 拖动中不重画（会掐断浏览器原生拖动）；被跳过的这次重画记进 pendingSessionList，
-  // 由 finishDrag 松手后补画——任何路径来的重画都不会被悄悄吞掉
-  if (taskDragId !== null || groupDragId !== null) { pendingSessionList = list; return; }
-  const ul = $("task-list");
-  ul.innerHTML = "";
-  if (sessionsLoadFailed) ul.appendChild(listErrorRow());
-  if (!list.length) {
-    if (sessionsLoadFailed) return;  // 失败导致的"空"不是真的空，别再说"还没有任务"
-    const li = document.createElement("li");
-    li.className = "task empty";
-    li.textContent = "（还没有任务，发一条消息即创建）";
-    ul.appendChild(li);
-    return;
-  }
-  // 按项目分组：workspace 非空 → 组名 = 目录名；否则进"其他"。
-  // 组内保持 updated 降序（接口已排好，稳定的分组遍历不破坏次序）。
-  const groups = new Map();  // 组名 → sessions（保持原有顺序）
-  for (const s of list) {
-    const name = s.workspace ? (s.workspace.replace(/\/+$/, "").split("/").pop() || "项目") : null;
-    const key = name || "__other__";
-    if (!groups.has(key)) groups.set(key, { label: name || "其他", items: [] });
-    groups.get(key).items.push(s);
-  }
-  const groupHeader = (label, count, key) => {
-    const head = document.createElement("li");
-    head.className = "group-head";
-    const collapsed = collapsedGroups.has(key);
-    const icon = key === "__other__" ? "💬" : "📁";
-    const text = document.createElement("span");
-    text.className = "gh-label";
-    // 折叠标记/图标/名字分开成元素：只有名字可省略号截断，长项目名不会把
-    // 折叠箭头和计数挤没（原来整串文本超宽时两端都会被裁）。
-    const caret = document.createElement("span");
-    caret.className = "gh-caret";
-    caret.textContent = collapsed ? "▸" : "▾";
-    const iconEl = document.createElement("span");
-    iconEl.className = "gh-ico";
-    iconEl.textContent = icon;
-    const name = document.createElement("span");
-    name.className = "gh-name";
-    name.textContent = label;
-    const countEl = document.createElement("span");
-    countEl.className = "gh-count";
-    countEl.textContent = `(${count})`;
-    text.append(caret, iconEl, name, countEl);
-    text.title = `${label} · ${count} 个任务 · 点击${collapsed ? "展开" : "折叠"}`;
-    text.addEventListener("click", () => {
-      collapsed ? collapsedGroups.delete(key) : collapsedGroups.add(key);
-      saveCollapsedGroups();
-      renderSessions(sessionsCache);
-    });
-    // 拖动文件夹：行首的 ⠿ 抓手是拖动源（整行可拖会让"点一下折叠"变成误拖）。
-    // 拖动中按指针在目标文件夹的上/下半区插到它之前/之后，松手后落盘顺序。
-    // "其他"是兜底分组，不是项目，不参与排序。
-    head.title = key === UNGROUPED_KEY ? "没有归属项目的任务" : "点名称展开/折叠；拖 ⠿ 调整文件夹顺序";
-    head.dataset.gkey = key;
-    const grip = document.createElement("span");
-    grip.className = "gh-grip";
-    grip.textContent = "⠿";
-    grip.setAttribute("aria-hidden", "true");
-    if (key !== UNGROUPED_KEY) {
-      head.classList.add("draggable");
-      grip.title = "拖动调整文件夹顺序";
-      grip.draggable = true;
-      grip.addEventListener("dragstart", (e) => {
-        if (taskDragId !== null) { e.preventDefault(); return; }   // 两条拖动通道互斥
-        groupDragId = key;
-        groupDragMoved = false;
-        head.classList.add("dragging");
-        e.stopPropagation();
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", `g:${key}`);  // 只用于让 Firefox 起拖
-      });
-    }
-    head.addEventListener("dragover", (e) => {
-      if (groupDragId === null) return;
-      e.preventDefault();
-      e.stopPropagation();   // 文件夹拖动归组头处理：列表层不再按任务落点算一次
-      e.dataTransfer.dropEffect = "move";
-      if (groupDragId === key) return;
-      const r = head.getBoundingClientRect();
-      // 上半区插到本组之前，下半区插到本组之后（与"拖动文件夹"的直觉一致）
-      groupDragMoved = true;
-      placeGroupLocally(ul, groupDragId, key, e.clientY >= r.top + r.height / 2);
-    });
-    head.appendChild(grip);
-    head.appendChild(text);
-    // 项目组头部「＋」：新建一个直接绑定该项目的任务（首条消息建会话时原子绑定）
-    if (key !== "__other__") {
-      const g = groups.get(key);
-      const add = document.createElement("button");
-      add.className = "gh-add";
-      add.textContent = "＋";
-      add.title = `在 ${label} 里新建任务`;
-      add.addEventListener("click", (e) => {
-        e.stopPropagation();
-        newTask(g.items[0].workspace);  // 组内任务的 workspace 即该项目的绝对路径
-      });
-      head.appendChild(add);
-    }
-    return head;
-  };
-  // 项目组在前：按用户拖出的顺序（没拖过的按名排），"其他"固定垫底
-  const projectKeys = [...groups.keys()].filter(k => k !== UNGROUPED_KEY);
-  const keys = orderGroupKeys(
-    new Map(projectKeys.map(k => [k, groups.get(k).label])), sidebarPrefs.order);
-  if (groups.has(UNGROUPED_KEY)) keys.push(UNGROUPED_KEY);
-  const onlyOneGroup = keys.length === 1;
-  for (const key of keys) {
-    const g = groups.get(key);
-    // 只有一个组且是"其他"（全场都没有项目）时不显示组头——列表退化为平铺
-    // （此时也没有拖动抓手：单个兜底组没有顺序可调）
-    if (!(onlyOneGroup && key === UNGROUPED_KEY)) {
-      ul.appendChild(groupHeader(g.label, g.items.length, key));
-    }
-    if (collapsedGroups.has(key) && !onlyOneGroup) continue;
-    for (const s of g.items) {
-      ul.appendChild(taskRow(s, list, key));
-    }
-  }
-  // 末尾垫一个空落点：把任务拖到最后一个文件夹（或最下面）时能命中"追加到此处"
-  const tail = document.createElement("li");
-  tail.className = "list-tail";
-  // 末尾落点挂在最后一个【看得见】的文件夹上：末尾文件夹折叠时不让它指向空组
-  const visibleKeys = keys.filter(k => !(collapsedGroups.has(k) && !onlyOneGroup));
-  tail.dataset.gkey = visibleKeys[visibleKeys.length - 1] || keys[keys.length - 1] || UNGROUPED_KEY;
-  tail.setAttribute("aria-hidden", "true");
-  ul.appendChild(tail);
-}
-
-// 服务端首轮结束后 AI 总结出的新任务名（SSE session_title）：就地改缓存并
-// 重画列表。正在重命名的那一行不碰——用户手已经放在输入框里了，此刻换掉
-// 标题只会让人以为输入丢了（服务端侧也已标记手动，不会覆盖）。
-function onSessionTitle(id, title) {
-  const s = sessionsCache.find(x => x.id === id);
-  if (!s) return;                 // 归档区/别的会话：列表里没有它，等下次拉取
-  if (renamingSession === id) return;
-  if (!title || s.title === title) return;
-  s.title = title;
-  renderSessions(sessionsCache);
-}
-
+// 删除一个任务：先本地移除该行（即时反馈），成功后再对齐服务端；删的是当前任务
+// 就清空对话区回到待新建状态。
 async function doDeleteSession(id) {
   removeSessionLocal(id);  // 先让行消失（即时反馈），请求在后台进行
   try {
@@ -1005,6 +415,7 @@ async function doDeleteSession(id) {
   loadSessions();  // 与服务端对齐一次（时间戳/排序），不阻塞交互
 }
 
+
 async function newTask(presetProject = null) {
   window.ProjectContextUI?.close();
   sessionViewVersion++;
@@ -1015,7 +426,7 @@ async function newTask(presetProject = null) {
   closePicker();
   currentSession = null;
   setComposerArchived(false);
-  confirmingDelete = null;
+  sessionList?.clearDeleteConfirm();   // 新任务视图：取消挂着的删除确认
   pendingProjectPath = presetProject;
   // 【权限模式必须复位】permMode 是全局变量，进会话时由 loadPermMode() 刷成
   // 该会话工作区的模式；而新任务分支里 loadPermMode 会早退（没有 session 可查），
@@ -1294,7 +705,7 @@ let currentSessionArchived = false;
 function refreshConversationHeader() {
   const title = $("conversation-title"), status = $("conversation-status");
   if (!title || !status) return;
-  const session = sessionsCache.find(s => s.id === currentSession);
+  const session = sessionList?.cache.find(s => s.id === currentSession);
   title.textContent = currentSession ? (session?.title || "当前任务") : "新任务";
   title.title = title.textContent;
   const copyId = $("copy-session-id");
@@ -1373,7 +784,7 @@ async function doSwitchSession(id, forceReload) {
   // 会用【上一个会话】的归档标志刷 placeholder，不立刻纠正的话，整个历史加载
   // 期间输入框一直显示错误文案（从非归档切进归档任务时尤为明显）。
   // loadSessions 之后再精调一次（服务端最新状态），见下方。
-  const metaEarly = sessionsCache.find(s => s.id === id);
+  const metaEarly = sessionList?.cache.find(s => s.id === id);
   setComposerArchived(!(metaEarly && !metaEarly.archived));
   chatEl.innerHTML = "";
   welcome();
@@ -1396,9 +807,9 @@ async function doSwitchSession(id, forceReload) {
   await loadSessions();
   if (!isCurrentView()) return;
   // 归档任务可查看不可输入：按服务端最新状态精调（上面已用旧 cache 预设过）。
-  // sessionsCache 只装未归档列表：从归档区点进来的会话在这里查不到（meta=undefined），
+  // 列表缓存只装未归档列表：从归档区点进来的会话在这里查不到（meta=undefined），
   // 保持"归档"兜底加锁（宁可误锁不可误放），再异步向归档列表确认真实状态。
-  const meta = sessionsCache.find(s => s.id === id);
+  const meta = sessionList?.cache.find(s => s.id === id);
   setComposerArchived(!(meta && !meta.archived));
   if (!meta) {
     api("/api/sessions?archived=1").then(list => {
@@ -5970,10 +5381,7 @@ async function logoutNow() {
 document.addEventListener("click", (e) => {
   // 归档的行内「确认」按钮：点其他任何地方即取消（按钮消失）。
   // 确认按钮与所在行的点击各自 stopPropagation，不会走到这里。
-  if (confirmingArchive !== null) {
-    confirmingArchive = null;
-    renderSessions(sessionsCache);
-  }
+  sessionList?.clearArchiveConfirm();   // 点了别处：收起行内归档确认
   // 点弹窗外空白处关闭浮动层
   for (const [pop, btn] of [["ctx-pop", "stat-seg-ctx"], ["stat-pop", "stat-seg-run"], ["tok-pop", "stat-seg-tok"], ["model-pop", "model-chip"], ["user-pop", "user-btn"], ["git-pop", "git-chip"], ["attach-pop", "attach-chip"], ["perm-pop", "perm-chip"], ["todo-pop", "todo-chip"], ["memory-pop", "memory-chip"]]) {
     const el = $(pop);
@@ -6498,7 +5906,7 @@ function boot() {  // 登录成功（或刷新后 token 仍有效）后的页面
   loadWorkspace();
   loadSessions();
   restoreQueue(null);
-  startStatePolling();  // 列表状态徽标的低频刷新（见 startStatePolling）
+  sessionList?.startPolling();  // 列表状态徽标的低频刷新（见 session_list.js）
   restoreDocsWidth();       // 恢复上次的文档栏宽度
   restoreDocsListState();   // 恢复文档列表的折叠态
   bindDocsResizer();        // 文档栏左缘的拖拽把手
@@ -6531,61 +5939,6 @@ const SIDE_COLLAPSED_KEY = "sidebarCollapsed";
 const SIDE_LEAVE_DELAY = 260;   // 鼠标移出后延迟收起：给"滑向悬浮层"留出过渡时间
 
 // 任务列表的两条拖动通道，都在列表层统一接线（行是每次重画新建的，挂在行上的
-// 监听不承担"算落点"的职责）：
-//   1. 拖动行里的任务 → 按指针坐标在任务行之间落位（含跨文件夹）；
-//   2. 拖动文件夹 → 在组头之间落位，松手后保存文件夹顺序。
-function initTaskListDrag() {
-  const ul = $("task-list");
-  if (!ul) return;
-  ul.addEventListener("dragover", (e) => {
-    if (taskDragId === null) return;   // 文件夹拖动由各自的组头处理（组头会 stopPropagation）
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    const source = ul.querySelector(`.task[data-sid="${cssEsc(taskDragId)}"]`);
-    const nowGroup = source ? source.dataset.gkey : null;
-    const target = taskDropTarget(ul, e.clientY);
-    if (!target) { clearTaskDropHint(); return; }
-    // 跨文件夹：只在目标文件夹上高亮，不画行间插入线——任务不属于那个项目，
-    // 松手后列表按真实归属重画即归位（任务归属由"工作区"决定，拖动不改数据）。
-    if (target.gkey !== nowGroup) {
-      const marker = target.pos === "into"
-        ? target.li
-        : (ul.querySelector(`:scope > .group-head[data-gkey="${cssEsc(target.gkey)}"]`) || target.li);
-      showOnly(marker, "drop-into");
-      return;
-    }
-    if (target.pos === "into") { showOnly(target.li, "drop-into"); return; }
-    showOnly(target.li, target.pos === "before" ? "drop-before" : "drop-after");
-    taskDragMoved = true;
-    insertTaskRow(ul, source, target);
-  });
-  // 拖到列表上下边缘时自动滚动：列表很长时，否则最后一屏的任务永远拽不到上面
-  ul.addEventListener("dragover", (e) => {
-    if (taskDragId === null && groupDragId === null) return;
-    const r = ul.getBoundingClientRect();
-    const edge = 36;
-    const next = e.clientY < r.top + edge ? -10 : e.clientY > r.bottom - edge ? 10 : 0;
-    if (next === autoScrollStep && autoScrollFrame) return;
-    autoScrollStep = next;
-    if (autoScrollStep && !autoScrollFrame) autoScrollFrame = requestAnimationFrame(stepAutoScroll);
-  });
-  const stepAutoScroll = () => {
-    autoScrollFrame = 0;
-    if ((taskDragId === null && groupDragId === null) || autoScrollStep === 0) return;   // 指针离开边缘即停
-    ul.scrollTop += autoScrollStep;
-    autoScrollFrame = requestAnimationFrame(stepAutoScroll);
-  };
-  // 拖出列表：清掉插入线（dropEffect 变成 none，松手即取消）
-  ul.addEventListener("dragleave", (e) => {
-    if (taskDragId === null) return;
-    if (!e.relatedTarget || !ul.contains(e.relatedTarget)) clearTaskDropHint();
-  });
-  // 松手/拖出窗口都走同一条收尾路径；挂在 document 捕获阶段，拖动源被搬走也不丢
-  document.addEventListener("dragend", finishDrag, true);
-  document.addEventListener("drop", finishDrag, true);
-  ul.addEventListener("drop", (e) => e.preventDefault());
-}
-
 function sidebarEl() { return document.querySelector(".sidebar"); }
 
 function initSidebar() {
@@ -6595,7 +5948,7 @@ function initSidebar() {
   const mask = $("side-mask");
   const nav = $("nav-toggle");
   if (!side || !btn || !hover) return;
-  initTaskListDrag();
+  sessionList?.initDrag();
 
   const setCollapsed = (collapsed) => {
     side.classList.toggle("collapsed", collapsed);
