@@ -198,7 +198,24 @@ frontend/
 | 2-b | 会话栏顺序/折叠偏好 → `sidebar_prefs.js`（纯逻辑 + 单测） | ✅ |
 | 2-c-1 | 列表纯逻辑 → `session_list_model.js`（分组 / 组序 / 拖动落位换算，12 测） | ✅ |
 | 2-c-2 | 列表渲染 + 拖动 → `session_list.js`（`createSessionList`，状态收进闭包） | ✅ |
+| R3-1 | `turn_live.py` + 总线现场 `SessionEvents.live`（回合边界建立/推进/清除，零额外 I/O） | ✅ |
+| R3-2 | `GET /api/sessions/<sid>/turn`（`derive_state` 优先级 + `build_snapshot` 纯函数，15 测） | ✅ |
+| R3-3 | 前端 `turn_snapshot.js`：**先快照后开流**，`planApply` 决定接管/跳过/以服务端为准（14 测） | ✅ |
+| R3-4 | `caught_up` 带 `user_mid`：前端据此识别"补发的这轮是不是我按快照画的那轮" | ✅ |
 | 3 | 渲染层 / 事件流拆分 | ⬜ |
+
+**R3 过程中发现的真实缺陷（都已在本次修复）**：
+
+1. **双重归一化**：`attach()` 先把响应归一化再交给 `apply`，而 `apply` 按契约字段
+   `user_mid` 读——拿到的是改名后的 `userMid`，快照被当成 idle 丢弃，切回进行中回合
+   的过程轨迹能画出来、状态却永远不接管。现已约定 `apply` 收到的**是原始响应**，
+   并在单测里钉死。
+2. **`caught_up` 不带回合身份**：前端判断"服务端已在跑、本地却挂着生成中"时只比对
+   `historyCompletedMids`，而快照接管路径画的回合没经历过那条分支，会被误判成
+   "过期回合"并复位。`caught_up` 补上 `user_mid` 后，只有"服务端这轮确实结束了"才收尾。
+3. **同帧 true→false**：快照应用末尾一次 `isCurrentView()` 不成立就 `setStreaming(false)`，
+   与前面的 `setStreaming(true)` 落在同一帧，表现为"一切就绪但按钮还是发送"。
+   视图切换本身会复位，这里只撤计时器、不再撤流式态。
 
 **2-c 的做法（为什么先拆纯逻辑再拆控制器）**：这块原本已是一个自然的内聚块（列表状态 +
 渲染 + 拖动），难点不在"要不要拆"而在"它写 10 个 app.js 全局"。分两步：

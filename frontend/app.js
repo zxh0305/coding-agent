@@ -803,7 +803,23 @@ async function doSwitchSession(id, forceReload) {
   await loadHistoryPage();        // 时间线先行：补发定性（finishBoot）要拿它比对
   if (!isCurrentView()) return;
   loadTodos();                    // 本会话的任务清单（若有）：驱动右上角 📋 入口
-  openEvents(id);                 // 再接事件流：断线/刷新期间的回合靠 since 补发接上
+  // 【顺序即正确性】先拿服务端回合快照（GET /turn），把"这一回合跑到哪了"一次
+  // 画全；再开事件流，补发与快照重叠的部分由 seq 闸门丢弃。以前是反过来的：
+  // 先开流、等补发把状态推过来，期间界面靠本地旗标猜——停止按钮停在发送态、
+  // 过程卡不展开、计时从 0 重数都出在这段窗口里。见 frontend/turn_snapshot.js。
+  try {
+    await TurnSnapshot.attach({
+      sid: id,
+      fetchSnapshot: fetchTurnSnapshot,
+      apply: (snap) => applyTurnSnapshot(snap, isCurrentView),
+      openStream: openEvents,
+      isCurrent: isCurrentView,
+    });
+  } catch (e) {
+    // 快照只是"更早画全"的优化：它挂了也必须开流，否则整段会话没有实时更新
+    console.error("[turn] 回合快照接入失败，退回等补发", e);
+    if (isCurrentView()) openEvents(id);
+  }
   await loadSessions();
   if (!isCurrentView()) return;
   // 归档任务可查看不可输入：按服务端最新状态精调（上面已用旧 cache 预设过）。
@@ -2746,7 +2762,13 @@ function finishBoot(caughtUp) {
       if (srvStart > 0 && !qStart) qStart = srvStart;
       setStreaming(true);
     } else if (caughtUp && caughtUp.running === false && streaming) {
-      if (activeTurnMid && historyCompletedMids.has(activeTurnMid)) {
+      // 补发段完整包含了一整轮、而这一轮正是本地按快照画好的（caught_up.user_mid
+      // 与 activeTurnMid 相同）：说明"本地在跑"是过期的判断——服务端这一轮已结束，
+      // 走正常收尾。注意不能只看 historyCompletedMids：快照接管路径画的回合没有
+      // 经历 turn_start 落库，那份集合里没有它。
+      if (activeTurnMid && caughtUp.user_mid && caughtUp.user_mid === activeTurnMid) {
+        applyRoundEndActions(endRound(refreshTurnState(), "normal"));
+      } else if (activeTurnMid && historyCompletedMids.has(activeTurnMid)) {
         applyRoundEndActions(endRound(refreshTurnState(), "normal"));
       } else if (activeTurnMid || !myNonce) {
         // A local optimistic submission with no turn_start is still awaiting acceptance.
@@ -2757,6 +2779,73 @@ function finishBoot(caughtUp) {
     finishingBoot = false;
   }
   if (viewVersion === sessionViewVersion) dispatchNextQueued();
+}
+
+// 本页是否正在实时渲染"这一回合"（进行中回合的 mid 与最后一条用户消息的 mid 一致）。
+// TurnSnapshot.planApply 用它决定"接管 / 跳过 / 以服务端为准"。
+async function fetchTurnSnapshot(sid) {
+  try { return await api(`/api/sessions/${encodeURIComponent(sid)}/turn`); }
+  catch (e) { console.warn("[turn] 快照拉取失败，退化为等补发", e && e.message); return null; }
+}
+
+// 用快照接管本地视图：把过程轨迹挂到本轮用户消息上，走与"刷新时后端在历史
+// 里带 running_trace"完全相同的渲染路径。只增补、不重建——本页已在实时渲染
+// 的同一回合一律跳过（planApply 的 skip 分支），否则会把流式中的内容闪掉。
+function applyTurnSnapshot(rawSnap, isCurrentView) {
+  try { applyTurnSnapshotInner(rawSnap, isCurrentView); }
+  catch (e) { console.error("[turn] 快照应用失败（不影响事件流）", e); }
+}
+
+function applyTurnSnapshotInner(rawSnap, isCurrentView) {
+  const snap = TurnSnapshot.normalize(rawSnap);
+  if (!snap.userMid || !isCurrentView()) return;
+  const plan = TurnSnapshot.planApply(snap, { turnMid: activeTurnMid ||
+    [...chatEl.querySelectorAll('[data-role="user"]')].pop()?.dataset.mid || null });
+  if (plan.action !== "adopt") {
+    // 已经在实时渲染：只补两条本地可能缺的信息（不重画任何已存在的节点）
+    if (plan.action === "skip") {
+      if (!qStart && snap.startedAt) qStart = snap.startedAt * 1000;
+    }
+    return;
+  }
+  const already = [...chatEl.querySelectorAll('[data-role="user"]')]
+    .some(node => node.dataset.mid === snap.userMid);
+  if (!already) tagLastUntaggedUser(snap.userMid);   // 本 tab 刚发出、服务端才落定 mid
+  let liveEl = null;
+  if (snap.trace && snap.trace.length) {
+    const block = window.CodingAgentBlocks.runningTraceBlock({
+      _runningTrace: snap.trace, _runningStartedAt: snap.startedAt, role: "user", mid: snap.userMid,
+    });
+    // 已有同回合的过程卡（补发先到一步）就不画第二张
+    const dup = chatEl.querySelector(`[data-turn-mid="${CSS.escape(snap.userMid)}"]`);
+    if (block && !dup) liveEl = blocksRenderer.renderBlock(block);
+  }
+  if (liveEl) chatEl.appendChild(liveEl);
+  // 启动 L1 现场：停在权限确认 / 正常跑都进入"生成中"（停止按钮 + 计时），
+  // 计时起点用服务端给的回合真起点，避免刷新后从 0 重数。
+  activeTurnMid = snap.userMid;
+  ConversationInputsUI.sync(true);
+  liveTracker.feed({ type: "turn_start", started_at: snap.startedAt });
+  qStart = snap.startedAt ? snap.startedAt * 1000 : Date.now();
+  setStreaming(true);
+  clearInterval(metaTimer);
+  metaTimer = setInterval(() => {
+    if (metaEl && streaming) metaEl.textContent = metaText(((Date.now() - traceStart()) / 1000).toFixed(1), usageNow);
+    if (traceEl && streaming) traceTick();
+  }, 100);
+  // 快照应用期间用户若已切走：上面挂的计时器属于旧视图，立刻撤掉。
+  // 注意只撤计时器、**不撤 streaming**——视图切换本身会走 resetStreamState 复位，
+  // 这里再调一次会在"同帧内先 setStreaming(true) 再 false"，表现为一切就绪但
+  // 按钮还是"发送"（实测过的坑）。
+  if (!isCurrentView()) { clearInterval(metaTimer); metaTimer = null; return; }
+  const label = TurnSnapshot.statusLabel(snap);
+  if (label && connectionState === "connecting") {
+    // 开流前先给一句准确的状态；流连上后由 refreshConversationHeader 接管
+    const status = $("conversation-status");
+    if (status) { status.textContent = label.label; status.dataset.state = label.state; }
+  }
+  if (snap.roundNo) curRoundNo = snap.roundNo;
+  refreshConversationHeader();
 }
 
 // 回合收尾的【公共半边】：两条"回合结束"路径都必须走的清理与推进。

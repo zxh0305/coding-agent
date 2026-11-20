@@ -396,8 +396,16 @@ class SessionRoutes:
             for seq, event in items:
                 self.wfile.write(sse_frame(seq, event))
                 last_written = seq
+            # live 与 running 是分两次读的，中间最多差"回合刚结束"的微秒级窗口；
+            # 前端以 running 为准，live 只用来带回合身份，取到 None 也无害。
+            live = bus.live
             self.wfile.write(sse_frame(None, {"type": "caught_up", "running": bus.running,
-                                              "started_at": bus.round_started_at}))
+                                              "started_at": bus.round_started_at,
+                                              # 本回合的 user_mid：客户端据此判断"补发段里的
+                                              # 这一回合是不是我已经按快照画好的那个"——
+                                              # 否则会把它当成"服务端已在跑、本地却挂着生成中"
+                                              # 的过期回合，误判为中断并复位（实测反复切会话闪掉）。
+                                              "user_mid": (live.user_mid if live else None)}))
             while True:
                 try:
                     item = sub.get(timeout=15)

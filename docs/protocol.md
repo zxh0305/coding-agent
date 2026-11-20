@@ -108,7 +108,7 @@ delta 归并规则：`answer_delta` 带 `mid` → 归并进同一气泡；`reaso
 
 | type | 载荷 | 要点 |
 |---|---|---|
-| `caught_up` | `{running}` | 补发完成。`running: false` 而前端仍挂在生成中 → 回合死于断线间，提示重发 |
+| `caught_up` | `{running, started_at, user_mid}` | 补发完成。`running: false` 而前端仍挂在生成中 → 回合死于断线间，提示重发。`user_mid` 是服务端**当前**进行中回合的输入 mid（无则在跑字段为 null）：前端据此识别"我正在渲染的这轮"是否就是服务端那一轮 |
 | `resync` | `{current_seq}` | 补不齐（§5）：客户端全量刷新后以 current_seq 为锚重连 |
 
 ## 5. 补发规则（replay_plan）
@@ -147,6 +147,38 @@ localStorage 记每会话最近 seq）。服务端按客户端状态推导，三
 4. **trace 快照**：进行中回合的执行过程按 user_mid 节流落库（session_traces
    表），历史接口发现回合仍在跑时带回 running_trace，切会话/刷新据此补画
    折叠条；正式轨迹在收尾时按 answer_mid 落库、临时快照行删除。
+
+## 6.1 进行中回合快照：`GET /api/sessions/<sid>/turn`
+
+切回/刷新一个**仍在跑**的会话时，前端先拿这份自洽快照一次画全，再开 `events`
+接流（`after=last_seq` 由浏览器 `Last-Event-ID` 自动续接）。顺序不可颠倒：先开流
+再补状态，中间那段窗口里界面只能靠本地旗标猜——停止按钮停在发送态、过程卡不
+展开、计时从 0 重数都出在这里。
+
+```json
+{
+  "state": "running",          // idle | running | waiting | stopping | done | error | interrupted
+  "running": true,             // state ∈ {running, waiting, stopping}
+  "user_mid": "…",             // 本轮输入消息 mid（running 时非空）
+  "started_at": 1795173304.39, // 回合起点（秒）
+  "elapsed_s": 31.2,
+  "round_no": 2,
+  "progress_at": 1795173335.1, // 最近一次进展（首个模型事件 / 最近工具）
+  "idle_s": 0.4,               // 以 progress_at 计的静默秒数（卡住自证用它，不是"已工作 N 秒"）
+  "last_tool": {"name": "run_bash", "at": 1795173335.1},
+  "pending_permission": {"id": "…", "tool": "run_bash", "input": {}, "reason": "…"} | null,
+  "running_trace": [ … ],      // 仅 running：已累积的过程轨迹（与历史接口同结构）
+  "checks": [ … ]              // 仅 running：本轮检查
+}
+```
+
+口径：
+- **状态优先级**：`stopping`（已请求停止）> `waiting`（待确认权限数 > 0）> `running`；
+  不在跑时看 `session_turns`：`done`/`error`/`interrupted` 只在**未读**时返回，已读回到 `idle`。
+- **库里写着 running 但总线不在跑**（刚重启的边缘窗口）→ 报 `interrupted`，绝不谎报运行中。
+- 实现：`backend/turn_live.py`（纯函数，`TurnLive` / `derive_state` / `build_snapshot`）
+  + `events.SessionEvents.live`（由 `turn_start` 建立、其余事件 `advance()`、`turn_end` 清除）。
+  前端对应 `frontend/turn_snapshot.js`（`normalize` / `planApply` / `attach`）。
 
 ## 7. 演进规则
 

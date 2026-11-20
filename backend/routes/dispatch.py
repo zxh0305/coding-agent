@@ -193,6 +193,10 @@ class DispatchMixin:
                 return self._handle_session_artifact(sid)
             if sub == "events":
                 return self._handle_session_events(sid)
+            if sub == "turn":
+                # 进行中回合的完整现场：前端切回/刷新后先拿它一次画全，再接流。
+                # 不在跑时状态来自库里的 session_turns（done/error/interrupted）。
+                return self._json(busref._turn_snapshot(sid))
             if sub == "docs":
                 return self._handle_session_docs(sid)
             if sub == "attachments":

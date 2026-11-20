@@ -27,6 +27,7 @@ log = logging.getLogger("app")
 _session_lock = None          # 按会话加锁
 _event_bus = None             # 会话事件总线工厂
 _session_state = None         # 任务运行状态计算
+_turn_snapshot = None         # 进行中回合的完整现场（GET /api/sessions/<sid>/turn）
 _build_permission_gate = None  # 权限闸门构造
 _stop_target = None           # 停止请求目标解析
 _spawn_memory_extraction = None  # 轮末记忆提取启动点
@@ -36,7 +37,7 @@ _run_round = None             # 回合执行体（services.turn._run_round）
 # 来源——加新注入点只需在这里补一个名字（下面的 None 占位仍要写，供类型提示
 # 与读者对照），校验自动跟上，不会漏。
 INJECTION_POINTS: tuple[str, ...] = (
-    "_session_lock", "_event_bus", "_session_state", "_build_permission_gate",
+    "_session_lock", "_event_bus", "_session_state", "_turn_snapshot", "_build_permission_gate",
     "_stop_target", "_spawn_memory_extraction", "_run_round",
 )
 

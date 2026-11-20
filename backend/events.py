@@ -36,6 +36,8 @@ from queue import Empty, Full, Queue
 
 from contracts import events as contracts
 
+import turn_live
+
 log = logging.getLogger("events")
 
 # 环形缓冲容量：按"一次长回合的事件量"取量级。一轮几十个 delta + 若干工具
@@ -122,6 +124,10 @@ class SessionEvents:
         # 本回合 turn_start 的墙钟时刻（time.time()）：补发/重连的客户端没有
         # 本地 qStart，只有它才能在摘要行继续显示「已工作 N 秒」而不是从 0 起。
         self._round_started: float | None = None
+        # 进行中回合的现场（turn_live.TurnLive）：在 turn_start 时新建、turn_end 时
+        # 丢弃，其余事件用 advance() 推进。这是"回合在进行中到底是什么样"的唯一
+        # 内存真相——GET /api/sessions/<sid>/turn 直接读它，前端不再靠旗标猜。
+        self.live = None
 
     # ---------- 读取 ----------
 
@@ -177,12 +183,26 @@ class SessionEvents:
             if etype == "turn_start":
                 self.running = True
                 self._round_seq = seq
+                ts0 = event.get("started_at")
+                self.live = turn_live.TurnLive(
+                    user_mid=str(event.get("user_mid") or ""),
+                    started_at=float(ts0) if isinstance(ts0, (int, float)) else time.time(),
+                    nonce=event.get("nonce"),
+                )
                 # 取事件自带时刻（缺省才用当下）：补发段里 turn_start 的发布
                 # 时刻才是回合真正的起点，用「此刻」会把整段已过去的时间抹掉。
                 ts = event.get("started_at")
                 self._round_started = float(ts) if isinstance(ts, (int, float)) else time.time()
             elif etype == "turn_end":
                 self.running = False
+                self.live = None   # 终态的真相回到库里的 session_turns
+            elif self.live is not None:
+                # 其余事件只推进现场（round / 模型首个增量 / 工具调用），
+                # 不产生任何额外 I/O。
+                try:
+                    self.live = turn_live.advance(self.live, event, time.time())
+                except Exception:      # 现场记账是观测面：出错绝不影响事件分发
+                    pass
             subs = list(self._subs)
             # 是否落库（在锁内判定，避免多个发布者竞争同一刻度）
             boundary = etype in ("turn_start", "turn_end")

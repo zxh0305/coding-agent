@@ -246,6 +246,54 @@ def _session_state(sid: str) -> str:
     return "none" if row.get("seen") else "interrupted"
 
 
+def _turn_snapshot(sid: str) -> dict:
+    """进行中回合的完整现场（GET /api/sessions/<sid>/turn）。
+
+    这是"切回一个还在跑的会话"的唯一真相来源：前端先拿它一次画全，再用
+    SSE `after=last_seq` 接流增量。此前前端靠本地旗标猜，导致停止按钮停在
+    发送态、过程卡不展开、计时从 0 重数等问题（见 turn_live 模块说明）。
+
+    三样证据合成（顺序即优先级，见 turn_live.derive_state）：
+      1. 总线现场  bus.live（回合起点/轮次/最近进展）+ bus.running
+      2. 闸门      pending 数 > 0 → waiting，并把卡片内容一并带回
+      3. 库里的账  session_turns 的终态（done/error/interrupted + 未读）
+    """
+    import time as _time
+    import turn_live
+    with _lock:
+        bus = _buses.get(sid)
+        agent = _agents.get(sid)
+    live = bus.live if bus is not None else None
+    running = bool(bus is not None and bus.running)
+    # 兜底：总线在跑但现场丢了（理论上不会；防御 turn_start 被手工发布过的旧路径）
+    if running and live is None:
+        live = turn_live.TurnLive(user_mid="", started_at=bus.round_started_at
+                                  or _time.time())
+    cancel = bool(agent is not None and agent.cancel_event is not None
+                  and agent.cancel_event.is_set())
+    pending = agent.permissions.pending_list() if agent is not None else []
+    db_turn = None
+    if live is not None and live.user_mid:
+        db_turn = db.get_turns(sid, [live.user_mid]).get(live.user_mid)
+    elif not running:
+        db_turn = db.latest_turns([sid]).get(sid)
+    state = turn_live.derive_state(
+        bus_running=running, cancel_requested=cancel, pending_permissions=len(pending),
+        bus_started_at=bus.round_started_at if bus is not None else None,
+        db_turn=db_turn,
+    )
+    trace = checks = None
+    if running and live is not None and live.user_mid:
+        trace = db.get_trace(sid, live.user_mid)
+        checks = db.get_checks(sid, live.user_mid)
+    return turn_live.build_snapshot(
+        state=state, live=live,
+        bus_started_at=bus.round_started_at if bus is not None else None,
+        trace=trace, checks=checks,
+        pending_permission=(pending[0] if pending else None),
+        now=_time.time(),
+    )
+
 # ask 等待用户决定的上限（秒）。超时不是安全边界——超时按拒绝处理，本来就
 # 站在安全侧；这里只是防挂死：别让 worker 线程为一张再没人看的卡片等一辈子。
 PERMISSION_ASK_TIMEOUT = 300
@@ -361,6 +409,7 @@ def install_service_hooks() -> None:
         _stop_target=_stop_target,
         _spawn_memory_extraction=_spawn_memory_extraction,
         _run_round=_run_round,
+        _turn_snapshot=_turn_snapshot,
     )
     _assert_hooks_installed()
 

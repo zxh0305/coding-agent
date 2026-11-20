@@ -631,6 +631,17 @@ class PermissionGate:
         with self._lock:
             return len(self._pending)
 
+    def pending_list(self) -> list[dict]:
+        """待确认请求的只读快照（GET /api/sessions/<sid>/turn 用）。
+
+        只暴露前端画卡片需要的最小字段：id / 工具 / 参数 / 命中原因。
+        返回副本，调用方拿不到内部对象（也就改不了闸门状态）。
+        """
+        with self._lock:
+            return [{"id": p.id, "tool": p.tool, "input": dict(p.arguments or {}),
+                     "reason": p.reason}
+                    for p in self._pending.values()]
+
     # ---------- 判定 ----------
 
     def _effective_rules(self) -> list[Rule]:
