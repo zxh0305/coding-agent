@@ -202,6 +202,24 @@ frontend/
 | R3-2 | `GET /api/sessions/<sid>/turn`（`derive_state` 优先级 + `build_snapshot` 纯函数，15 测） | ✅ |
 | R3-3 | 前端 `turn_snapshot.js`：**先快照后开流**，`planApply` 决定接管/跳过/以服务端为准（14 测） | ✅ |
 | R3-4 | `caught_up` 带 `user_mid`：前端据此识别"补发的这轮是不是我按快照画的那轮" | ✅ |
+| R1-1 | `turn_decide.py`：回合循环决策树抽为纯函数（`decide_post_model` / `decide_budget` / `decide_loop_exit`），20 条穷举测试覆盖全部边界条件与跨分支不变量 | ✅ |
+| R1-2 | `_run()` 重接线为决策函数分发 | ⬜ 见下方风险论证 |
+
+**R1 的风险论证（为什么不直接把 _run() 改成 reducer dispatch）**：
+_run() 是一个 240 行的生成器，20+ 个 yield 点与 history 原位变更、工具结果回填、
+completion_policy 生成器深度交织。完整 reducer（reduce(state, event) → state +
+effects）理论上更"纯"，但实际做意味着把每个 yield 拆成 effects 列表再逐个执行，
+改动面覆盖整个回合生命周期。这些代码已经被 1047 个后端测试覆盖且在生产环境稳定
+运行——重写的回归风险远超架构收益。
+
+所以 R1 的当前形态是：**决策树抽成纯函数 + 穷举测试**，不改 _run() 的执行路径。
+决策函数作为文档（优先级显式可查）、测试 oracle（未来改 _run() 可对着穷举测试
+验证）、以及将来重构的基础。穷举覆盖了两个方向的不变量：
+  * cancel_requested 优先于一切（32 种其余字段组合全 TAIL_STOPPED）
+  * turn_inputs_count > 0 仅次于取消
+  * completion_final + has_tool_calls → 不执行工具
+  * 无 tool_calls 时按 策略反馈 → 未提交 → 收尾 顺序降级
+  * 预算决策：有进展+有额度 → 续轮；否则 → 交收尾
 | R3-5 | 补发定性抽成纯函数 `bootVerdict`：服务端事实（running / user_mid / `mid_turn_start`）+ 本地视图 → 收尾 / 保持 / 判断线 / 不动 | ✅ |
 | R3-6 | 真机四场景回归：切回进行中、刷新后切回、断线重连、服务重启（中断） | ✅ |
 | 3-a | 过程条摘要行 → `trace_status.js`（时长格式 / 防闪窗口 / 拼句，8 测） | ✅ |
