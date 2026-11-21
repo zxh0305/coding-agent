@@ -206,7 +206,34 @@ frontend/
 | R3-6 | 真机四场景回归：切回进行中、刷新后切回、断线重连、服务重启（中断） | ✅ |
 | 3-a | 过程条摘要行 → `trace_status.js`（时长格式 / 防闪窗口 / 拼句，8 测） | ✅ |
 | 3-b | 流式增量合帧 → `stream_buffer.js`（合并 / 分桶 / 丢弃 / 晚到帧，6 测） | ✅ |
-| 3-c | 渲染层主体（时间线 / 过程窗 / 子代理卡，~1000 行，需要控制器） | ⬜ |
+| 3-c | 渲染层主体 → `live_trace.js`（`createLiveTrace`，832 行；app.js 7173 行） | ✅ |
+
+**3-c 的做法**：732 行原样搬入 `createLiveTrace(deps)` 闭包，28 个可变状态收进闭包（**没有第二份副本**）。
+app.js 侧用 `Object.defineProperty(globalThis, name, ...)` 把 63 个名字挂回同名访问器——
+外部几百处读写一个字不改，但每次读写都经过同一个点（后续收口容易）。
+跨区段依赖（贴底/通知/api/格式化）经 `g(name)` 注入，与"同一文件里的函数声明"时序等价。
+
+**本批踩到的坑（全部是真机才能发现的）**：
+1. **return 块状态导出为裸值而非访问器**——`traceEl,` 而非 `traceEl: { get, set }`。
+   app.js 侧的 getter 调 `.get()` 永远拿到初始 null。所有状态写入被静默丢弃，
+   表现为"trace 卡出现但 running 类没有、秒数冻结在 0"。通过 setter 探针（记录
+   每次 .set() 的调用栈）定位。修复：return 块统一为 `{ get, set }`。
+2. **Map 状态被误当访问器**——`subagentCards` 是 const Map，Map 原型上有 .get/.set
+   方法，`typeof api.get === "function"` 判定为真 → 调 map.get() 返回 undefined。
+   修复：用 `Object.prototype.hasOwnProperty.call(api, "get")`（自有属性判定）。
+3. **const 漏导出**——`subagentCards` 是 `const` 非 `let`，return 块的 lets 列表
+   不包含它 → globalThis 访问器返回 undefined → `.clear()` 报错。
+   修复：导出清单从**实际顶层声明**生成，不从手工列表抄。
+4. **跨块依赖遗漏**——`scrollBottom` / `activeTurnMid` 在 free-identifier 扫描时
+   遗漏（声明在另一个已搬出的模块里）。`LIVE_TRACE_LOOKUP` 表需与 g() 调用
+   一一对应。修复：交叉核对脚本化。
+5. **draftTimer 悬空**——drafts.js 搬出时 `draftTimer` 留在闭包里，但 app.js 的
+   `send()` 仍然 `clearTimeout(draftTimer)` → ReferenceError。
+   修复：drafts.js 暴露 `cancelPendingSave()` 方法。
+
+**验证**：前端 207 测、后端 1047 测全过；真机（全新环境 + 剧本模型）：
+UI 路径发送 → 过程条出现在 running 状态 → 回合结束回发送态 → 最终回答上屏 →
+无中断误判 → 无异常。R3 四场景复测全过（7/7, 6/6, 4/4）。
 
 **3-a / 3-b 的取舍**：渲染层主体每次量耦合都有 9–15 个外部依赖（`traceEl`、`thinkBox`、
 `liveTracker`、`qStart`…），整块搬走只有两条路：要么把状态换成另一种隐式依赖，要么先引入

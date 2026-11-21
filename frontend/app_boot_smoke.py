@@ -51,6 +51,7 @@ EXTRACTED_MODULES = {
     "TurnSnapshot": ["normalize", "planApply", "withRunningTrace", "statusLabel", "attach", "bootVerdict"],
     "TraceStatus": ["fmtElapsed", "pickDoing", "summaryLine", "startOf"],
     "createStreamBuffer": None,
+    "createLiveTrace": None,
 }
 
 

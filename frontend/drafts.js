@@ -43,7 +43,10 @@ function createDrafts(deps) {
     draftTimer = setTimeout(() => saveDraft(currentSession()), 300);
   });
 
-  return { DRAFT_NEW, draftKey, saveDraft, restoreDraft };
+  /** send() 前调用：取消待写的防抖存盘（已发出的消息不该再被旧草稿覆盖）。 */
+  function cancelPendingSave() { clearTimeout(draftTimer); }
+
+  return { DRAFT_NEW, draftKey, saveDraft, restoreDraft, cancelPendingSave };
 }
 
 if (typeof module === "object" && module.exports) module.exports = { createDrafts };
