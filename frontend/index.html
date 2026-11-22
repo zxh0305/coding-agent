@@ -11,7 +11,7 @@
 
   <!-- 设备模式判定：同步加载且排在样式表之前，首帧就带上 html[data-mode] -->
   <script src="mode.js"></script>
-  <link rel="stylesheet" href="style.css?v=20261113-sidebar-drag">
+  <link rel="stylesheet" href="style.css?v=20261122-oneline-filter">
   <!-- highlight.js 主题（代码块高亮配色，配合 .md-pre 的深色底）。
        marked / DOMPurify / hljs 三个库 vendor 在 vendor/，任一缺失时
        app.js 自动降级为纯文本渲染（MD_READY 探测），页面不白屏。 -->
@@ -54,6 +54,12 @@
         <button id="archive-btn" class="archive-btn" title="归档区">
           🗄 归档<span id="archive-count" class="archive-count" hidden>0</span>
         </button>
+      </div>
+      <!-- 会话过滤：纯客户端按标题过滤，⌘K/Ctrl+K 聚焦、Esc 清空。
+           逻辑在 session_list.js（过滤生效期间禁用拖动，见那里的说明） -->
+      <div class="task-filter">
+        <input id="task-filter" type="search" placeholder="🔍 过滤会话…" autocomplete="off"
+               title="按标题过滤会话（⌘K 聚焦 · Esc 清空）">
       </div>
       <ul id="task-list" class="task-list"></ul>
       <button id="exp-open" class="new-task" type="button">实验与运行记录</button>
@@ -604,7 +610,7 @@
   <script src="auth.js"></script>
   <script src="sidebar_prefs.js"></script>
   <script src="session_list_model.js"></script>
-  <script src="session_list.js"></script>
+  <script src="session_list.js?v=20261122-oneline-filter"></script>
   <script src="turn_snapshot.js"></script>
   <script src="trace_status.js"></script>
   <script src="stream_buffer.js"></script>
@@ -625,7 +631,7 @@
   <script src="image_editor.js"></script>
   <script src="server_queue.js"></script>
   <script src="conversation_inputs.js"></script>
-  <script src="app.js"></script>
+  <script src="app.js?v=20261122-oneline-filter"></script>
   <script src="skills_state.js"></script>
   <script src="skills_view.js"></script>
   <script src="project_context_view.js"></script>

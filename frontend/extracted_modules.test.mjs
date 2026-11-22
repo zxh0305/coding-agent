@@ -249,8 +249,9 @@ test("app.js 不再定义已抽出的实现（防止两份代码漂移）", () =
     assert.equal(src.includes(sig), false, `app.js 里仍有 ${sig}，应只保留委托`);
   }
   // 已抽出的模块必须在 index.html 里排在 app.js 之前
+  // src 允许带 ?v= 缓存戳（style.css 一直用这个惯例，脚本也开始用了）
   const html = fs.readFileSync(path.join(here, "index.html"), "utf8");
-  const at = (f) => html.indexOf(`<script src="${f}"></script>`);
+  const at = (f) => html.search(new RegExp(`<script src="${f}(\\?[^"]*)?"></script>`));
   for (const f of ["stall_runtime.js", "device_mode.js", "drafts.js", "bubble_actions.js"]) {
     assert.ok(at(f) > 0, `${f} 未在 index.html 引入`);
     assert.ok(at(f) < at("app.js"), `${f} 必须排在 app.js 之前`);

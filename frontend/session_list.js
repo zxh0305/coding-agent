@@ -35,6 +35,7 @@ function createSessionList(deps) {
   let confirmingDelete = null; // 正处于"确认删除"状态的任务 id（二次确认，防误触）
   let confirmingArchive = null;// 正处于"确认归档"状态的任务 id（行内「确认」按钮）
   let renamingSession = null;  // 正在重命名的任务 id（行内出现输入框）
+  let filterText = "";         // 过滤框关键词（按标题包含匹配；空串 = 不过滤）
   let groupDragId = null;      // 正在拖动的文件夹组键
   let groupDragMoved = false;
   let taskDragId = null;       // 正在拖动的任务 id
@@ -151,6 +152,14 @@ function createSessionList(deps) {
   }
 
   // ---------------- 渲染 ----------------
+  // 预览文本清理：去 markdown 修饰、压成一行。列表改成一行一个会话后，
+  // 预览只在悬浮提示里出现（沿用原先预览行的清理规则）。
+  function cleanPreview(raw) {
+    return String(raw).replace(/\*\*|__|`/g, "")
+      .replace(/^\s{0,3}#{1,6}\s+/, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/\s+/g, " ").trim();
+  }
+
   // 任务状态徽标：state 来自 GET /api/sessions（后端内存态现算）。
   // none / 未知值返回 null（不占位）——"从没跑过"和"老后端不返回 state"都
   // 退化成原样，不画空点。其余返回一个小圆点元素。
@@ -256,15 +265,6 @@ function createSessionList(deps) {
     name.className = "t-name";
     name.textContent = s.title || "新任务";
     title.appendChild(name);
-    if (s.preview) {  // 预览行：最后一条消息的一句话摘要（无消息的会话不占位）
-      const prev = document.createElement("span");
-      prev.className = "t-prev";
-      prev.textContent = String(s.preview).replace(/\*\*|__|`/g, "")
-        .replace(/^\s{0,3}#{1,6}\s+/, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-        .replace(/\s+/g, " ").trim();
-      title.appendChild(prev);
-      title.classList.add("has-prev");
-    }
     const time = document.createElement("span");
     time.className = "t-time";
     time.textContent = fmtTime(s.updated);
@@ -301,7 +301,9 @@ function createSessionList(deps) {
     const actions = document.createElement("span"); actions.className = "task-actions";
     actions.append(rename, del);
     li.append(...[title, state, actions].filter(Boolean));
-    li.title = s.title || "";
+    // 一行一个会话：最后一条消息的摘要不占第二行，挪进悬浮提示（换行即第二行）。
+    // 信息没丢，只是从"常驻占一屏"改成"想知道再看"。
+    li.title = s.preview ? `${s.title || "新任务"}\n${cleanPreview(s.preview)}` : (s.title || "");
     li.addEventListener("click", () => {
       confirmingDelete = null;
       confirmingArchive = null;
@@ -313,6 +315,9 @@ function createSessionList(deps) {
 
   function makeTaskDraggable(li, s, groupKey) {
     // 行本身不可拖：拖动源只给行首的 ⠿ 抓手（见文件里的拖动说明）
+    // 过滤生效期间不挂抓手：可见行已不与真实顺序一一对应，此时拖出的
+    // 顺序不可信（松手会把过滤后的 DOM 顺序当成真实顺序落盘）。
+    if (filterText) return;
     li.dataset.sid = s.id;
     li.dataset.gkey = groupKey;
     const grip = document.createElement("span");
@@ -356,12 +361,18 @@ function createSessionList(deps) {
     if (isDragging()) { pendingSessionList = cache; return; }
     const ul = $("task-list");
     ul.innerHTML = "";
+    // 过滤关键词：按标题包含匹配（不区分大小写）。过滤生效期间折叠状态被忽略
+    //（命中行必须看得见，否则"明明搜到了却展开不到"）、拖动被禁用（DOM 已不
+    // 再与真实顺序一一对应，此时松手落位会把顺序写坏）。
+    const kw = filterText.trim().toLowerCase();
+    ul.classList.toggle("filtering", !!kw);
+    const match = (s) => !kw || String(s.title || "").toLowerCase().includes(kw);
     if (loadFailed) ul.appendChild(listErrorRow());
     if (!cache.length) {
       if (loadFailed) return;  // 失败导致的"空"不是真的空，别再说"还没有任务"
       const li = document.createElement("li");
       li.className = "task empty";
-      li.textContent = "（还没有任务，发一条消息即创建）";
+      li.textContent = kw ? "（没有会话可过滤）" : "（还没有任务，发一条消息即创建）";
       ul.appendChild(li);
       return;
     }
@@ -397,14 +408,14 @@ function createSessionList(deps) {
       });
       // 拖动文件夹：行首的 ⠿ 抓手是拖动源（整行可拖会让"点一下折叠"变成误拖）。
       // 拖动中按指针在目标文件夹的上/下半区插到它之前/之后，松手后落盘顺序。
-      // "其他"是兜底分组，不是项目，不参与排序。
+      // "其他"是兜底分组，不是项目，不参与排序。过滤生效期间不挂抓手（同任务行）。
       head.title = key === UNGROUPED_KEY ? "没有归属项目的任务" : "点名称展开/折叠；拖 ⠿ 调整文件夹顺序";
       head.dataset.gkey = key;
       const grip = document.createElement("span");
       grip.className = "gh-grip";
       grip.textContent = "⠿";
       grip.setAttribute("aria-hidden", "true");
-      if (key !== UNGROUPED_KEY) {
+      if (key !== UNGROUPED_KEY && !kw) {
         head.classList.add("draggable");
         grip.title = "拖动调整文件夹顺序";
         grip.draggable = true;
@@ -429,7 +440,7 @@ function createSessionList(deps) {
         groupDragMoved = true;
         placeGroupLocally(ul, groupDragId, key, e.clientY >= r.top + r.height / 2);
       });
-      head.appendChild(grip);
+      if (!kw) head.appendChild(grip);
       head.appendChild(text);
       // 项目组头部「＋」：新建一个直接绑定该项目的任务（首条消息建会话时原子绑定）
       if (key !== "__other__") {
@@ -449,17 +460,28 @@ function createSessionList(deps) {
     // 项目组在前：按用户拖出的顺序（没拖过的按名排），"其他"固定垫底
     const keys = SessionListModel.orderedKeys(groups, orderGroupKeys, now().order);
     const onlyOneGroup = SessionListModel.isFlat(keys);
+    let anyVisible = false;
     for (const key of keys) {
       const g = groups.get(key);
+      const visible = kw ? g.items.filter(match) : g.items;
+      if (kw && !visible.length) continue;   // 过滤后空组：组头也一并藏起来
+      anyVisible = true;
       // 只有一个组且是"其他"（全场都没有项目）时不显示组头——列表退化为平铺
       // （此时也没有拖动抓手：单个兜底组没有顺序可调）
       if (!(onlyOneGroup && key === UNGROUPED_KEY)) {
-        ul.appendChild(groupHeader(g.label, g.items.length, key));
+        ul.appendChild(groupHeader(g.label, visible.length, key));
       }
-      if (collapsedGroups.has(key) && !onlyOneGroup) continue;
-      for (const s of g.items) {
+      if (!kw && collapsedGroups.has(key) && !onlyOneGroup) continue;
+      for (const s of visible) {
         ul.appendChild(taskRow(s, cache, key));
       }
+    }
+    if (kw && !anyVisible) {
+      const li = document.createElement("li");
+      li.className = "task empty";
+      li.textContent = `（没有匹配"${filterText.trim()}"的会话）`;
+      li.title = "换个关键词试试；按 Esc 清空过滤";
+      ul.appendChild(li);
     }
     // 末尾垫一个空落点：把任务拖到最后一个文件夹（或最下面）时能命中"追加到此处"
     const tail = document.createElement("li");
@@ -669,8 +691,39 @@ function createSessionList(deps) {
     ul.addEventListener("drop", (e) => e.preventDefault());
   }
 
+  // ---------------- 过滤框 ----------------
+  // 输入即过滤（render 里按标题包含匹配）。Esc 清空并交还焦点；
+  // ⌘K/Ctrl+K 从页面任何地方聚焦进来（会话一多，肉眼扫列表找会话太慢）。
+  // 挂在 initFilter 一次性绑定：输入框不在重画范围内，焦点不会被打断。
+  function initFilter() {
+    const input = $("task-filter");
+    if (!input || input.dataset.filterBound) return;
+    input.dataset.filterBound = "1";
+    input.addEventListener("input", () => {
+      filterText = input.value;
+      render();
+    });
+    input.addEventListener("keydown", (e) => {
+      // IME 组合态的 Esc 是给输入法的，不当"清空"处理
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape" && input.value) {
+        e.stopPropagation();   // 只消费"清空过滤"，别让全局 Esc 处理器跟着动
+        input.value = "";
+        filterText = "";
+        render();
+        input.blur();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.isComposing || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "k") return;
+      e.preventDefault();
+      input.focus();
+      input.select();
+    });
+  }
+
   return {
-    load, render, startPolling, initDrag, onSessionTitle,
+    load, render, startPolling, initDrag, initFilter, onSessionTitle,
     removeLocal, submitRename, clearArchiveConfirm, clearDeleteConfirm, stateBadge,
     get cache() { return cache; },
     get loadFailed() { return loadFailed; },

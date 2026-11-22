@@ -2743,7 +2743,17 @@ function renderCtxPop() {
   }
 
   const labels = { system: "系统提示词", tools: "工具定义", user: "用户消息", assistant: "助手回复", tool_results: "工具结果" };
+  // 构成缺失（/api/context 没透出 breakdown，或全是 0）时不渲染百分比行：
+  // 五行全 0.0% 会让人以为"1.3 万 token 里系统提示词占 0%"——那是没数据，
+  // 不是真的零占用（实测见过：老会话回放时 breakdown 缺失）。
+  const hasBd = Object.values(b).some((v) => v > 0);
   bd.innerHTML = "";
+  if (!hasBd) {
+    const row = document.createElement("div");
+    row.className = "ctx-row ctx-bd-missing";
+    row.textContent = "构成明细暂不可用（当前数据源未提供分类占用）";
+    bd.appendChild(row);
+  }
   for (const [key, label] of Object.entries(labels)) {
     const row = document.createElement("div");
     row.className = "ctx-row";
@@ -2753,7 +2763,7 @@ function renderCtxPop() {
     const name = document.createElement("span");
     name.textContent = label;
     const val = document.createElement("b");
-    val.textContent = ((b[key] || 0) / bTotal * 100).toFixed(1) + "%";
+    val.textContent = hasBd ? ((b[key] || 0) / bTotal * 100).toFixed(1) + "%" : "—";
     row.append(dot, name, val);
     bd.appendChild(row);
   }
@@ -3185,6 +3195,14 @@ function updateStatBar() {
   $("stat-ctx-label").textContent = ctxTok
     ? `${Math.min(100, (ctxTok / (contextWindow || 1)) * 100).toFixed(0)}%` : "—";
 
+  // 没数据的段直接藏起来，不留一个孤零零的"—"占位（回放旧会话常常只有
+  // 段3 有值：段1/段2 的"："只是噪音，还会把上下文那一段挤到看不见）。
+  $("stat-seg-run").classList.toggle("seg-empty", !p1.length);
+  $("stat-seg-tok").classList.toggle("seg-empty", !p2.length);
+  $("stat-seg-ctx").classList.toggle("seg-empty", !ctxTok);
+  // 三段全空：整个状态条也藏起来（有 u/t 但全是空壳数据时，别渲染空条）
+  if (!p1.length && !p2.length && !ctxTok) { bar.classList.add("hidden"); return; }
+
   renderStatPop();
   renderTokPop();
 }
@@ -3285,11 +3303,12 @@ function showStatPop(popId, segId) {
 function metaText(elapsed, u) {
   let t = `⏱ ${elapsed}s`;
   if (u && u.total_tokens) {
-    t += ` · 累计 ↑${u.prompt_tokens} ↓${u.completion_tokens}`;
+    // 万位缩写：原始 5 位数直接怼在统计行里读起来费劲（33359 → 3.3万）
+    t += ` · 累计 ↑${fmtWan(u.prompt_tokens)} ↓${fmtWan(u.completion_tokens)}`;
     // context_tokens 只在流中 usage 事件顶层有；done 的 usage 是纯累计快照，
     // 借 usageNow 兜底——它同样来自本回合最后一次 usage 事件，口径一致。
     const ctx = u.context_tokens ?? (usageNow && usageNow.context_tokens);
-    if (ctx && ctx !== u.prompt_tokens) t += ` · 上下文 ${ctx}`;
+    if (ctx && ctx !== u.prompt_tokens) t += ` · 上下文 ${fmtWan(ctx)}`;
     t += " tokens";
   }
   return t;
@@ -5504,6 +5523,7 @@ function initSidebar() {
   const nav = $("nav-toggle");
   if (!side || !btn || !hover) return;
   sessionList?.initDrag();
+  sessionList?.initFilter();
 
   const setCollapsed = (collapsed) => {
     side.classList.toggle("collapsed", collapsed);

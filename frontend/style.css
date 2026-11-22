@@ -295,6 +295,17 @@ body.side-resizing .sidebar { transition: none; }
   color: #fff; background: var(--danger, #d33); border-color: var(--danger, #d33);
 }
 .task-list { flex: 1; overflow-y: auto; list-style: none; padding: 0 8px; }
+/* 会话过滤框：压在「任务」标签与列表之间，样式贴列表行的圆角语言 */
+.task-filter { padding: 0 8px 6px; }
+#task-filter {
+  width: 100%; box-sizing: border-box; padding: 6px 9px;
+  font: inherit; font-size: 12px; color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px; background: transparent;
+}
+#task-filter::placeholder { color: var(--text-3); }
+#task-filter:focus { outline: none; border-color: var(--accent-weak-border); background: var(--accent-weak); }
+/* 过滤生效期间禁拖：DOM 已不与真实顺序对应（session_list.js render 里的说明） */
+.task-list.filtering .t-grip, .task-list.filtering .gh-grip { display: none; }
 .task {
   display: flex; align-items: center; gap: 6px;
   padding: 8px 10px; margin-bottom: 2px;
@@ -308,12 +319,11 @@ body.side-resizing .sidebar { transition: none; }
 .task.error { color: var(--warning-strong); font-size: 12px; cursor: pointer; }
 .t-title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .t-time { font-size: 11px; color: var(--text-3); flex-shrink: 0; }
-/* 会话列表预览行：标题列转纵向，第二行放最后一条消息的摘要（两行各自省略） */
-.t-title.has-prev { display: flex; flex-direction: column; gap: 1px; white-space: normal; }
-.t-title .t-name, .t-title .t-prev {
+/* 会话列表一行一个任务：标题省略截断。最后一条消息的摘要不再占第二行，
+   挪进行悬浮提示（session_list.js 里拼到 li.title 的第二行）。 */
+.t-title .t-name {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.t-prev { font-size: 11px; color: var(--text-3); }
 /* 任务状态徽标：running 呼吸圆点 / waiting 圆点+文字。不靠颜色单独表意。 */
 .t-state { font-size: 11px; flex-shrink: 0; white-space: nowrap; }
 .t-state.running { color: var(--accent); animation: t-pulse 1.4s ease-in-out infinite; }
@@ -1054,6 +1064,8 @@ button.primary:hover { background: var(--accent-hover); }
   display: flex; justify-content: space-between; font-size: 12px;
   color: var(--text-2); padding: 4px 0;
 }
+/* 构成明细缺失时的占位说明行（不做假 0.0%，见 app.js renderCtxPop） */
+.ctx-row.ctx-bd-missing { color: var(--text-3); font-size: 11px; justify-content: flex-start; }
 .ctx-foot {
   display: flex; justify-content: space-between; font-size: 12px;
   color: var(--text-2); border-top: 1px solid var(--border);
@@ -1082,6 +1094,7 @@ button.primary:hover { background: var(--accent-hover); }
 }
 .stat-seg:hover { background: var(--hover); color: var(--text-1, inherit); }
 .stat-seg .stat-ico { opacity: .8; }
+.stat-seg.seg-empty { display: none; }   /* 无数据的段隐藏，不留"—"占位 */
 
 /* 权限模式气泡（复用 ctx-pop 定位）：三行选项 */
 .perm-row {
@@ -2714,9 +2727,8 @@ body, .layout { height: 100dvh; }
 #exp-open { margin: 4px 12px 0; padding: 8px 12px; text-align: left; background: transparent; border-color: transparent; }
 .task-label { padding: 6px 16px; font-size: 11px; }
 .task-list { padding: 0 10px 12px; }
-.task { padding: 10px 11px; border: 1px solid transparent; margin-bottom: 4px; border-radius: 9px; }
+.task { padding: 8px 11px; border: 1px solid transparent; margin-bottom: 2px; border-radius: 9px; }
 .task.active { border-color: var(--accent-weak-border); background: var(--accent-weak); }
-.t-title.has-prev { gap: 4px; }
 .user-btn { margin: 10px; border-radius: 10px; }
 .top-bar { position: relative; inset: auto; flex: 0 0 64px; width: 100%; height: 64px; display: flex; align-items: center; gap: 8px; padding: 0 24px; border-bottom: 1px solid var(--border); background: var(--bg-alt); z-index: 10; }
 .top-bar .git-chip { position: static; flex: 0 0 auto; box-shadow: none; background: var(--panel); padding: 6px 10px; font-size: 11px; }
@@ -2803,7 +2815,8 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 .trace[open] > summary { margin-bottom: 2px; }
 .trace .proc-line > :first-child { margin-top: 0; }
 .trace .proc-line > :last-child { margin-bottom: 0; }
-.task-standard { position: relative; align-items: flex-start; }
+/* 一行一个会话后整行都是单行内容：回到基线的居中对齐（抓手/标题/徽标同行） */
+.task-standard { position: relative; }
 /* 任务行排序抓手：行首 10px 的 ⠿，平时淡淡的（暗示可拖），悬停该行时加深 */
 .t-grip {
   flex: 0 0 auto; width: 10px; margin-left: -2px;
@@ -2818,17 +2831,16 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 .t-heading { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .t-heading .t-name { flex: 1; min-width: 0; font-weight: 500; }
 .t-heading .t-time { flex: 0 0 auto; min-width: 46px; font-size: 10px; text-align: right; }
-.task-standard .t-prev { line-height: 1.5; }
-.task-standard .t-state { margin-top: 2px; }
-.task-actions { display: flex; gap: 2px; position: absolute; top: 7px; right: 8px; opacity: 0; pointer-events: none; background: inherit; border-radius: 6px; }
+/* 悬浮按钮整行居中：行高变矮后固定 top 值会随内容漂移 */
+.task-actions { display: flex; gap: 2px; position: absolute; top: 50%; transform: translateY(-50%); right: 8px; opacity: 0; pointer-events: none; background: inherit; border-radius: 6px; }
 .task-actions .t-del { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 2px; opacity: 1; }
 .task-standard:hover .task-actions, .task-standard:focus-within .task-actions { opacity: 1; pointer-events: auto; }
 .task-standard:hover .t-time, .task-standard:focus-within .t-time { visibility: hidden; }
 .group-head { font-size: 11px; line-height: 1.5; padding: 5px 4px 4px 2px; margin-top: 4px; }
 .gh-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-[data-mode="mobile"] .task-standard { min-height: 62px; }
-[data-mode="mobile"] .task-actions { opacity: 1; pointer-events: auto; top: auto; bottom: 6px; }
-[data-mode="mobile"] .task-standard .t-prev { padding-right: 48px; }
+/* 单行行高对鼠标够用，对触屏太矮：手机上保住 44px 的可点高度（触屏最小目标） */
+[data-mode="mobile"] .task-standard { min-height: 44px; }
+[data-mode="mobile"] .task-actions { opacity: 1; pointer-events: auto; }
 [data-mode="mobile"] .task-standard:hover .t-time { visibility: visible; }
 
 /* Historical skill snapshots live in the top layer, never in message flow. */
