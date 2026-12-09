@@ -15,13 +15,16 @@ DeepSeek thinking 系列的 OpenAI 兼容协议：带 tools 的请求必须把�
 流式响应用内联 SSE 行喂给假 _post，不发网络请求。
 """
 
+import json
 import shutil
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
 import db
-from llm_client import OpenAIChatClient, create_client
+from llm_client import AnthropicMessagesClient, OpenAIChatClient, create_client
 
 _SSE_LINES = [
     b'data: {"choices":[{"delta":{"reasoning_content":"\xe6\x83\xb3"}}]}\n\n',  # 想
@@ -134,6 +137,164 @@ class TestProviderFlagPersistence(unittest.TestCase):
         row = db.get_provider("old")
         self.assertIsNotNone(row)
         self.assertFalse(row["reasoning_replay"])  # 旧行默认关闭
+
+
+class TestAnthropicThinkingReplay(unittest.TestCase):
+    """Anthropic Extended Thinking 块（含 signature / redacted_thinking）往返与跨协议隔离。"""
+
+    def test_stream_preserves_signed_thinking_and_redacted_blocks(self):
+        lines = [
+            b'data: {"type":"message_start","message":{"usage":{"input_tokens":100}}}\n\n',
+            b'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+            b'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"step 1 "}}\n\n',
+            b'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"step 2"}}\n\n',
+            b'data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_abc"}}\n\n',
+            b'data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"enc_xyz"}}\n\n',
+            b'data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"read_file","input":{}}}\n\n',
+            b'data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"path\\":\\"a.py\\"}"}}\n\n',
+            b'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":42}}\n\n',
+            b'data: {"type":"message_stop"}\n\n',
+        ]
+        client = AnthropicMessagesClient(api_key="k", base_url="https://x/v1", model="claude-sonnet")
+        client._post = lambda body, cancel=None: _FakeResp(lines)
+        reasoning_chunks = []
+        message = None
+        for kind, payload in client.chat_stream([{"role": "user", "content": "hi"}]):
+            if kind == "reasoning_delta":
+                reasoning_chunks.append(payload)
+            elif kind == "message":
+                message = payload
+        self.assertEqual("".join(reasoning_chunks), "step 1 step 2")
+        self.assertEqual(message["thinking_blocks"], [
+            {"type": "thinking", "thinking": "step 1 step 2", "signature": "sig_abc"},
+            {"type": "redacted_thinking", "data": "enc_xyz"},
+        ])
+        self.assertEqual(len(message["tool_calls"]), 1)
+
+        # 回放到下一轮请求：thinking / redacted_thinking 必须排在 text/tool_use 之前
+        body = client._to_anthropic([
+            {"role": "user", "content": "hi"},
+            message,
+            {"role": "tool", "tool_call_id": "toolu_1", "content": "ok"},
+        ], tools=None)
+        assistant_blocks = body["messages"][1]["content"]
+        self.assertEqual([b["type"] for b in assistant_blocks],
+                         ["thinking", "redacted_thinking", "tool_use"])
+        self.assertEqual(assistant_blocks[0]["signature"], "sig_abc")
+        self.assertEqual(assistant_blocks[1]["data"], "enc_xyz")
+
+    def test_unsigned_thinking_is_not_replayed(self):
+        """无 signature 的 thinking 块不能回放（Anthropic API 会拒收）。"""
+        lines = [
+            b'data: {"type":"message_start","message":{"usage":{"input_tokens":10}}}\n\n',
+            b'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+            b'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"unsig"}}\n\n',
+            b'data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n',
+            b'data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"hi"}}\n\n',
+            b'data: {"type":"message_stop"}\n\n',
+        ]
+        client = AnthropicMessagesClient(api_key="k", base_url="https://x/v1", model="claude-sonnet")
+        client._post = lambda body, cancel=None: _FakeResp(lines)
+        message = [p for k, p in client.chat_stream([{"role": "user", "content": "hi"}]) if k == "message"][0]
+        self.assertNotIn("thinking_blocks", message)
+        self.assertEqual(message["content"], "hi")
+
+    def test_from_anthropic_non_stream_preserves_thinking_blocks(self):
+        msg, _ = AnthropicMessagesClient._from_anthropic({
+            "content": [
+                {"type": "thinking", "thinking": "deep", "signature": "sig_1"},
+                {"type": "redacted_thinking", "data": "blob_1"},
+                {"type": "text", "text": "done"},
+            ],
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        })
+        self.assertEqual(msg["content"], "done")
+        self.assertEqual(msg["thinking_blocks"], [
+            {"type": "thinking", "thinking": "deep", "signature": "sig_1"},
+            {"type": "redacted_thinking", "data": "blob_1"},
+        ])
+
+    def test_cache_control_skips_thinking_blocks(self):
+        """Anthropic 不允许在 thinking 块上打 cache_control。"""
+        client = AnthropicMessagesClient(api_key="k", base_url="https://x/v1", model="claude-sonnet")
+        body = client._to_anthropic([
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": None,
+             "thinking_blocks": [{"type": "thinking", "thinking": "t", "signature": "s"}]},
+        ], tools=None)
+        last_blocks = body["messages"][-1]["content"]
+        self.assertNotIn("cache_control", last_blocks[0])
+
+    def test_openai_client_strips_anthropic_thinking_blocks(self):
+        """会话中途从 Anthropic 切到 OpenAI 时，自动剥离 thinking_blocks 防止 400。"""
+        sent = {}
+        client = OpenAIChatClient(api_key="k", base_url="https://x/v1", model="gpt-4o")
+
+        def fake_post(payload, cancel=None):
+            sent["payload"] = payload
+            return _FakeResp(_SSE_LINES)
+
+        client._post = fake_post
+        list(client.chat_stream([
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "ok",
+             "thinking_blocks": [{"type": "thinking", "thinking": "t", "signature": "s"}]},
+            {"role": "user", "content": "next"},
+        ]))
+        self.assertNotIn("thinking_blocks", sent["payload"]["messages"][1])
+
+
+class TestCancelWatchdogCleanup(unittest.TestCase):
+    """cancel watchdog 线程必须在流结束后自动退出，不能按轮次泄漏。"""
+
+    @staticmethod
+    def _watchdog_count() -> int:
+        return sum(1 for t in threading.enumerate() if t.name == "llm-cancel-watchdog")
+
+    def test_multi_round_streams_do_not_leak_watchdog_threads(self):
+        cancel = threading.Event()
+        oa = OpenAIChatClient(api_key="k", base_url="https://x/v1", model="m")
+        oa._post = lambda payload, cancel=None: _FakeResp(_SSE_LINES)
+        an = AnthropicMessagesClient(api_key="k", base_url="https://x/v1", model="m")
+        an_lines = [
+            b'data: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n',
+            b'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n',
+            b'data: {"type":"message_stop"}\n\n',
+        ]
+        an._post = lambda payload, cancel=None: _FakeResp(an_lines)
+
+        for _ in range(5):
+            list(oa.chat_stream([{"role": "user", "content": "hi"}], cancel=cancel))
+            list(an.chat_stream([{"role": "user", "content": "hi"}], cancel=cancel))
+
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and self._watchdog_count() > 0:
+            time.sleep(0.02)
+        self.assertEqual(self._watchdog_count(), 0)
+
+    def test_cancel_still_closes_active_response_promptly(self):
+        closed = threading.Event()
+
+        class _BlockingResp(_FakeResp):
+            def __iter__(self):
+                closed.wait(timeout=2.0)
+                raise OSError("closed by watchdog")
+
+            def close(self):
+                closed.set()
+
+        cancel = threading.Event()
+        oa = OpenAIChatClient(api_key="k", base_url="https://x/v1", model="m")
+        oa._post = lambda payload, cancel=None: _BlockingResp([])
+
+        def trigger():
+            time.sleep(0.03)
+            cancel.set()
+
+        threading.Thread(target=trigger, daemon=True).start()
+        events = list(oa.chat_stream([{"role": "user", "content": "hi"}], cancel=cancel))
+        self.assertTrue(closed.is_set())
+        self.assertTrue(any(k == "message" for k, _ in events))
 
 
 if __name__ == "__main__":

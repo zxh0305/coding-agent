@@ -216,11 +216,34 @@ class TestOpenAIStreamTotal(unittest.TestCase):
         self.assertEqual(usage["prompt_tokens"], 102)   # 计费口径不动
 
     def test_openai_nested_cached_tokens_style(self):
-        """OpenAI 原生风格（命中嵌在 prompt_tokens_details.cached_tokens）。"""
+        """非标嵌套风格：hit > prompt（算术上必为不含缓存）→ 加回 hit。"""
         usage = self._usage({
             "prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105,
             "prompt_tokens_details": {"cached_tokens": 900}})
         self.assertEqual(usage["prompt_tokens_total"], 1000)
+
+    def test_standard_openai_glm_does_not_double_count(self):
+        """标准 OpenAI / GLM：prompt_tokens 已包含 cached_tokens，绝不能双计。"""
+        usage = self._usage({
+            "prompt_tokens": 8550, "completion_tokens": 120, "total_tokens": 8670,
+            "prompt_tokens_details": {"cached_tokens": 8448}})
+        self.assertEqual(usage["prompt_tokens_total"], 8550)
+        self.assertEqual(usage["prompt_cache_hit_tokens"], 8448)
+        self.assertEqual(usage["prompt_cache_miss_tokens"], 102)
+
+    def test_deepseek_official_inclusive_prompt_does_not_double_count(self):
+        """DeepSeek 官方标准：prompt_tokens = hit + miss，绝不能再加一次 hit。"""
+        usage = self._usage({
+            "prompt_tokens": 8550, "completion_tokens": 120, "total_tokens": 8670,
+            "prompt_cache_hit_tokens": 8448, "prompt_cache_miss_tokens": 102})
+        self.assertEqual(usage["prompt_tokens_total"], 8550)
+
+    def test_nonstandard_gateway_prompt_equals_miss_adds_hit(self):
+        """非标网关：显式 prompt_tokens == prompt_cache_miss_tokens 且 hit > 0 → 补加 hit。"""
+        usage = self._usage({
+            "prompt_tokens": 500, "completion_tokens": 20, "total_tokens": 520,
+            "prompt_cache_hit_tokens": 300, "prompt_cache_miss_tokens": 500})
+        self.assertEqual(usage["prompt_tokens_total"], 800)
 
     def test_first_turn_no_cache(self):
         """首轮无命中：total == prompt（加 0 不影响）。"""

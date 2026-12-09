@@ -347,25 +347,45 @@ def post_json_with_retry(url: str, headers: dict, payload: dict, timeout: int,
             raise error  # 等待期间被停止：交回 worker 错误路径收尾（取舍见 docstring）
 
 
-def _arm_cancel_watchdog(resp, cancel) -> None:
+_WATCHDOG_POLL_S = 0.05
+
+
+def _arm_cancel_watchdog(resp, cancel):
     """停止被触发时，由看护线程把这条 LLM 连接强断掉。
 
     最麻烦的卡死场景：网关迟迟不回首个 token，却按秒发着 SSE 心跳
     （空行/注释行）。读线程阻塞在 readline 上，socket 超时被心跳不断
     重置，任何"事件之间检查标志"的方案都等不到执行的时机；唯一可靠
     的办法是外部把响应关掉，阻塞中的读立刻抛错，流才能收尾。
+
+    返回一个 disarm() 回调：调用方必须在流结束的 finally 里调用它，
+    通知看护线程退出并释放 resp 引用，防止长回合每轮泄漏一个永久
+    阻塞在 cancel.wait() 上的线程。
     """
     if cancel is None:
-        return
+        return lambda: None
+
+    done = threading.Event()
+    holder = [resp]
 
     def _watch():
-        cancel.wait()
-        try:
-            resp.close()
-        except Exception:
-            pass
+        while not done.is_set():
+            if cancel.wait(_WATCHDOG_POLL_S):
+                target = holder[0]
+                if target is not None and not done.is_set():
+                    try:
+                        target.close()
+                    except Exception:
+                        pass
+                return
 
     threading.Thread(target=_watch, daemon=True, name="llm-cancel-watchdog").start()
+
+    def _disarm():
+        done.set()
+        holder[0] = None
+
+    return _disarm
 
 
 class OpenAIChatClient:
@@ -404,6 +424,18 @@ class OpenAIChatClient:
                if getattr(self, "request_observer", None) is not None else {}),
         )
 
+    @staticmethod
+    def _sanitize_messages(messages: list) -> list:
+        """发往 OpenAI 兼容接口前剥离 Anthropic 专有字段（如 thinking_blocks），
+        防止同一会话中途从 Anthropic 切换到 OpenAI/GLM 时触发 400。"""
+        out = []
+        for m in messages:
+            if isinstance(m, dict) and "thinking_blocks" in m:
+                out.append({k: v for k, v in m.items() if k != "thinking_blocks"})
+            else:
+                out.append(m)
+        return out
+
     def chat(self, messages: list, tools: list | None = None,
              temperature: float | None = None) -> dict:
         """非流式：发送对话历史 + 工具清单，一次性返回 LLM 的下一条 message。
@@ -413,7 +445,7 @@ class OpenAIChatClient:
         """
         payload = {
             "model": self.model,
-            "messages": messages,
+            "messages": self._sanitize_messages(messages),
         }
         if temperature is not None:
             payload["temperature"] = temperature
@@ -444,7 +476,7 @@ class OpenAIChatClient:
         """
         payload = {
             "model": self.model,
-            "messages": messages,
+            "messages": self._sanitize_messages(messages),
             "stream": True,
         }
         if tools:
@@ -477,7 +509,7 @@ class OpenAIChatClient:
                     log.info("服务商不支持 stream_options，降级为不返回 token 用量")
                     continue
                 raise
-        _arm_cancel_watchdog(resp, cancel)
+        disarm_watchdog = _arm_cancel_watchdog(resp, cancel)
 
         content_parts: list[str] = []
         reasoning_parts: list[str] = []  # 推理累积（只用于下面的兜底判断，不进 message）
@@ -487,77 +519,91 @@ class OpenAIChatClient:
         ttft: float | None = None  # 首个内容增量（正文或推理）到达时刻 - 请求开始，即首 token 延迟
         saw_done = False           # 是否见到 `data: [DONE]`（流终止标记，见 _classify_stream_end）
         finish_reasons: list[str] = []  # 各 chunk 的 finish_reason（判 length 截断用）
-        with resp:
-            try:
-                for raw in resp:  # 逐行读 SSE
-                    line = raw.decode("utf-8").strip()
-                    if not line.startswith("data:"):
-                        continue  # 空行 / 注释 / 心跳
-                    data = line[len("data:"):].strip()
-                    if data == "[DONE]":
-                        saw_done = True
-                        break
-                    try:
-                        chunk = json.loads(data)
-                    except json.JSONDecodeError:
-                        continue
-                    if chunk.get("usage"):  # 用量统计 chunk（choices 为空，必须先于 choices 判断）
-                        u = chunk["usage"]
-                        usage = {k: u.get(k, 0) for k in
-                                 ("prompt_tokens", "completion_tokens", "total_tokens")}
-                        # 缓存命中两种风格：DeepSeek 顶层 prompt_cache_hit/miss_tokens；
-                        # OpenAI 风格嵌在 prompt_tokens_details.cached_tokens（GLM 等
-                        # 兼容接口常见）。后者缺 miss 时用 prompt - hit 推导。
-                        hit = u.get("prompt_cache_hit_tokens")
-                        if hit is None:
-                            hit = (u.get("prompt_tokens_details") or {}).get("cached_tokens")
-                        if hit is not None:
-                            usage["prompt_cache_hit_tokens"] = hit
-                            usage["prompt_cache_miss_tokens"] = u.get(
-                                "prompt_cache_miss_tokens",
-                                max((u.get("prompt_tokens") or 0) - hit, 0))
-                        # OpenAI 兼容语义：prompt_tokens 不含缓存命中，须加 hit
-                        usage["prompt_tokens_total"] = input_token_total(
-                            usage, prompt_excludes_cache=True)
-                        yield "usage", usage
-                    choices = chunk.get("choices") or []
-                    if not choices:
-                        continue
-                    # finish_reason 是"模型侧结束原因"：撞 max_tokens 时给
-                    # "length"。此前从不检查，截断因此完全静默（见函数头注释）。
-                    if choices[0].get("finish_reason"):
-                        finish_reasons.append(str(choices[0]["finish_reason"]))
-                    delta = choices[0].get("delta") or {}
-                    # 首 token 延迟：首个带内容的增量（推理或正文）到达即定格。
-                    # 思考模型先出 reasoning，所以这里对两类增量都算首 token——
-                    # 它衡量的是"用户多久看到第一个字"，与内容归属无关。
-                    if ttft is None and (delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning")):
-                        ttft = time.time() - start
-                    reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-                    if reasoning:
-                        # 思考模型的推理过程先于正文流出。不透传的话，整个思考阶段
-                        # 界面毫无动静（socket 读被心跳/思考流喂着不会触发超时），
-                        # 用户只能看着光标闪、误以为卡死。推理内容只做实时展示，不进历史。
-                        reasoning_parts.append(reasoning)
-                        yield "reasoning_delta", reasoning
-                    if delta.get("content"):
-                        content_parts.append(delta["content"])
-                        yield "delta", delta["content"]
-                    for tc in delta.get("tool_calls") or []:
-                        index = tc.get("index", 0)
-                        acc = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
-                        if tc.get("id"):
-                            acc["id"] = tc["id"]
-                        fn = tc.get("function") or {}
-                        if fn.get("name"):
-                            acc["name"] += fn["name"]
-                        if fn.get("arguments"):
-                            acc["arguments"] += fn["arguments"]
-            except (OSError, ValueError, AttributeError):
-                if cancel is None or not cancel.is_set():
-                    # 不是主动停止：网络断了或读取超时，转成 app.py 认识的错误
-                    raise RuntimeError("LLM 连接中断（网络断开或读取超时）") from None
-                # cancel 置位导致的断连：当作正常结束，带着已收到的部分收尾
+        try:
+            with resp:
+                try:
+                    for raw in resp:  # 逐行读 SSE
+                        line = raw.decode("utf-8").strip()
+                        if not line.startswith("data:"):
+                            continue  # 空行 / 注释 / 心跳
+                        data = line[len("data:"):].strip()
+                        if data == "[DONE]":
+                            saw_done = True
+                            break
+                        try:
+                            chunk = json.loads(data)
+                        except json.JSONDecodeError:
+                            continue
+                        if chunk.get("usage"):  # 用量统计 chunk（choices 为空，必须先于 choices 判断）
+                            u = chunk["usage"]
+                            usage = {k: u.get(k, 0) for k in
+                                     ("prompt_tokens", "completion_tokens", "total_tokens")}
+                            # 缓存命中两种风格：DeepSeek 顶层 prompt_cache_hit/miss_tokens；
+                            # OpenAI 风格嵌在 prompt_tokens_details.cached_tokens（GLM 等
+                            # 兼容接口常见）。后者缺 miss 时用 prompt - hit 推导。
+                            hit = u.get("prompt_cache_hit_tokens")
+                            if hit is None:
+                                hit = (u.get("prompt_tokens_details") or {}).get("cached_tokens")
+                            raw_miss = u.get("prompt_cache_miss_tokens")
+                            if hit is not None:
+                                usage["prompt_cache_hit_tokens"] = hit
+                                usage["prompt_cache_miss_tokens"] = (
+                                    raw_miss if raw_miss is not None
+                                    else max((u.get("prompt_tokens") or 0) - hit, 0))
+                            # prompt_tokens 是否已含缓存命中：
+                            # - 标准 OpenAI / GLM / DeepSeek 官方：prompt_tokens 已是全量（含 hit），
+                            #   不能再加 hit，否则上下文容量与压缩触发线虚高近两倍；
+                            # - 部分非标网关：prompt_tokens 仅报未命中部分，表现为
+                            #   hit > prompt_tokens（算术上不可能是子集）或显式 prompt == miss 且 hit > 0。
+                            prompt_val = u.get("prompt_tokens") or 0
+                            hit_val = hit or 0
+                            prompt_excludes_cache = (
+                                hit_val > prompt_val
+                                or (raw_miss is not None and hit_val > 0 and prompt_val == raw_miss)
+                            )
+                            usage["prompt_tokens_total"] = input_token_total(
+                                usage, prompt_excludes_cache=prompt_excludes_cache)
+                            yield "usage", usage
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        # finish_reason 是"模型侧结束原因"：撞 max_tokens 时给
+                        # "length"。此前从不检查，截断因此完全静默（见函数头注释）。
+                        if choices[0].get("finish_reason"):
+                            finish_reasons.append(str(choices[0]["finish_reason"]))
+                        delta = choices[0].get("delta") or {}
+                        # 首 token 延迟：首个带内容的增量（推理或正文）到达即定格。
+                        # 思考模型先出 reasoning，所以这里对两类增量都算首 token——
+                        # 它衡量的是"用户多久看到第一个字"，与内容归属无关。
+                        if ttft is None and (delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning")):
+                            ttft = time.time() - start
+                        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                        if reasoning:
+                            # 思考模型的推理过程先于正文流出。不透传的话，整个思考阶段
+                            # 界面毫无动静（socket 读被心跳/思考流喂着不会触发超时），
+                            # 用户只能看着光标闪、误以为卡死。推理内容只做实时展示，不进历史。
+                            reasoning_parts.append(reasoning)
+                            yield "reasoning_delta", reasoning
+                        if delta.get("content"):
+                            content_parts.append(delta["content"])
+                            yield "delta", delta["content"]
+                        for tc in delta.get("tool_calls") or []:
+                            index = tc.get("index", 0)
+                            acc = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                            if tc.get("id"):
+                                acc["id"] = tc["id"]
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                acc["name"] += fn["name"]
+                            if fn.get("arguments"):
+                                acc["arguments"] += fn["arguments"]
+                except (OSError, ValueError, AttributeError):
+                    if cancel is None or not cancel.is_set():
+                        # 不是主动停止：网络断了或读取超时，转成 app.py 认识的错误
+                        raise RuntimeError("LLM 连接中断（网络断开或读取超时）") from None
+                    # cancel 置位导致的断连：当作正常结束，带着已收到的部分收尾
+        finally:
+            disarm_watchdog()
 
         content = "".join(content_parts)
         # ── 终止判定（见 _classify_stream_end）──
@@ -682,6 +728,23 @@ class AnthropicMessagesClient:
                     convo.append({"role": "user", "content": blocks or [{"type": "text", "text": ""}]})
             elif role == "assistant":
                 blocks = []
+                # Anthropic Extended Thinking 协议要求：带工具调用的对话历史里，
+                # thinking / redacted_thinking 块必须带着原始签名原样排在最前面。
+                for tb in m.get("thinking_blocks") or []:
+                    if not isinstance(tb, dict):
+                        continue
+                    tb_type = tb.get("type")
+                    if tb_type == "thinking" and tb.get("signature"):
+                        blocks.append({
+                            "type": "thinking",
+                            "thinking": tb.get("thinking") or "",
+                            "signature": tb["signature"],
+                        })
+                    elif tb_type == "redacted_thinking" and tb.get("data"):
+                        blocks.append({
+                            "type": "redacted_thinking",
+                            "data": tb["data"],
+                        })
                 if m.get("content"):
                     blocks.append({"type": "text", "text": m["content"]})
                 for tc in m.get("tool_calls") or []:
@@ -724,7 +787,11 @@ class AnthropicMessagesClient:
         if merged:
             last_blocks = merged[-1].get("content")
             if isinstance(last_blocks, list) and last_blocks:
-                last_blocks[-1]["cache_control"] = {"type": "ephemeral"}
+                # Anthropic 不允许在 thinking / redacted_thinking 块上加 cache_control
+                for blk in reversed(last_blocks):
+                    if blk.get("type") not in ("thinking", "redacted_thinking"):
+                        blk["cache_control"] = {"type": "ephemeral"}
+                        break
         if tools:
             body["tools"] = [
                 {"name": t["function"]["name"],
@@ -759,11 +826,23 @@ class AnthropicMessagesClient:
     @staticmethod
     def _from_anthropic(data: dict) -> tuple[dict, dict]:
         """Anthropic 响应 → OpenAI 消息格式 + 用量统计。"""
-        text_parts, tool_calls = [], []
+        text_parts, tool_calls, thinking_blocks = [], [], []
         for block in data.get("content") or []:
-            if block.get("type") == "text":
+            btype = block.get("type")
+            if btype == "text":
                 text_parts.append(block.get("text") or "")
-            elif block.get("type") == "tool_use":
+            elif btype == "thinking" and block.get("signature"):
+                thinking_blocks.append({
+                    "type": "thinking",
+                    "thinking": block.get("thinking") or "",
+                    "signature": block["signature"],
+                })
+            elif btype == "redacted_thinking" and block.get("data"):
+                thinking_blocks.append({
+                    "type": "redacted_thinking",
+                    "data": block["data"],
+                })
+            elif btype == "tool_use":
                 tool_calls.append({
                     "id": block.get("id", ""),
                     "type": "function",
@@ -771,6 +850,8 @@ class AnthropicMessagesClient:
                                  "arguments": json.dumps(block.get("input") or {}, ensure_ascii=False)},
                 })
         message: dict = {"role": "assistant", "content": "".join(text_parts) or None}
+        if thinking_blocks:
+            message["thinking_blocks"] = thinking_blocks
         if tool_calls:
             message["tool_calls"] = tool_calls
         u = data.get("usage") or {}
@@ -817,7 +898,7 @@ class AnthropicMessagesClient:
         # cancel 在这里传给 _post：_arm_cancel_watchdog 之前的空窗，重试等待
         # 期间也能响应停止请求
         resp = self._post(body, cancel=cancel)
-        _arm_cancel_watchdog(resp, cancel)
+        disarm_watchdog = _arm_cancel_watchdog(resp, cancel)
         try:
             with resp:
                 for raw in resp:
@@ -860,13 +941,23 @@ class AnthropicMessagesClient:
                             prompt_excludes_cache=_hit_raw > (usage["prompt_tokens"] or 0))
                     elif t == "content_block_start":
                         block = data.get("content_block") or {}
-                        blocks[data.get("index", 0)] = {"type": block.get("type", "text"), "text": "",
-                                                        "tool_id": block.get("id", ""),
-                                                        "tool_name": block.get("name", ""), "json": ""}
+                        blocks[data.get("index", 0)] = {
+                            "type": block.get("type", "text"),
+                            "text": block.get("text", ""),
+                            "thinking": block.get("thinking", ""),
+                            "signature": block.get("signature", ""),
+                            "data": block.get("data", ""),
+                            "tool_id": block.get("id", ""),
+                            "tool_name": block.get("name", ""),
+                            "json": "",
+                        }
                     elif t == "content_block_delta":
                         d = data.get("delta") or {}
-                        blk = blocks.setdefault(data.get("index", 0),
-                                                {"type": "text", "text": "", "tool_id": "", "tool_name": "", "json": ""})
+                        blk = blocks.setdefault(
+                            data.get("index", 0),
+                            {"type": "text", "text": "", "thinking": "", "signature": "",
+                             "data": "", "tool_id": "", "tool_name": "", "json": ""},
+                        )
                         if d.get("type") == "text_delta":
                             blk["type"] = "text"
                             blk["text"] += d.get("text", "")
@@ -874,12 +965,14 @@ class AnthropicMessagesClient:
                                 ttft = time.time() - start
                             yield "delta", d.get("text", "")
                         elif d.get("type") == "thinking_delta":
-                            # 思考块的 delta 只透传给前端实时显示；不并入 text，
-                            # 最终 message（进历史的内容）不带思考过程
                             blk["type"] = "thinking"
+                            blk["thinking"] += d.get("thinking", "")
                             if ttft is None and d.get("thinking"):
                                 ttft = time.time() - start
                             yield "reasoning_delta", d.get("thinking", "")
+                        elif d.get("type") == "signature_delta":
+                            blk["type"] = "thinking"
+                            blk["signature"] += d.get("signature", "")
                         elif d.get("type") == "input_json_delta":  # 工具参数也是分片到达的
                             blk["type"] = "tool_use"
                             blk["json"] += d.get("partial_json", "")
@@ -916,6 +1009,8 @@ class AnthropicMessagesClient:
             if cancel is None or not cancel.is_set():
                 raise RuntimeError("LLM 连接中断（网络断开或读取超时）") from None
             # cancel 置位导致的断连：当作正常结束，带着已收到的部分收尾
+        finally:
+            disarm_watchdog()
 
         usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
         # prompt_tokens_total 已在 message_start 处按该网关的真实语义定好
@@ -949,14 +1044,28 @@ class AnthropicMessagesClient:
 
         message: dict = {"role": "assistant", "content": ""}
         tool_calls = []
+        thinking_blocks = []
         for index in sorted(blocks):
             b = blocks[index]
             if b["type"] == "text" and b["text"]:
                 message["content"] += b["text"]
+            elif b["type"] == "thinking" and b.get("signature"):
+                thinking_blocks.append({
+                    "type": "thinking",
+                    "thinking": b.get("thinking") or "",
+                    "signature": b["signature"],
+                })
+            elif b["type"] == "redacted_thinking" and b.get("data"):
+                thinking_blocks.append({
+                    "type": "redacted_thinking",
+                    "data": b["data"],
+                })
             elif b["type"] == "tool_use":
                 tool_calls.append({"id": b["tool_id"] or f"toolu_{index}", "type": "function",
                                    "function": {"name": b["tool_name"], "arguments": b["json"] or "{}"}})
         message["content"] = message["content"] or None
+        if thinking_blocks:
+            message["thinking_blocks"] = thinking_blocks
         if tool_calls:
             message["tool_calls"] = tool_calls
         if truncated:

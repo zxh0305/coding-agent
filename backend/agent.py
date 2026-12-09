@@ -1195,13 +1195,16 @@ class Agent:
                 answer += "\n\n" + notice
         elapsed = round(time.time() - metrics["start"], 1)
         timing = self._timing_summary(usage_total, metrics)
-        self.history.append({"role": "assistant", "content": answer,
-                             "_stats": {"elapsed_s": elapsed, "usage": dict(usage_total),
-                                        **({"completion_status":completion_status} if completion_status else {}),
-                                        "cache_hit_rate": timing["cache_hit_rate"],
-                                        "context_tokens": metrics["context_tokens"],
-                                        **timing,
-                                        "provider_id": self.model_tag[0], "model": self.model_tag[1]}})
+        assistant_entry = {"role": "assistant", "content": answer,
+                           "_stats": {"elapsed_s": elapsed, "usage": dict(usage_total),
+                                      **({"completion_status":completion_status} if completion_status else {}),
+                                      "cache_hit_rate": timing["cache_hit_rate"],
+                                      "context_tokens": metrics["context_tokens"],
+                                      **timing,
+                                      "provider_id": self.model_tag[0], "model": self.model_tag[1]}}
+        if assistant_msg.get("thinking_blocks"):
+            assistant_entry["thinking_blocks"] = assistant_msg["thinking_blocks"]
+        self.history.append(assistant_entry)
         log.info("耗时 %.1fs · tokens 输入 %d / 输出 %d · LLM %.1fs / 工具 %.1fs / %.1f tok/s",
                  elapsed, usage_total["prompt_tokens"], usage_total["completion_tokens"],
                  timing["llm_total_s"], timing["tool_total_s"], timing["tps"] or 0.0)
