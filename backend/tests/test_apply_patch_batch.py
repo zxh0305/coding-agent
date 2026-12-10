@@ -68,6 +68,27 @@ class TestMultiHunkPatchAndListDir(unittest.TestCase):
         names = [e["name"] for e in res["result"]]
         self.assertIn("hello.txt", names)
 
+    def test_consecutive_bash_only_rounds_trigger_convergence_reminder(self):
+        from agent import Agent, BASH_STREAK_REMIND
+
+        class _DummyLLM:
+            pass
+
+        ag = Agent(llm=_DummyLLM(), workspace=self.ws)
+        ag._streak_sig = None
+        ag._streak_count = 0
+        ag._bash_only_streak = 0
+        ag._reminders_used = 0
+        ag._budget_remind_rounds = set()
+
+        for r in range(1, BASH_STREAK_REMIND + 1):
+            call = {"id": f"c{r}", "function": {"name": "run_bash", "arguments": json.dumps({"command": f"echo {r}"})}}
+            ag._maybe_remind([call], round_no=r)
+
+        synthetic = [m for m in ag.history if m.get("_synthetic")]
+        self.assertEqual(len(synthetic), 1)
+        self.assertIn("测试文件", synthetic[0]["content"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

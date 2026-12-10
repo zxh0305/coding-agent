@@ -189,6 +189,7 @@ TOOL_RESULT_PREVIEW_CHARS = 4_000
 # ---------------------------------------------------------------------------
 
 REPEAT_STREAK_REMIND = 3   # 同一工具 + 相同参数连续重复达到该次数 → 注入循环提醒
+BASH_STREAK_REMIND = 5     # 连续多轮仅调 run_bash 无文件改动 → 提醒合并进测试文件或直接收敛
 MAX_TURN_REMINDERS = 3     # 每回合全部合成提醒的总预算（循环提醒与轮数预算提醒共享）
 
 WRAP_UP_INSTRUCTION = ("本轮工具调用轮数已达上限（{max_rounds}）。不要再调用任何工具——"
@@ -756,6 +757,7 @@ class Agent:
         self._streak_sig = None
         self._progress_window = ProgressWindow()
         self._streak_count = 0
+        self._bash_only_streak = 0
         self._reminders_used = 0
         self._denied_sigs: set[str] = set()  # 上一轮被权限拒绝的调用指纹（3b）
         self._budget_remind_rounds = {self.max_rounds - 10, self.max_rounds - 4}
@@ -1347,6 +1349,17 @@ class Agent:
                 "（系统提示：最近6次调用反复得到相同证据，尚未观察到新的进展。请说明当前卡点，"
                 "换搜索范围或验证假设；若正在合理等待或复验，可说明原因后继续。"
                 "此提示不会停止任务，也不授予额外权限。）", "no_progress", {"tools":names})
+        names_in_round = [(c.get("function") or {}).get("name", "") for c in tool_calls]
+        if names_in_round and all(n == "run_bash" for n in names_in_round):
+            self._bash_only_streak = getattr(self, "_bash_only_streak", 0) + 1
+            if self._bash_only_streak == BASH_STREAK_REMIND:
+                self._inject_reminder(
+                    f"（系统提示：你已连续 {self._bash_only_streak} 轮仅调用 run_bash 且未修改代码。"
+                    "若需验证多个边界用例，请直接写入测试文件后一次性运行测试套件，避免逐条手工试探；"
+                    "若核心功能与测试均已通过，请直接结束本轮并向用户总结交付。）",
+                    "bash_streak", {"streak": self._bash_only_streak})
+        else:
+            self._bash_only_streak = 0
         if round_no in self._budget_remind_rounds:
             self._inject_reminder(BUDGET_REMIND_TEXT.format(
                 round_no=round_no, max_rounds=self.max_rounds),
