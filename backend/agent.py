@@ -190,7 +190,7 @@ TOOL_RESULT_PREVIEW_CHARS = 4_000
 
 REPEAT_STREAK_REMIND = 3   # 同一工具 + 相同参数连续重复达到该次数 → 注入循环提醒
 BASH_STREAK_REMIND = 5     # 连续多轮仅调 run_bash 无文件改动 → 提醒合并进测试文件或直接收敛
-SAME_FILE_PATCH_REMIND = 4 # 同一文件累计多次 apply_patch 局部微调 → 提醒整文件重写或一次性批量 edits
+SAME_FILE_PATCH_REMIND = 3 # 同一文件累计多次 apply_patch 局部微调 → 提醒整文件重写或一次性批量 edits
 MAX_TURN_REMINDERS = 3     # 每回合全部合成提醒的总预算（循环提醒与轮数预算提醒共享）
 
 WRAP_UP_INSTRUCTION = ("本轮工具调用轮数已达上限（{max_rounds}）。不要再调用任何工具——"
