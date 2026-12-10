@@ -466,6 +466,22 @@ class TestRoundExtension(WrapupTestBase):
         self.assertTrue(rounds[-1].get("wrap_up"))
         self.assertEqual(events[-1][1]["stopped_reason"], "max_rounds")
 
+    def test_recent_progress_window_extends_when_soft_limit_round_is_readonly_or_test(self):
+        """第 1 轮写文件（有进展），第 2 轮恰好读文件撞上 soft_limit=2 → 近 5 轮滑窗仍应续轮不误杀。"""
+        llm = RecordingLLM([
+            tool_call_message(call("c1", "write_file", path="fix.py", content="x = 1\n")),
+            tool_call_message(call("c2", "read_file", path="fix.py")),
+            asst("验证完成并修复"),
+        ])
+        agent = self.make_agent(llm=llm, max_rounds=2)
+        events = list(agent.run("修复并验证"))
+        rounds = [p for k, p in events if k == "round"]
+        self.assertFalse(rounds[-1].get("wrap_up"))
+        self.assertEqual(events[-1][1]["answer"], "验证完成并修复")
+        ext = [m for m in agent.history if m.get("_synthetic")
+               and "轮数上限已从原值延长" in m["content"]]
+        self.assertEqual(len(ext), 1)
+
 
 # ---------------------------------------------------------------------------
 # 五、被拒调用原样重试提醒（3b）

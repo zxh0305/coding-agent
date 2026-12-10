@@ -242,6 +242,7 @@ DENIED_REMIND_TEXT = ("（系统提示：你刚刚被拒绝的工具调用 {name
 # 到硬顶才真正进入收尾轮。见 _run 的主循环。
 ROUND_EXTEND_STEP = 20
 MAX_ROUND_EXTENSIONS = 2
+ROUND_EXTEND_PROGRESS_WINDOW = 5  # 软限判定看最近 N 轮内是否有实质进展，避免第 soft_limit 轮恰好跑测试/读报错被误杀
 
 # 续轮提醒：soft 到限但任务在推进时注入，告知模型上限已延长、要抓紧收口。
 ROUND_EXTEND_REMIND_TEXT = ("（系统提示：第 {round_no} 轮仍在有效推进，轮数上限已从"
@@ -822,6 +823,7 @@ class Agent:
         soft_limit = self.max_rounds
         hard_limit = self.max_rounds + ROUND_EXTEND_STEP * MAX_ROUND_EXTENSIONS
         extensions_left = MAX_ROUND_EXTENSIONS
+        last_progress_round = 0
         overflow_recoveries = 0
         round_no = 0
         while round_no < hard_limit:
@@ -955,15 +957,19 @@ class Agent:
             # 提醒静默进历史，不发任何事件）。
             self._maybe_remind(tool_calls, round_no, denied_before)
 
-            # 软限续轮（1a）：跑到 soft_limit 时——本轮有实质进展（成功执行了非
-            # 只读工具）且还有续轮额度，就续 ROUND_EXTEND_STEP 轮并提醒模型收敛，
-            # 把"能做完的长任务"从硬砍变成续命；否则【立即 break 交收尾轮】，
-            # 绝不能继续跑到 hard_limit（那是"无进展也硬撑"的错误行为）。
-            # 续轮同时把新的预算提醒轮次并入 _budget_remind_rounds，让收敛提醒
-            # 覆盖到延长后的上限附近。hard_limit 只作绝对兜底（理论上 soft 到不了
-            # 它，因为每次续轮都在 soft 处 break-or-grow）。
+            if self._round_had_progress:
+                last_progress_round = round_no
+
+            # 软限续轮（1a）：跑到 soft_limit 时——最近 ROUND_EXTEND_PROGRESS_WINDOW 轮内
+            # 有实质进展（改了文件等）且还有续轮额度，就续 ROUND_EXTEND_STEP 轮并提醒模型收敛，
+            # 避免第 soft_limit 轮恰好在跑测试或读报错时被误判无进展强行截停；
+            # 否则【立即 break 交收尾轮】，绝不能继续跑到 hard_limit。
             if round_no >= soft_limit:
-                if extensions_left > 0 and self._round_had_progress:
+                recent_progress = (
+                    last_progress_round > 0
+                    and (round_no - last_progress_round) < ROUND_EXTEND_PROGRESS_WINDOW
+                )
+                if extensions_left > 0 and recent_progress:
                     extensions_left -= 1
                     soft_limit += ROUND_EXTEND_STEP
                     self._budget_remind_rounds.update({soft_limit - 10, soft_limit - 4})
