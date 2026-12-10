@@ -380,24 +380,63 @@ def _reindent_by_position(replace_lines: list[str], file_indents: list[str]) -> 
     return out
 
 
-@serialized_file_tool
-def apply_patch(path: str, search: str, replace: str, ctx=None) -> str:
-    """锚定式编辑（Aider 的 SEARCH/REPLACE 思路）：
-    在文件里找 search 原文，替换为 replace。
+def _apply_single_hunk(text: str, search: str, replace: str):
+    """对文本执行单处三层锚定替换。
 
-    失败模式都把原因返回给模型让它自行纠正，绝不静默失败：
-    - 找不到原文（模型凭记忆写、缩进不一致）→ 提示先 read_file 核对（行号
-      输出就是为了这一步——锚定文本必须逐字符来自刚读到的原文）；
-    - 原文出现多次（锚点不唯一）→ 提示增加上下文行数。
-
-    两层兜底（提高一次成功率，但不放松"改对"的标准）：
-    1. 行号栏剥离：search 每行先剥掉可能误粘的 "  17\\t" 行号栏再逐字符找；
-    2. 锚定救援：逐字符仍找不到时，退化比较"每行 strip 掉行首缩进与行尾
-       空白"的版本。缩进数错、行尾空格差异这类高频小错不再整次失败；
-       replace 由 _reindent 按原文缩进重建（保层级不抹平）。救援条件严格：
-       strip 后仍必须命中，且 search 的 strip 版在全文唯一——多义一律拒绝，
-       宁失败不错改。救援命中的返回里带 note，模型能知道实际替换位置。
+    返回 (new_text, first_line, note, err_json)。失败时 new_text 为 None，err_json 为错误信封。
     """
+    if not isinstance(search, str) or not search.strip():
+        return None, 0, None, _err("search 不能为空", "把要替换的原文（取自 read_file 的输出）写进 search")
+    if not isinstance(replace, str):
+        return None, 0, None, _err("replace 必须为字符串", "提供替换后的文本字符串")
+
+    count = text.count(search)
+    pos = text.find(search) if count == 1 else -1
+    if pos >= 0 and (pos == 0 or text[pos - 1] == "\n"):
+        new_text = text[:pos] + replace + text[pos + len(search):]
+        return new_text, text[:pos].count("\n") + 1, None, None
+
+    stripped_search = "\n".join(_strip_line_no(ln) for ln in search.splitlines())
+    stripped_replace = "\n".join(_strip_line_no(ln) for ln in replace.splitlines())
+    pos = _anchored_hit(text, stripped_search) if stripped_search != search else -1
+    if pos >= 0:
+        new_text = text[:pos] + stripped_replace + text[pos + len(stripped_search):]
+        return new_text, text[:pos].count("\n") + 1, None, None
+
+    # 救援比较用剥过行号栏的版本：strip() 只去空白，"  2\treturn…"
+    # 原样 strip 会留下 "2\treturn…"，永远配不上文件行
+    s_lines = stripped_search.splitlines()
+    file_lines = text.splitlines()
+    s_stripped = [ln.strip() for ln in s_lines]
+    hits = [i for i in range(len(file_lines) - len(s_lines) + 1)
+            if [ln.strip() for ln in file_lines[i:i + len(s_lines)]] == s_stripped]
+    if len(hits) != 1:
+        if not any(ln.strip() for ln in s_lines):
+            return None, 0, None, _err("search 不能全为空行", "把要替换的原文（取自 read_file 的输出）写进 search")
+        if len(hits) > 1:
+            return None, 0, None, _err(
+                f"search 原文在文件中出现了 {len(hits)} 处（按内容去缩进比较），无法定位",
+                "在 search 中多包含几行上下文（可含行号输出里相邻行的原文），使其在文件中唯一")
+        return None, 0, None, _err(
+            "未找到要替换的原文：search 必须与文件内容逐字符一致（包括空格和缩进）",
+            "先 read_file 该文件，从刚返回的带行号原文里逐字符复制 search，禁止凭记忆书写")
+    i = hits[0]
+    # 缩进完全以文件被替换段为准重建（模型缩进在救援场景下不可信）
+    replace_lines = stripped_replace.splitlines()
+    file_indents = [
+        fl[:len(fl) - len(fl.lstrip())] if fl.strip() else ""
+        for fl in file_lines[i:i + len(s_lines)]
+    ]
+    fixed_lines = _reindent_by_position(replace_lines, file_indents)
+    new_lines = file_lines[:i] + fixed_lines + file_lines[i + len(s_lines):]
+    new_text = "\n".join(new_lines) + ("\n" if text.endswith("\n") else "")
+    how = "锚定救援：search 与原文存在缩进/行尾空白差异，已按原文件逐行缩进对齐替换"
+    return new_text, i + 1, how, None
+
+
+@serialized_file_tool
+def apply_patch(path: str, search: str = "", replace: str = "", edits: list | None = None, ctx=None) -> str:
+    """锚定式编辑（支持单处 search/replace 或原子批量 edits）。"""
     p = _resolve(path, _ws(ctx), _bridge_roots(ctx))
     if not p.exists():
         return _err(f"文件不存在: {path}", "先 list_dir 查看工作区的真实目录结构，确认路径拼写", code="PATH_NOT_FOUND")
@@ -406,82 +445,74 @@ def apply_patch(path: str, search: str, replace: str, ctx=None) -> str:
     if observations is not None:
         observations.require(p, original)
     text = original.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-    if not search.strip():
-        return _err("search 不能为空", "把要替换的原文（取自 read_file 的输出）写进 search")
 
-    # 三层匹配，逐层降级，每层都要求"能改才改"：
-    # ① 原样逐字符【行首锚定】（模型照抄原文的正常路径）——锚定行首是因为
-    #    裸子串会命中"前导空格的尾部"（"  return..." 匹配进 "    return..."
-    #    的后两个空格），把错误缩进原样写进文件；
-    # ② 剥行号栏后行首锚定逐字符（模型把 "  17\\t" 一起复制了进来）；
-    # ③ 锚定救援：每行 strip 缩进/行尾空白后按行比较，唯一命中才动手
-    #   （缩进数错、行尾空格差异；replace 由 _reindent 保层级重建）。
-    # 任何一层都必须唯一命中——多义一律拒绝，宁失败不错改。
-    count = text.count(search)
-    pos = text.find(search) if count == 1 else -1
-    if pos >= 0 and (pos == 0 or text[pos - 1] == "\n"):
-        new_text = text[:pos] + replace + text[pos + len(search):]
-        how = None
-        first_line = text[:pos].count("\n") + 1
+    if edits is not None:
+        if not isinstance(edits, list) or not edits:
+            return _err("edits 必须为非空数组", "每项为 {\"search\": ..., \"replace\": ...}")
+        hunks = []
+        for idx, item in enumerate(edits):
+            if not isinstance(item, dict) or "search" not in item or "replace" not in item:
+                return _err(f"edits[{idx}] 缺少 search 或 replace 字段", "每项须包含 search 与 replace 字符串")
+            hunks.append((item["search"], item["replace"]))
     else:
-        stripped_search = "\n".join(_strip_line_no(ln) for ln in search.splitlines())
-        stripped_replace = "\n".join(_strip_line_no(ln) for ln in replace.splitlines())
-        pos = _anchored_hit(text, stripped_search) if stripped_search != search else -1
-        if pos >= 0:
-            new_text = text[:pos] + stripped_replace + text[pos + len(stripped_search):]
-            how = None
-            first_line = text[:pos].count("\n") + 1
-        else:
-            # 救援比较用剥过行号栏的版本：strip() 只去空白，"  2\treturn…"
-            # 原样 strip 会留下 "2\treturn…"，永远配不上文件行
-            s_lines = stripped_search.splitlines()
-            file_lines = text.splitlines()
-            s_stripped = [ln.strip() for ln in s_lines]
-            hits = [i for i in range(len(file_lines) - len(s_lines) + 1)
-                    if [ln.strip() for ln in file_lines[i:i + len(s_lines)]] == s_stripped]
-            if len(hits) != 1:
-                if not any(ln.strip() for ln in s_lines):
-                    return _err("search 不能全为空行", "把要替换的原文（取自 read_file 的输出）写进 search")
-                if len(hits) > 1:
-                    return _err(f"search 原文在文件中出现了 {len(hits)} 处（按内容去缩进比较），无法定位",
-                                "在 search 中多包含几行上下文（可含行号输出里相邻行的原文），使其在文件中唯一")
-                return _err("未找到要替换的原文：search 必须与文件内容逐字符一致（包括空格和缩进）",
-                            "先 read_file 该文件，从刚返回的带行号原文里逐字符复制 search，禁止凭记忆书写")
-            i = hits[0]
-            # 缩进完全以文件被替换段为准重建（模型缩进在救援场景下不可信）
-            replace_lines = stripped_replace.splitlines()
-            file_indents = [
-                fl[:len(fl) - len(fl.lstrip())] if fl.strip() else ""
-                for fl in file_lines[i:i + len(s_lines)]
-            ]
-            fixed_lines = _reindent_by_position(replace_lines, file_indents)
-            new_lines = file_lines[:i] + fixed_lines + file_lines[i + len(s_lines):]
-            new_text = "\n".join(new_lines) + ("\n" if text.endswith("\n") else "")
-            how = "锚定救援：search 与原文存在缩进/行尾空白差异，已按原文件逐行缩进对齐替换"
-            first_line = i + 1
-    version = _commit_observed(p, new_text, ctx, original=original)
-    # 附带修改点前后各 3 行的带行号片段，减少模型改完后再额外调一次 read_file 核对的轮次
-    all_new_lines = new_text.splitlines()
-    rep_count = max(1, len(replace.splitlines()))
-    ctx_start = max(1, first_line - 3)
-    ctx_end = min(len(all_new_lines), first_line + rep_count + 2)
-    if ctx_end - ctx_start + 1 > 40:
-        ctx_end = ctx_start + 39
-    snippet = format_numbered_lines(all_new_lines[ctx_start - 1:ctx_end], ctx_start)
+        hunks = [(search, replace)]
+
+    cur_text = text
+    total_added, total_removed = 0, 0
+    first_line = 1
+    last_line_end = 1
+    notes: list[str] = []
+    snippets: list[str] = []
+
+    for idx, (h_search, h_replace) in enumerate(hunks):
+        nxt, fl, how, err = _apply_single_hunk(cur_text, h_search, h_replace)
+        if err is not None:
+            if len(hunks) > 1:
+                info = json.loads(err)
+                info["error"] = f"第 {idx + 1}/{len(hunks)} 处编辑失败（整批未写入）：{info['error']}"
+                return json.dumps(info, ensure_ascii=False)
+            return err
+        cur_text = nxt
+        if idx == 0:
+            first_line = fl
+        last_line_end = fl + len(h_search.splitlines()) - 1
+        total_added += len(h_replace.splitlines())
+        total_removed += len(h_search.splitlines())
+        if how and how not in notes:
+            notes.append(how)
+        # 收集精简上下文片段（批量时最多展示前 3 处避免过长）
+        if len(snippets) < 3:
+            all_lines = cur_text.splitlines()
+            rep_count = max(1, len(h_replace.splitlines()))
+            c_start = max(1, fl - 2)
+            c_end = min(len(all_lines), fl + rep_count + 1)
+            if c_end - c_start + 1 > 30:
+                c_end = c_start + 29
+            snippets.append(format_numbered_lines(all_lines[c_start - 1:c_end], c_start))
+
+    version = _commit_observed(p, cur_text, ctx, original=original)
+    summary = (
+        f"已批量修改 {path}（共 {len(hunks)} 处，+{total_added} / −{total_removed} 行）"
+        if len(hunks) > 1
+        else f"已修改 {path}（第 {first_line} 行起 +{total_added} / −{total_removed} 行）"
+    )
     payload = {
         "path": path, **({"version": version} if version else {}),
-        "changed": original != new_text.encode("utf-8"),
-        "result": f"已修改 {path}（第 {first_line} 行起 +{len(replace.splitlines())} / −{len(search.splitlines())} 行）",
-        "snippet": snippet,
-        "added": len(replace.splitlines()), "removed": len(search.splitlines()),  # 供前端显示 +N −N
-        "matched_lines": [first_line, first_line + len(search.splitlines()) - 1],
+        "changed": original != cur_text.encode("utf-8"),
+        "result": summary,
+        "snippet": "\n---\n".join(snippets),
+        "added": total_added, "removed": total_removed,
+        "matched_lines": [first_line, last_line_end],
     }
-    if how:
-        payload["note"] = how
+    if len(hunks) > 1:
+        payload["edits_applied"] = len(hunks)
+    if notes:
+        payload["note"] = "；".join(notes)
     return _ok(payload)
 
 
 def list_dir(path: str = ".", ctx=None) -> str:
+    path = (path or ".").strip() or "."
     p = _resolve(path, _ws(ctx), _bridge_roots(ctx))
     if not p.is_dir():
         return _err(f"{path} 不是目录",
@@ -671,22 +702,34 @@ CODE_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "apply_patch",
-            "description": "精确修改已有文件的一小段：在文件中查找 search 原文，整体替换为 replace。"
+            "description": "精确修改已有文件的一处或多处代码：单处修改传 search/replace，同文件多处修改优先传 edits 数组一次原子完成（避免拆分多轮）。"
                            "这是改代码的首选工具（改几行/改函数签名/修 bug 都用它），只有新建文件或整体重写才用 write_file。"
                            "硬性要求：search 必须与文件当前内容逐字符一致（含缩进），且在文件中唯一——"
                            "所以 search 文本必须逐字符复制自刚刚 read_file 返回的带行号原文，没读过文件不许调用本工具；"
                            "锚点不唯一时在 search 里多带几行上下文。"
-                           "示例：apply_patch {\"path\": \"calc.py\", \"search\": \"def add(a, b):\\n    return a - b\", "
-                           "\"replace\": \"def add(a, b, c=0):\\n    return a + b + c\"}。"
-                           "失败时会返回原因与 hint（如「先 read_file 核对」），按 hint 改正，不要原样重试。",
+                           "修改成功后会返回修改点附近的带行号 snippet，可直接核对而无需再次 read_file。"
+                           "单处示例：apply_patch {\"path\": \"calc.py\", \"search\": \"return a - b\", \"replace\": \"return a + b\"}；"
+                           "批量示例：apply_patch {\"path\": \"calc.py\", \"edits\": [{\"search\": \"...\", \"replace\": \"...\"}, {\"search\": \"...\", \"replace\": \"...\"}]}。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "相对工作区的路径"},
-                    "search": {"type": "string", "description": "要被替换的原文（逐字符精确匹配，可含多行；取自刚 read_file 到的内容）"},
-                    "replace": {"type": "string", "description": "替换后的新内容（整段给出，含未变的首尾行也可）"},
+                    "search": {"type": "string", "description": "单处修改时要被替换的原文（逐字符精确匹配）"},
+                    "replace": {"type": "string", "description": "单处修改时替换后的新内容"},
+                    "edits": {
+                        "type": "array",
+                        "description": "同文件多处修改时的原子替换列表（传入 edits 时忽略顶层 search/replace）",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "search": {"type": "string"},
+                                "replace": {"type": "string"},
+                            },
+                            "required": ["search", "replace"],
+                        },
+                    },
                 },
-                "required": ["path", "search", "replace"],
+                "required": ["path"],
             },
         },
     },
