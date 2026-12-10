@@ -190,6 +190,7 @@ TOOL_RESULT_PREVIEW_CHARS = 4_000
 
 REPEAT_STREAK_REMIND = 3   # 同一工具 + 相同参数连续重复达到该次数 → 注入循环提醒
 BASH_STREAK_REMIND = 5     # 连续多轮仅调 run_bash 无文件改动 → 提醒合并进测试文件或直接收敛
+SAME_FILE_PATCH_REMIND = 4 # 同一文件累计多次 apply_patch 局部微调 → 提醒整文件重写或一次性批量 edits
 MAX_TURN_REMINDERS = 3     # 每回合全部合成提醒的总预算（循环提醒与轮数预算提醒共享）
 
 WRAP_UP_INSTRUCTION = ("本轮工具调用轮数已达上限（{max_rounds}）。不要再调用任何工具——"
@@ -758,6 +759,8 @@ class Agent:
         self._progress_window = ProgressWindow()
         self._streak_count = 0
         self._bash_only_streak = 0
+        self._file_patch_counts: dict[str, int] = {}
+        self._reminded_patch_files: set[str] = set()
         self._reminders_used = 0
         self._denied_sigs: set[str] = set()  # 上一轮被权限拒绝的调用指纹（3b）
         self._budget_remind_rounds = {self.max_rounds - 10, self.max_rounds - 4}
@@ -1360,6 +1363,31 @@ class Agent:
                     "bash_streak", {"streak": self._bash_only_streak})
         else:
             self._bash_only_streak = 0
+        patch_counts = getattr(self, "_file_patch_counts", None)
+        if patch_counts is None:
+            patch_counts = self._file_patch_counts = {}
+        reminded_files = getattr(self, "_reminded_patch_files", None)
+        if reminded_files is None:
+            reminded_files = self._reminded_patch_files = set()
+        for call in tool_calls:
+            fn = call.get("function") or {}
+            if fn.get("name") != "apply_patch":
+                continue
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except Exception:
+                args = {}
+            target_path = str(args.get("path") or "").strip()
+            if not target_path:
+                continue
+            patch_counts[target_path] = patch_counts.get(target_path, 0) + 1
+            if patch_counts[target_path] == SAME_FILE_PATCH_REMIND and target_path not in reminded_files:
+                reminded_files.add(target_path)
+                self._inject_reminder(
+                    f"（系统提示：你本回合已对 {target_path} 连续执行了 {patch_counts[target_path]} 次 apply_patch 局部微调。"
+                    "若该文件规模不大（≤400 行）且仍需多处联动改动，请直接用 write_file 一次性完整重写该文件，"
+                    "或将剩余改动合并进单次 apply_patch(edits=[...])，避免继续逐轮 read_file ↔ apply_patch 消耗轮数。）",
+                    "file_patch_churn", {"path": target_path, "count": patch_counts[target_path]})
         if round_no in self._budget_remind_rounds:
             self._inject_reminder(BUDGET_REMIND_TEXT.format(
                 round_no=round_no, max_rounds=self.max_rounds),

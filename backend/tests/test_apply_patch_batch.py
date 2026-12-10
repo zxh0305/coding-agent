@@ -89,6 +89,36 @@ class TestMultiHunkPatchAndListDir(unittest.TestCase):
         self.assertEqual(len(synthetic), 1)
         self.assertIn("测试文件", synthetic[0]["content"])
 
+    def test_same_file_repeated_apply_patch_triggers_rewrite_reminder(self):
+        from agent import Agent, SAME_FILE_PATCH_REMIND
+
+        class _DummyLLM:
+            pass
+
+        ag = Agent(llm=_DummyLLM(), workspace=self.ws)
+        ag._streak_sig = None
+        ag._streak_count = 0
+        ag._bash_only_streak = 0
+        ag._file_patch_counts = {}
+        ag._reminded_patch_files = set()
+        ag._reminders_used = 0
+        ag._budget_remind_rounds = set()
+
+        for r in range(1, SAME_FILE_PATCH_REMIND + 2):
+            call = {
+                "id": f"p{r}",
+                "function": {
+                    "name": "apply_patch",
+                    "arguments": json.dumps({"path": "wal_kv/engine.py", "search": f"a{r}", "replace": f"b{r}"}),
+                },
+            }
+            ag._maybe_remind([call], round_no=r)
+
+        synthetic = [m for m in ag.history if m.get("_synthetic")]
+        self.assertEqual(len(synthetic), 1)
+        self.assertIn("wal_kv/engine.py", synthetic[0]["content"])
+        self.assertIn("write_file", synthetic[0]["content"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
