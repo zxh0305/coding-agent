@@ -149,3 +149,35 @@ class VerificationPolicyTests(unittest.TestCase):
         events = list(agent.run("fix"))
         self.assertFalse((self.root / "unexpected.txt").exists())
         self.assertEqual(len([p for k,p in events if k == "done"]), 1)
+
+    def test_inferred_checks_skipped_when_agent_already_ran_targeted_tests(self):
+        # Remove explicit project.json so verification falls back to pyproject.toml discovery
+        (self.root / ".agents" / "project.json").unlink()
+        (self.root / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+        agent, policy = self.agent([
+            tool_call_message(call("w1", "write_file", path="value.txt", content="good")),
+            tool_call_message(call("t1", "run_bash", command="echo pytest ok")),
+            asst("已完成定向测试验证"),
+        ])
+        events = list(agent.run("fix with targeted test"))
+        self.assertFalse(any(k == "check_update" for k, _ in events))
+        self.assertEqual(policy.assessment, "passed")
+        done = [p for k, p in events if k == "done"]
+        self.assertIn("已完成定向测试验证", done[-1]["answer"])
+
+    def test_inferred_checks_skipped_on_large_repo_without_explicit_config(self):
+        (self.root / ".agents" / "project.json").unlink()
+        (self.root / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+        pkg = self.root / "pkg"
+        pkg.mkdir()
+        for i in range(85):
+            (pkg / f"m{i}.py").write_text(f"V = {i}\n", encoding="utf-8")
+        agent, policy = self.agent([
+            tool_call_message(call("w1", "write_file", path="value.txt", content="good")),
+            asst("大仓修改完成"),
+        ])
+        events = list(agent.run("edit large repo"))
+        self.assertFalse(any(k == "check_update" for k, _ in events))
+        self.assertEqual(policy.assessment, "insufficient")
+        done = [p for k, p in events if k == "done"]
+        self.assertIn("大仓修改完成", done[-1]["answer"])

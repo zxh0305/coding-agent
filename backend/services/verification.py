@@ -11,6 +11,74 @@ import verify
 from services.project_environment import load_config
 
 
+_TEST_CMD_HINTS = ("pytest", "unittest", "runtests", "py.test", "npm test", "pnpm test", "yarn test", "cargo test", "go test", "ctest", "make test")
+_LARGE_REPO_FILE_THRESHOLD = 80
+
+
+def _agent_already_verified_in_turn(agent) -> bool:
+    """检查模型在本回合最后一次写文件之后，是否已通过 run_bash 成功执行过测试命令。"""
+    history = getattr(agent, "history", None) or []
+    # 定位本回合最后一条非合成 user 消息作为起点
+    turn_start = 0
+    for idx in range(len(history) - 1, -1, -1):
+        m = history[idx]
+        if m.get("role") == "user" and not m.get("_synthetic"):
+            turn_start = idx
+            break
+    call_meta: dict[str, tuple[str, str]] = {}
+    verified_after_last_write = False
+    for m in history[turn_start:]:
+        role = m.get("role")
+        if role == "assistant":
+            for c in m.get("tool_calls") or []:
+                cid = c.get("id")
+                fn = c.get("function") or {}
+                name = fn.get("name", "")
+                if cid:
+                    call_meta[cid] = (name, fn.get("arguments") or "")
+        elif role == "tool":
+            cid = m.get("tool_call_id")
+            name, raw_args = call_meta.get(cid, (m.get("name", ""), ""))
+            if name in ("write_file", "apply_patch"):
+                verified_after_last_write = False
+            elif name == "run_bash":
+                try:
+                    cmd = str(json.loads(raw_args).get("command") or "").lower()
+                except (ValueError, TypeError, AttributeError):
+                    cmd = raw_args.lower()
+                if any(h in cmd for h in _TEST_CMD_HINTS):
+                    try:
+                        res = json.loads(m.get("content") or "{}")
+                        if isinstance(res, dict) and res.get("ok") is True:
+                            verified_after_last_write = True
+                    except (ValueError, TypeError):
+                        pass
+    return verified_after_last_write
+
+
+def _is_large_repository(root: Path, limit: int = _LARGE_REPO_FILE_THRESHOLD) -> bool:
+    """快速判断是否为大型代码库（源码文件数超过阈值，避免盲跑启发式全仓测试）。"""
+    count = 0
+    skip = {".git", "__pycache__", "node_modules", ".venv", "venv", ".pytest_cache", ".mypy_cache"}
+    try:
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            for entry in cur.iterdir():
+                name = entry.name
+                if name in skip or entry.is_symlink():
+                    continue
+                if entry.is_dir():
+                    stack.append(entry)
+                elif entry.is_file():
+                    count += 1
+                    if count > limit:
+                        return True
+    except OSError:
+        return False
+    return False
+
+
 def commands_for(workspace, profile):
     root = Path(workspace).resolve()
     config, errors = load_config(root)
@@ -189,6 +257,18 @@ class VerificationPolicy:
             # 未配置自动检查命令时保留模型已产出的最终回答（由 _tail_answer 附加
             # summary_text 说明），避免白白多跑一轮 tools=None 的无缓存复述轮
             return None
+        if "checks" not in config:
+            # 启发式推断命令（如 pyproject.toml -> python3 -m pytest -q）不具备显式
+            # 项目解释器与测试范围信息：若模型已自行跑通定向测试，或处于大型代码库，
+            # 跳过盲目全仓重跑，避免错用系统 python3 或全仓超时干扰收尾。
+            if _agent_already_verified_in_turn(agent):
+                self.assessment, self.reason = "passed", "模型已在本回合执行并通过定向测试"
+                yield self._phase("finalizing")
+                return None
+            if _is_large_repository(self.root):
+                self.assessment, self.reason = "insufficient", "大型仓库未配置显式 checks，跳过启发式全仓测试"
+                yield self._phase("finalizing")
+                return None
         if self.elapsed >= limits["total"] or self.batches >= 6:
             self.assessment, self.reason = "insufficient", "已达到本轮检查总预算"
             yield self._phase("finalizing")
