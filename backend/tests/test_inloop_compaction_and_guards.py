@@ -1,0 +1,149 @@
+"""Tests for in-loop proactive compaction, 400 overflow recovery, and periodic bash_streak guard."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from agent import Agent, BASH_STREAK_REMIND, BASH_STREAK_REPEAT, MAX_TURN_REMINDERS, _is_context_overflow_error
+from llm_client import ApiHTTPError
+
+
+class TestInLoopCompactionAndGuards(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.ws = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_overflow_error_detection(self):
+        self.assertTrue(_is_context_overflow_error(ApiHTTPError(400, "maximum context length exceeded")))
+        self.assertTrue(_is_context_overflow_error(ApiHTTPError(413, "request too large")))
+        self.assertTrue(_is_context_overflow_error(RuntimeError("Anthropic API 错误：prompt is too long")))
+        self.assertFalse(_is_context_overflow_error(ApiHTTPError(500, "maximum context length")))
+        self.assertFalse(_is_context_overflow_error(ApiHTTPError(400, "invalid tool_choice")))
+        self.assertFalse(_is_context_overflow_error(RuntimeError("connection reset")))
+
+    def test_inloop_proactive_compaction_runs_before_next_round(self):
+        (self.ws / "a.txt").write_text("hello world\n" * 50, encoding="utf-8")
+
+        class _SeqLLM:
+            def __init__(self):
+                self.calls = 0
+
+            def chat_stream(self, messages, tools=None, cancel=None):
+                self.calls += 1
+                if self.calls == 1:
+                    yield "message", {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "tc1",
+                            "type": "function",
+                            "function": {"name": "read_file", "arguments": json.dumps({"path": "a.txt"})},
+                        }],
+                    }
+                else:
+                    yield "message", {"role": "assistant", "content": "all done"}
+
+        llm = _SeqLLM()
+        ag = Agent(llm=llm, workspace=self.ws, context_window=4096)
+        compact_calls = []
+
+        def _fake_maybe_compact(force=False):
+            compact_calls.append(force)
+            if len(compact_calls) == 1:
+                return {"summary": "mid-turn summary", "prompt_tokens": 500, "context": {"user": 100}}
+            return None
+
+        ag._maybe_compact = _fake_maybe_compact  # type: ignore[method-assign]
+        events = list(ag.run("check a.txt"))
+        compacted_events = [p for k, p in events if k == "compacted"]
+        self.assertEqual(len(compacted_events), 1)
+        self.assertEqual(compacted_events[0]["summary"], "mid-turn summary")
+        self.assertGreaterEqual(len(compact_calls), 1)
+
+    def test_reactive_overflow_recovery_clears_and_retries_round(self):
+        (self.ws / "big.txt").write_text("x" * 6000, encoding="utf-8")
+
+        class _OverflowOnceLLM:
+            def __init__(self):
+                self.calls = 0
+
+            def chat_stream(self, messages, tools=None, cancel=None):
+                self.calls += 1
+                if self.calls == 1:
+                    yield "message", {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "tc1",
+                            "type": "function",
+                            "function": {"name": "read_file", "arguments": json.dumps({"path": "big.txt"})},
+                        }],
+                    }
+                elif self.calls == 2:
+                    raise ApiHTTPError(400, "prompt is too long: context_length_exceeded")
+                else:
+                    yield "message", {"role": "assistant", "content": "recovered after compact"}
+
+        llm = _OverflowOnceLLM()
+        ag = Agent(llm=llm, workspace=self.ws, context_window=0)
+        # Seed older tool results so _clear_old_tool_results(keep_recent=2) has something to clear
+        for i in range(4):
+            ag.history.append({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": f"old{i}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}],
+            })
+            ag.history.append({
+                "role": "tool",
+                "tool_call_id": f"old{i}",
+                "name": "read_file",
+                "content": json.dumps({"ok": True, "result": "A" * 5000}),
+            })
+
+        # Keep _maybe_compact deterministic without extra LLM summary call
+        ag._maybe_compact = lambda force=False: None  # type: ignore[method-assign]
+
+        events = list(ag.run("summarize big.txt"))
+        done = [p for k, p in events if k == "done"]
+        self.assertEqual(len(done), 1)
+        self.assertEqual(done[0]["answer"], "recovered after compact")
+        self.assertEqual(llm.calls, 3)
+
+    def test_periodic_bash_streak_triggers_structural_reminder_even_when_budget_exhausted(self):
+        class _DummyLLM:
+            pass
+
+        ag = Agent(llm=_DummyLLM(), workspace=self.ws)
+        ag._streak_sig = None
+        ag._streak_count = 0
+        ag._bash_only_streak = 0
+        ag._file_patch_counts = {}
+        ag._reminded_patch_files = set()
+        ag._reminders_used = MAX_TURN_REMINDERS  # normal budget already exhausted
+        ag._budget_remind_rounds = set()
+
+        total_rounds = BASH_STREAK_REMIND + BASH_STREAK_REPEAT
+        for r in range(1, total_rounds + 1):
+            call = {"id": f"b{r}", "function": {"name": "run_bash", "arguments": json.dumps({"command": f"echo {r}"})}}
+            ag._maybe_remind([call], round_no=r)
+
+        synthetic = [m for m in ag.history if m.get("_synthetic")]
+        # Round 5 was blocked by exhausted normal budget; Round 10 must fire as structural=True
+        self.assertEqual(len(synthetic), 1)
+        self.assertIn("系统强提醒", synthetic[0]["content"])
+        self.assertIn(str(total_rounds), synthetic[0]["content"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

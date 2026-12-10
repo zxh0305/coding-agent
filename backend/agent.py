@@ -190,8 +190,31 @@ TOOL_RESULT_PREVIEW_CHARS = 4_000
 
 REPEAT_STREAK_REMIND = 3   # 同一工具 + 相同参数连续重复达到该次数 → 注入循环提醒
 BASH_STREAK_REMIND = 5     # 连续多轮仅调 run_bash 无文件改动 → 提醒合并进测试文件或直接收敛
+BASH_STREAK_REPEAT = 5     # 连续纯 run_bash 超过阈值后，每隔 N 轮升级一次强收敛提醒（第 5/10/15… 轮）
 SAME_FILE_PATCH_REMIND = 3 # 同一文件累计多次 apply_patch 局部微调 → 提醒整文件重写或一次性批量 edits
 MAX_TURN_REMINDERS = 3     # 每回合全部合成提醒的总预算（循环提醒与轮数预算提醒共享）
+MAX_OVERFLOW_RECOVERIES = 2  # 单回合内遇到 400 上下文溢出时，最多执行几次反应式压缩自愈重试
+
+_OVERFLOW_ERROR_HINTS = (
+    "context_length_exceeded",
+    "maximum context length",
+    "prompt is too long",
+    "input is too long",
+    "too many tokens",
+    "exceeds the maximum",
+    "context window",
+    "request too large",
+    "payload too large",
+)
+
+
+def _is_context_overflow_error(exc: Exception) -> bool:
+    """识别 LLM 服务商返回的上下文长度溢出错误（400/413/422 或流内错误）。"""
+    status = getattr(exc, "status", None)
+    if status is not None and status not in (400, 413, 422):
+        return False
+    msg = str(exc).lower()
+    return any(h in msg for h in _OVERFLOW_ERROR_HINTS)
 
 WRAP_UP_INSTRUCTION = ("本轮工具调用轮数已达上限（{max_rounds}）。不要再调用任何工具——"
                        "请基于以上已获得的信息：①总结目前已完成或已修改的内容；"
@@ -799,6 +822,7 @@ class Agent:
         soft_limit = self.max_rounds
         hard_limit = self.max_rounds + ROUND_EXTEND_STEP * MAX_ROUND_EXTENSIONS
         extensions_left = MAX_ROUND_EXTENSIONS
+        overflow_recoveries = 0
         round_no = 0
         while round_no < hard_limit:
             round_no += 1
@@ -808,29 +832,53 @@ class Agent:
                 # 工具结果刚入完历史就被叫停：历史以上一条 tool 消息结尾，依然合法
                 break
             yield from self._apply_turn_inputs()
+
+            # 循环内主动上下文压缩（In-loop Compaction）：长程多步任务在回合中途
+            # 就可能逼近 context_window，不能等到回合结束才压；先分级清理旧工具
+            # 输出，仍超阈值再做摘要并通知前端。
+            if round_no > 1 and self.context_window and not self.cancel_event.is_set():
+                compacted = self._maybe_compact()
+                if compacted:
+                    metrics["context"] = compacted["context"]
+                    self._trace({"type": "compacted", "round": round_no, **compacted})
+                    yield "compacted", compacted
+
             self._log(f"── 第 {round_no} 轮：请求 LLM ──", "gray")
             self.turn_state.to(REQUESTING, "新一轮请求")
             self._trace({"type": "round", "round": round_no})
             yield "round", {"round": round_no}
 
-            # 每轮都重发【系统提示 + 完整历史】—— 这就是 LLM 的全部"记忆"。
-            # 主模型不支持视觉时，先把历史里的图片剥离成文字提示（图片数据留在
-            # self.ctx.images，由 analyze_image 工具借视觉模型识别）。
-            # system 末尾追加持久记忆段（契约 + 索引），不变式见 _system_content：
-            # 记忆只进 system，绝不进消息历史（compact 后原样保留、不重复注入）。
-            messages = [{"role": "system", "content": self._system_content()},
-                        *self._messages_for_model()]
-            # 完整 payload 进日志（DEBUG 级）：排错时能看到模型到底"看到"了什么
-            log.debug("第 %d 轮请求 payload:\n%s", round_no,
-                      json.dumps(messages, ensure_ascii=False, indent=2))
-
-            # 流式拿模型回复：文字片段实时往外 yield，最后拿到完整 message。
-            # 消费逻辑提取成 _consume_stream——收尾轮复用同一份，防止两处漂移。
-            # 工具清单按实例白名单过滤（主代理=全量；子代理=只读侦察面）。
-            self.turn_state.to(STREAMING, "开始接收增量")
-            assistant_msg = yield from self._consume_stream(messages, None if self._completion_final else self._tool_schemas(),
-                                                            usage_total, metrics,
-                                                            round_no)
+            # 流式拿模型回复：支持遇到 400 上下文溢出时自动清理旧工具输出 + 强制压缩后重试。
+            while True:
+                messages = [{"role": "system", "content": self._system_content()},
+                            *self._messages_for_model()]
+                log.debug("第 %d 轮请求 payload:\n%s", round_no,
+                          json.dumps(messages, ensure_ascii=False, indent=2))
+                self.turn_state.to(STREAMING, "开始接收增量")
+                try:
+                    assistant_msg = yield from self._consume_stream(
+                        messages, None if self._completion_final else self._tool_schemas(),
+                        usage_total, metrics, round_no)
+                    break
+                except Exception as exc:
+                    if (
+                        self.cancel_event.is_set()
+                        or overflow_recoveries >= MAX_OVERFLOW_RECOVERIES
+                        or not _is_context_overflow_error(exc)
+                    ):
+                        raise
+                    overflow_recoveries += 1
+                    log.warning("第 %d 轮触发上下文溢出（%s），启动第 %d/%d 次反应式压缩自愈…",
+                                round_no, exc, overflow_recoveries, MAX_OVERFLOW_RECOVERIES)
+                    cleared = self._clear_old_tool_results(keep_recent=2)
+                    compacted = self._maybe_compact(force=True)
+                    if compacted:
+                        metrics["context"] = compacted["context"]
+                        self._trace({"type": "compacted", "round": round_no, "reactive": True, **compacted})
+                        yield "compacted", compacted
+                    if not cleared and not compacted:
+                        raise
+                    self.turn_state.to(REQUESTING, "溢出压缩后重试本轮请求")
             log.debug("LLM 原始返回: %s", json.dumps(assistant_msg, ensure_ascii=False))
 
             if self.cancel_event.is_set():
@@ -1355,12 +1403,24 @@ class Agent:
         names_in_round = [(c.get("function") or {}).get("name", "") for c in tool_calls]
         if names_in_round and all(n == "run_bash" for n in names_in_round):
             self._bash_only_streak = getattr(self, "_bash_only_streak", 0) + 1
-            if self._bash_only_streak == BASH_STREAK_REMIND:
-                self._inject_reminder(
-                    f"（系统提示：你已连续 {self._bash_only_streak} 轮仅调用 run_bash 且未修改代码。"
-                    "若需验证多个边界用例，请直接写入测试文件后一次性运行测试套件，避免逐条手工试探；"
-                    "若核心功能与测试均已通过，请直接结束本轮并向用户总结交付。）",
-                    "bash_streak", {"streak": self._bash_only_streak})
+            if (
+                self._bash_only_streak >= BASH_STREAK_REMIND
+                and (self._bash_only_streak - BASH_STREAK_REMIND) % BASH_STREAK_REPEAT == 0
+            ):
+                severe = self._bash_only_streak >= BASH_STREAK_REMIND + BASH_STREAK_REPEAT
+                if severe:
+                    msg = (
+                        f"（系统强提醒：你已连续 {self._bash_only_streak} 轮仅调用 run_bash 且未修改任何文件！"
+                        "请立刻停止零碎命令试探：若测试已全部通过，本轮直接总结交付；"
+                        "若仍有未通过用例，请立即修改代码或把剩余检查一次性写入测试文件，不要再连续 run_bash。）"
+                    )
+                else:
+                    msg = (
+                        f"（系统提示：你已连续 {self._bash_only_streak} 轮仅调用 run_bash 且未修改代码。"
+                        "若需验证多个边界用例，请直接写入测试文件后一次性运行测试套件，避免逐条手工试探；"
+                        "若核心功能与测试均已通过，请直接结束本轮并向用户总结交付。）"
+                    )
+                self._inject_reminder(msg, "bash_streak", {"streak": self._bash_only_streak}, structural=severe)
         else:
             self._bash_only_streak = 0
         patch_counts = getattr(self, "_file_patch_counts", None)
@@ -1387,7 +1447,7 @@ class Agent:
                     f"（系统提示：你本回合已对 {target_path} 连续执行了 {patch_counts[target_path]} 次 apply_patch 局部微调。"
                     "若该文件规模不大（≤400 行）且仍需多处联动改动，请直接用 write_file 一次性完整重写该文件，"
                     "或将剩余改动合并进单次 apply_patch(edits=[...])，避免继续逐轮 read_file ↔ apply_patch 消耗轮数。）",
-                    "file_patch_churn", {"path": target_path, "count": patch_counts[target_path]})
+                    "file_patch_churn", {"path": target_path, "count": patch_counts[target_path]}, structural=True)
         if round_no in self._budget_remind_rounds:
             self._inject_reminder(BUDGET_REMIND_TEXT.format(
                 round_no=round_no, max_rounds=self.max_rounds),
