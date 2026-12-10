@@ -706,7 +706,14 @@ class AnthropicMessagesClient:
         for m in messages:
             role = m.get("role")
             if role == "system":
-                system_parts.append(m.get("content") or "")
+                text = m.get("content") or ""
+                if not convo:
+                    # 仅将对话开头的 system 消息放进顶层 body["system"]，保证前缀缓存逐字节稳定
+                    system_parts.append(text)
+                elif text:
+                    # 对话中途的 system 反馈（如 VerificationPolicy）转为尾部 user 提醒块，
+                    # 绝不改写顶层 system 前缀，避免 Anthropic Prompt Cache 整段失效
+                    convo.append({"role": "user", "content": [{"type": "text", "text": f"<system-reminder>\n{text}\n</system-reminder>"}]})
             elif role == "user":
                 # content 可能是纯文本，也可能是多部分数组（文本 + 图片，视觉输入）
                 raw = m.get("content")

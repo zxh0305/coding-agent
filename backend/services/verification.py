@@ -186,7 +186,9 @@ class VerificationPolicy:
         if not commands:
             self.assessment, self.reason = "insufficient", "未配置可执行的项目检查"
             yield self._phase("finalizing")
-            return self._terminal_feedback()
+            # 未配置自动检查命令时保留模型已产出的最终回答（由 _tail_answer 附加
+            # summary_text 说明），避免白白多跑一轮 tools=None 的无缓存复述轮
+            return None
         if self.elapsed >= limits["total"] or self.batches >= 6:
             self.assessment, self.reason = "insufficient", "已达到本轮检查总预算"
             yield self._phase("finalizing")

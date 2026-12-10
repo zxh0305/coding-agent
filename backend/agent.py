@@ -959,7 +959,8 @@ class Agent:
     # ------------------------------------------------------------------
 
     def _consume_stream(self, messages: list[dict], tools: list | None,
-                        usage_total: dict, metrics: dict, round_no: int = 0):
+                        usage_total: dict, metrics: dict, round_no: int = 0,
+                        *, buffer_final: bool = False):
         """消费一次 LLM 流式回复。
 
         产出与 run() 同名的事件：answer_delta / reasoning_delta 实时透传；usage
@@ -975,7 +976,7 @@ class Agent:
         """
         assistant_msg = None
         reasoning_parts: list[str] = []
-        final_deltas = [] if tools is None else None
+        final_deltas = [] if (tools is None or buffer_final) else None
         leading_markup = []
         text_started = False
         round_wait = time.monotonic()  # 本轮请求发出到流结束的墙钟（含思考+工具分片）

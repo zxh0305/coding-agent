@@ -460,10 +460,19 @@ def apply_patch(path: str, search: str, replace: str, ctx=None) -> str:
             how = "锚定救援：search 与原文存在缩进/行尾空白差异，已按原文件逐行缩进对齐替换"
             first_line = i + 1
     version = _commit_observed(p, new_text, ctx, original=original)
+    # 附带修改点前后各 3 行的带行号片段，减少模型改完后再额外调一次 read_file 核对的轮次
+    all_new_lines = new_text.splitlines()
+    rep_count = max(1, len(replace.splitlines()))
+    ctx_start = max(1, first_line - 3)
+    ctx_end = min(len(all_new_lines), first_line + rep_count + 2)
+    if ctx_end - ctx_start + 1 > 40:
+        ctx_end = ctx_start + 39
+    snippet = format_numbered_lines(all_new_lines[ctx_start - 1:ctx_end], ctx_start)
     payload = {
         "path": path, **({"version": version} if version else {}),
         "changed": original != new_text.encode("utf-8"),
         "result": f"已修改 {path}（第 {first_line} 行起 +{len(replace.splitlines())} / −{len(search.splitlines())} 行）",
+        "snippet": snippet,
         "added": len(replace.splitlines()), "removed": len(search.splitlines()),  # 供前端显示 +N −N
         "matched_lines": [first_line, first_line + len(search.splitlines()) - 1],
     }
