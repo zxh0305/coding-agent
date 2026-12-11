@@ -18,7 +18,7 @@ import sys
 from agent import Agent
 from llm_client import create_llm_client
 from logger import setup_logging
-from tools import describe_tools
+from tools import CODING_CORE_TOOLSET, describe_tools
 from ui import colored
 
 log = logging.getLogger("cli")
@@ -29,7 +29,10 @@ def build_agent(verbose: bool) -> Agent:
     log_file = setup_logging()
     # CLI 没有网页版的管理面板，窗口从 .env 读（CONTEXT_WINDOW），默认 128k——
     # 自动压缩的触发线以它为基准，宁可保守早点压
+    use_all_tools = os.environ.get("CODING_AGENT_ALL_TOOLS", "").strip().lower() in ("1", "true", "yes")
+    allowed_tools = None if use_all_tools else CODING_CORE_TOOLSET
     agent = Agent(llm=llm, verbose=verbose,
+                  allowed_tools=allowed_tools,
                   context_window=int(os.environ.get("CONTEXT_WINDOW", "128000")))
     log.info("会话开始 model=%s api=%s verbose=%s", llm.model, llm.api_url, verbose)
     print(colored("═" * 56, "blue"))

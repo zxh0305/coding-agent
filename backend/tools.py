@@ -534,4 +534,18 @@ def describe_tools() -> str:
 from database_tools import REGISTRY as DATABASE_TOOLS, SCHEMAS as DATABASE_SCHEMAS
 TOOL_REGISTRY.update(DATABASE_TOOLS)
 TOOL_SCHEMAS.extend(DATABASE_SCHEMAS)
+
+# 纯代码/CLI 编程场景的精简核心工具集（9 个工具，Schema 体积较全量 24 工具减半，
+# 避免浏览器/数据库/文档工具白占首轮上下文并诱导误调）。
+CODING_CORE_TOOLSET: frozenset[str] = frozenset({
+    "read_file",
+    "write_file",
+    "apply_patch",
+    "list_dir",
+    "grep",
+    "run_bash",
+    "read_tool_result",
+    "todo_write",
+    "spawn_subagent",
+})
 TOOL_READ_ONLY.update({name: name != "database_execute" for name in DATABASE_TOOLS})

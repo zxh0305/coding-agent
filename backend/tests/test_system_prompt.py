@@ -171,14 +171,15 @@ class TestReadFileNumbering(ReadFileTestBase):
         self.assertIn("已截断", big["result"].splitlines()[-1])
 
     def test_truncation_notice_points_to_offset(self):
-        """超 2000 行：截断 + 尾部明确提示「用 offset/limit 读取后续段」并给出续读位置。"""
-        r = self.read()  # 默认全读 → 撞 MAX_READ_LINES
+        """默认不传 limit 时按 DEFAULT_READ_LINES(250) 截断并给出续读位置。"""
+        from code_tools import DEFAULT_READ_LINES
+        r = self.read()  # 默认全读 → 撞 DEFAULT_READ_LINES
         self.assertTrue(r["ok"])
         self.assertEqual(r["total_lines"], TOTAL_LINES)
-        self.assertEqual(r["shown"], [1, 2000])
+        self.assertEqual(r["shown"], [1, DEFAULT_READ_LINES])
         tail = r["result"].splitlines()[-1]
         self.assertIn("用 offset/limit 读取后续段", tail)
-        self.assertIn("offset=2001", tail)
+        self.assertIn(f"offset={DEFAULT_READ_LINES + 1}", tail)
         self.assertIn("已截断", tail)
 
     def test_limit_smaller_than_file_truncates_with_notice(self):
@@ -202,9 +203,10 @@ class TestReadFileNumbering(ReadFileTestBase):
         self.assertEqual(r["shown"], [1, 10])
         r2 = self.read(offset=-3, limit=2)
         self.assertEqual(r2["shown"], [1, 2])
-        r3 = self.read(offset="abc")  # offset 归一为 1、limit 归一为不限 → 走正常截断路径
+        from code_tools import DEFAULT_READ_LINES
+        r3 = self.read(offset="abc")  # offset 归一为 1、limit 归一为默认上限 → 走正常截断路径
         self.assertTrue(r3["ok"])
-        self.assertEqual(r3["shown"], [1, 2000])
+        self.assertEqual(r3["shown"], [1, DEFAULT_READ_LINES])
 
     def test_missing_file_error_carries_hint(self):
         r = json.loads(execute_tool("read_file", {"path": "nope.py"}, self.ctx))

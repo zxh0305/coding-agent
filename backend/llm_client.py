@@ -689,7 +689,7 @@ class AnthropicMessagesClient:
       * 流式事件是 message_start / content_block_delta / message_delta / message_stop。
     """
 
-    DEFAULT_THINKING_BUDGET = 4096
+    DEFAULT_THINKING_BUDGET = 2048
 
     def __init__(self, api_key: str, base_url: str, model: str, timeout: int = 60,
                  on_retry=None, thinking_budget: int | None = None):

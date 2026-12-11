@@ -68,11 +68,12 @@ IGNORED_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".idea",
                 "browser-profiles", "browser-shots", "attachments", "backups",
                 "artifacts", "logs"}
 
-MAX_READ_LINES = 2_000    # 单次 read_file 的行数上限：防止大文件一口气撑爆模型上下文。
-                          # 行数而非字符数——行号展示与 offset/limit 分段都以"行"为轴，
-                          # 两个口径统一后模型的心算成本最低。
-MAX_OUTPUT_CHARS = 8_000  # 命令输出上限（保留末尾，报错通常在尾部）
-MAX_GREP_MATCHES = 50
+DEFAULT_READ_LINES = 250  # read_file 未传 limit 时的默认行数上限，避免整读千行大文件撑胖历史
+MAX_READ_LINES = 600      # 单次 read_file 的行数硬上限（显式传 limit 时也不超过此值）
+MAX_READ_CHARS = 12_000   # 单次 read_file 的字符数硬上限（按整行边界截断）
+MAX_OUTPUT_CHARS = 5_000  # 命令输出上限（保留末尾，报错通常在尾部）
+MAX_GREP_MATCHES = 30
+MAX_GREP_LINE_CHARS = 240 # grep 单行最大字符数，防止超长压缩行/日志行撑爆上下文
 BASH_TIMEOUT = 30          # run_bash 默认超时（秒），模型可用 timeout 参数放宽
 BASH_TIMEOUT_MAX = 600     # 单次超时上限：可以要更久，但不能无界占用会话锁
 
@@ -247,10 +248,19 @@ def read_file(path: str, offset: int = 1, limit: int = 0, ctx=None) -> str:
         limit = max(0, int(limit or 0))
     except (TypeError, ValueError):
         limit = 0
-    end = start + limit - 1 if limit > 0 else total
-    # 行数兜底与显式 limit 同一通道：先按 end 切片，再看是否发生截断
-    hard_end = min(end, start - 1 + MAX_READ_LINES)
-    window = all_lines[start - 1:hard_end]
+    effective_limit = limit if limit > 0 else DEFAULT_READ_LINES
+    end = start + effective_limit - 1
+    # 行数兜底与显式 limit 同一通道：先按 end 切片，再按 MAX_READ_CHARS 整行截断
+    hard_end = min(end, total, start - 1 + MAX_READ_LINES)
+    raw_window = all_lines[start - 1:hard_end]
+    window = []
+    char_budget = 0
+    for ln in raw_window:
+        line_cost = len(ln) + 8  # 行号 + \t + \n
+        if window and char_budget + line_cost > MAX_READ_CHARS:
+            break
+        window.append(ln)
+        char_budget += line_cost
 
     observations = getattr(ctx, "file_observations", None)
     version = None
@@ -263,8 +273,8 @@ def read_file(path: str, offset: int = 1, limit: int = 0, ctx=None) -> str:
                     + (f"（超出了文件末尾）" if start > total else ""),
                     f"用 offset=1 重读，或先用 grep 定位目标内容所在的行号")
 
-    # 截断判定：显式 limit 截短、行数上限截短，都要让模型知道"下面还有"
-    truncated = hard_end < total or (0 < limit <= len(window) and start - 1 + limit < total)
+    # 截断判定：显式 limit 截短、默认/最大行数上限或字符上限截短，都要让模型知道"下面还有"
+    truncated = (start - 1 + len(window)) < total
     content = format_numbered_lines(window, start)
     if truncated:
         next_offset = start + len(window)
@@ -557,10 +567,13 @@ def grep(pattern: str, path: str = ".", ctx=None) -> str:
                             rel = str(fp.relative_to(ws))
                         except ValueError:
                             rel = f"{path}/{fp.relative_to(root)}"
+                        line_text = line.rstrip("\n")
+                        if len(line_text) > MAX_GREP_LINE_CHARS:
+                            line_text = line_text[:MAX_GREP_LINE_CHARS] + "..."
                         matches.append({
                             "file": rel,
                             "line": lineno,
-                            "text": format_numbered_lines([line.rstrip("\n")], lineno),
+                            "text": format_numbered_lines([line_text], lineno),
                         })
                         if len(matches) >= MAX_GREP_MATCHES:
                             return _ok({"path": path, "result": matches, "total": len(matches),

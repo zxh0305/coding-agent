@@ -179,6 +179,30 @@ class WorkspaceBashGuardTests(unittest.TestCase):
         ]:
             self.assertIsNone(code_tools._check_workspace_bash_guard(cmd))
 
+    def test_token_efficiency_limits_and_core_toolset(self):
+        import code_tools
+        import tools
+        from tools import ToolContext
+
+        self.assertEqual(len(tools.CODING_CORE_TOOLSET), 9)
+        self.assertNotIn("browser_open", tools.CODING_CORE_TOOLSET)
+        self.assertNotIn("database_query", tools.CODING_CORE_TOOLSET)
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            # Single file with long lines exceeding MAX_READ_CHARS
+            (ws / "wide.txt").write_text("\n".join(f"line_{i}_" + ("x" * 400) for i in range(100)), encoding="utf-8")
+            ctx = ToolContext(workspace=ws)
+            r = json.loads(code_tools.read_file("wide.txt", limit=100, ctx=ctx))
+            self.assertTrue(r["ok"])
+            self.assertLess(r["shown"][1], 100)
+            self.assertIn("已截断", r["result"])
+
+            # grep truncates excessively long lines
+            g = json.loads(code_tools.grep("line_0_", path="wide.txt", ctx=ctx))
+            self.assertTrue(g["ok"])
+            self.assertTrue(g["result"][0]["text"].endswith("..."))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
