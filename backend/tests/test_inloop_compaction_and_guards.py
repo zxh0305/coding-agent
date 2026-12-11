@@ -145,5 +145,40 @@ class TestInLoopCompactionAndGuards(unittest.TestCase):
         self.assertIn(str(total_rounds), synthetic[0]["content"])
 
 
+class WorkspaceBashGuardTests(unittest.TestCase):
+    def test_blocks_out_of_workspace_find_scans(self):
+        import code_tools
+
+        for cmd in [
+            "find / -name query.py 2>/dev/null",
+            "find /Users/meta -path '*site-packages/django*' 2>/dev/null",
+            "cd /tmp && find ~ -name '*.py'",
+        ]:
+            res = json.loads(code_tools.run_bash(cmd))
+            self.assertFalse(res["ok"], f"should block: {cmd}")
+            self.assertEqual(res.get("error_code"), "OUT_OF_WORKSPACE_SCAN")
+
+    def test_blocks_external_pip_download(self):
+        import code_tools
+
+        for cmd in [
+            "pip download django==4.2 --no-deps",
+            "cd /tmp && /path/to/.venv/bin/python -m pip download django==4.1 -d /tmp/djdl",
+            "pip3 download requests",
+        ]:
+            res = json.loads(code_tools.run_bash(cmd))
+            self.assertFalse(res["ok"], f"should block: {cmd}")
+            self.assertEqual(res.get("error_code"), "EXTERNAL_DOWNLOAD_BLOCKED")
+
+    def test_allows_workspace_find_and_normal_commands(self):
+        import code_tools
+
+        for cmd in [
+            "find . -maxdepth 1 -name '*.py'",
+            "echo ok",
+        ]:
+            self.assertIsNone(code_tools._check_workspace_bash_guard(cmd))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -570,6 +570,31 @@ def grep(pattern: str, path: str = ".", ctx=None) -> str:
     return _ok({"path": path, "result": matches, "total": len(matches)})
 
 
+_OUT_OF_WORKSPACE_FIND_RE = re.compile(
+    r"(?:^|[;&|]\s*|\n\s*)find\s+(?:/(?:\s|$)|~(?:/|\s|$)|/(?:Users|home|var|opt|usr|etc|private)\b)"
+)
+_EXTERNAL_PIP_DOWNLOAD_RE = re.compile(
+    r"(?:^|[;&|]\s*|\n\s*)(?:\S*python(?:\d+(?:\.\d+)*)?\s+-m\s+pip|pip3?)\s+download\b"
+)
+
+
+def _check_workspace_bash_guard(command: str) -> str | None:
+    """拦截明显越出工作区的全盘扫描或外部源码下载，避免白白卡死 60-90 秒。"""
+    if _OUT_OF_WORKSPACE_FIND_RE.search(command):
+        return _err(
+            "禁止在工作区之外执行全盘或大范围 find 扫描（耗时极长且越出工作区边界）",
+            "请使用 grep / list_dir，或限定在当前工作区目录 `.` 内搜索",
+            code="OUT_OF_WORKSPACE_SCAN",
+        )
+    if _EXTERNAL_PIP_DOWNLOAD_RE.search(command):
+        return _err(
+            "禁止使用 pip download 下载外部包源码",
+            "请直接阅读当前工作区内的源码、git 历史与测试来定位和修复问题",
+            code="EXTERNAL_DOWNLOAD_BLOCKED",
+        )
+    return None
+
+
 def run_bash(command: str, ctx=None, timeout: int = 0, workdir: str = ".") -> str:
     """在工作区目录里执行 shell 命令（cwd 锁定工作区、默认 30 秒超时、输出截断）。
 
@@ -589,6 +614,9 @@ def run_bash(command: str, ctx=None, timeout: int = 0, workdir: str = ".") -> st
     """
     if not command or not isinstance(command, str):
         return _err("command 不能为空", "把要执行的命令写进 command 参数")
+    guard_err = _check_workspace_bash_guard(command)
+    if guard_err is not None:
+        return guard_err
     try:
         limit = int(timeout or 0)
     except (TypeError, ValueError):
