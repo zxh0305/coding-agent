@@ -243,6 +243,40 @@ class TestAnthropicThinkingReplay(unittest.TestCase):
         ]))
         self.assertNotIn("thinking_blocks", sent["payload"]["messages"][1])
 
+    def test_anthropic_thinking_enabled_by_default_and_disabled_with_temperature(self):
+        client = AnthropicMessagesClient(api_key="k", base_url="https://x/v1", model="deepseek-v4.1-flash")
+        body = client._to_anthropic([{"role": "user", "content": "hi"}], tools=None)
+        self.assertEqual(body["thinking"], {"type": "enabled", "budget_tokens": 4096})
+        self.assertGreater(body["max_tokens"], body["thinking"]["budget_tokens"])
+
+        body_no_think = client._to_anthropic([{"role": "user", "content": "hi"}], tools=None, allow_thinking=False)
+        self.assertNotIn("thinking", body_no_think)
+
+    def test_anthropic_thinking_400_falls_back_gracefully(self):
+        from llm_client import ApiHTTPError
+
+        client = AnthropicMessagesClient(api_key="k", base_url="https://x/v1", model="legacy-model")
+        seen_payloads = []
+
+        def fake_post(payload, cancel=None):
+            seen_payloads.append(dict(payload))
+            if "thinking" in payload:
+                raise ApiHTTPError(400, "thinking parameter is not supported by this model")
+            return _FakeResp([
+                b'data: {"type":"message_start","message":{"usage":{"input_tokens":10}}}\n\n',
+                b'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+                b'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n',
+                b'data: {"type":"message_stop"}\n\n',
+            ])
+
+        client._post = fake_post
+        msgs = [p for k, p in client.chat_stream([{"role": "user", "content": "hi"}]) if k == "message"]
+        self.assertEqual(msgs[0]["content"], "ok")
+        self.assertEqual(len(seen_payloads), 2)
+        self.assertIn("thinking", seen_payloads[0])
+        self.assertNotIn("thinking", seen_payloads[1])
+        self.assertTrue(client._thinking_disabled)
+
 
 class TestCancelWatchdogCleanup(unittest.TestCase):
     """cancel watchdog 线程必须在流结束后自动退出，不能按轮次泄漏。"""

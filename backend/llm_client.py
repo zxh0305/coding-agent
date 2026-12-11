@@ -689,19 +689,33 @@ class AnthropicMessagesClient:
       * 流式事件是 message_start / content_block_delta / message_delta / message_stop。
     """
 
+    DEFAULT_THINKING_BUDGET = 4096
+
     def __init__(self, api_key: str, base_url: str, model: str, timeout: int = 60,
-                 on_retry=None):
+                 on_retry=None, thinking_budget: int | None = None):
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
         self.on_retry = on_retry   # 重试观测回调（见 post_json_with_retry），可后置赋值
+        if thinking_budget is None:
+            raw_budget = os.environ.get("ANTHROPIC_THINKING_BUDGET")
+            if raw_budget is not None and raw_budget.strip() != "":
+                try:
+                    thinking_budget = int(raw_budget)
+                except ValueError:
+                    thinking_budget = self.DEFAULT_THINKING_BUDGET
+            else:
+                thinking_budget = self.DEFAULT_THINKING_BUDGET
+        self.thinking_budget = max(0, int(thinking_budget))
+        self._thinking_disabled = False
         base = base_url.rstrip("/")
         # base 以 /v1 结尾（如 …/code/v1）就直接拼 /messages，否则补全 /v1/messages
         self.api_url = base + ("/messages" if base.endswith("/v1") else "/v1/messages")
 
     # ---- OpenAI 消息 → Anthropic 请求体 ----
 
-    def _to_anthropic(self, messages: list, tools: list | None) -> dict:
+    def _to_anthropic(self, messages: list, tools: list | None, *,
+                      allow_thinking: bool = True) -> dict:
         system_parts, convo = [], []
         for m in messages:
             role = m.get("role")
@@ -780,7 +794,13 @@ class AnthropicMessagesClient:
             else:
                 merged.append(c)
 
-        body = {"model": self.model, "max_tokens": 16384, "messages": merged}
+        max_tokens = 16384
+        use_thinking = allow_thinking and self.thinking_budget > 0 and not self._thinking_disabled
+        if use_thinking:
+            max_tokens = max(max_tokens, self.thinking_budget + 4096)
+        body = {"model": self.model, "max_tokens": max_tokens, "messages": merged}
+        if use_thinking:
+            body["thinking"] = {"type": "enabled", "budget_tokens": self.thinking_budget}
         if system_parts:
             # 提示词缓存（对齐 ZCode ContextBuilder 的 EPHEMERAL_CACHE_CONTROL 思路）：
             # system 是整段请求里最稳定的部分（守则 + 记忆契约 + 索引，分钟级才变），
@@ -874,14 +894,29 @@ class AnthropicMessagesClient:
             usage, prompt_excludes_cache=False)
         return message, usage
 
+    def _post_with_thinking_fallback(self, payload: dict, cancel=None):
+        """发送请求；若上游不支持 thinking 参数返回 400/422，自动降级关闭并原地重试一次。"""
+        try:
+            return self._post(payload, cancel=cancel)
+        except ApiHTTPError as exc:
+            if "thinking" in payload and exc.status in (400, 422):
+                low = str(exc).lower()
+                if any(k in low for k in ("thinking", "budget_tokens", "extra_forbidden", "unknown", "unsupported", "not support")):
+                    log.warning("上游不支持 Anthropic thinking 参数（%s），自动降级关闭并重试", exc)
+                    self._thinking_disabled = True
+                    fallback_payload = {k: v for k, v in payload.items() if k != "thinking"}
+                    return self._post(fallback_payload, cancel=cancel)
+            raise
+
     def chat(self, messages: list, tools: list | None = None,
              temperature: float | None = None) -> dict:
         """非流式：一次拿到完整 message（OpenAI 格式）。temperature 语义同
         OpenAIChatClient.chat（记忆提取传 0，None = 不传该字段）。"""
-        body = self._to_anthropic(messages, tools)
+        # Anthropic 协议要求启用 thinking 时不得指定非 1 的 temperature
+        body = self._to_anthropic(messages, tools, allow_thinking=(temperature is None))
         if temperature is not None:
             body["temperature"] = temperature
-        with self._post(body) as resp:
+        with self._post_with_thinking_fallback(body) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         if data.get("type") == "error":
             raise RuntimeError(f"Anthropic API 错误：{(data.get('error') or {}).get('message', data)}")
@@ -904,7 +939,7 @@ class AnthropicMessagesClient:
         stop_reasons: list[str] = []  # message_delta 的 stop_reason（判 max_tokens 用）
         # cancel 在这里传给 _post：_arm_cancel_watchdog 之前的空窗，重试等待
         # 期间也能响应停止请求
-        resp = self._post(body, cancel=cancel)
+        resp = self._post_with_thinking_fallback(body, cancel=cancel)
         disarm_watchdog = _arm_cancel_watchdog(resp, cancel)
         try:
             with resp:
