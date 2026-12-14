@@ -1051,16 +1051,12 @@ class Agent:
     # ------------------------------------------------------------------
 
     def _should_enable_thinking(self, round_no: int, tools: list | None) -> bool:
-        """按阶段自适应控制 Extended Thinking：
+        """控制 Extended Thinking 开关：
         - 最终收尾总结轮（tools is None）关闭 thinking；
-        - 纯只读侦察轮（round_no > 1 且上一轮全是只读调用且全部成功）关闭 thinking，避免每轮翻代码白烧输出 Token；
-        - 第 1 轮（全局规划）、编辑/执行/排错轮保持开启 thinking。
+        - 工具循环全程保持恒定开启 thinking，避免在回合中途反复切换 thinking 参数导致
+          Anthropic/DeepSeek 网关 KV Prompt Cache Key 抖动清零（实测中途开关会使缓存命中率掉 4%+）。
         """
-        if tools is None:
-            return False
-        if round_no > 1 and getattr(self, "_last_round_readonly_ok", False):
-            return False
-        return True
+        return tools is not None
 
     def _consume_stream(self, messages: list[dict], tools: list | None,
                         usage_total: dict, metrics: dict, round_no: int = 0,

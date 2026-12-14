@@ -68,9 +68,9 @@ IGNORED_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".idea",
                 "browser-profiles", "browser-shots", "attachments", "backups",
                 "artifacts", "logs"}
 
-DEFAULT_READ_LINES = 250  # read_file 未传 limit 时的默认行数上限，避免整读千行大文件撑胖历史
+DEFAULT_READ_LINES = 350  # read_file 未传 limit 时的默认行数上限（兼顾大文件完整视野与上下文控制）
 MAX_READ_LINES = 600      # 单次 read_file 的行数硬上限（显式传 limit 时也不超过此值）
-MAX_READ_CHARS = 12_000   # 单次 read_file 的字符数硬上限（按整行边界截断）
+MAX_READ_CHARS = 14_000   # 单次 read_file 的字符数硬上限（按整行边界截断）
 MAX_OUTPUT_CHARS = 5_000  # 命令输出上限（保留末尾，报错通常在尾部）
 MAX_GREP_MATCHES = 30
 MAX_GREP_LINE_CHARS = 240 # grep 单行最大字符数，防止超长压缩行/日志行撑爆上下文
@@ -402,7 +402,7 @@ def _apply_single_hunk(text: str, search: str, replace: str):
 
     count = text.count(search)
     pos = text.find(search) if count == 1 else -1
-    if pos >= 0 and (pos == 0 or text[pos - 1] == "\n"):
+    if pos >= 0:
         new_text = text[:pos] + replace + text[pos + len(search):]
         return new_text, text[:pos].count("\n") + 1, None, None
 
@@ -461,9 +461,13 @@ def apply_patch(path: str, search: str = "", replace: str = "", edits: list | No
             return _err("edits 必须为非空数组", "每项为 {\"search\": ..., \"replace\": ...}")
         hunks = []
         for idx, item in enumerate(edits):
-            if not isinstance(item, dict) or "search" not in item or "replace" not in item:
+            if not isinstance(item, dict):
+                return _err(f"edits[{idx}] 必须为对象", "每项须包含 search 与 replace 字符串")
+            h_s = next((item[k] for k in ("search", "old_str", "old_string", "old") if k in item), None)
+            h_r = next((item[k] for k in ("replace", "new_str", "new_string", "new") if k in item), None)
+            if h_s is None or h_r is None:
                 return _err(f"edits[{idx}] 缺少 search 或 replace 字段", "每项须包含 search 与 replace 字符串")
-            hunks.append((item["search"], item["replace"]))
+            hunks.append((h_s, h_r))
     else:
         hunks = [(search, replace)]
 

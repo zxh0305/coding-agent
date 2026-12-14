@@ -262,8 +262,24 @@ class WorkspaceBashGuardTests(unittest.TestCase):
             llm = _ThinkingProbeLLM()
             ag = Agent(llm=llm, workspace=ws)
             list(ag.run("inspect a.txt"))
-            # Round 1 enables thinking; Round 2 after clean read_file disables thinking
-            self.assertEqual(llm.thinking_flags, [True, False])
+            # Tool loop keeps thinking consistently enabled to preserve KV Prompt Cache
+            self.assertEqual(llm.thinking_flags, [True, True])
+
+    def test_apply_patch_accepts_field_aliases_and_inline_unique_match(self):
+        import code_tools
+        from tools import ToolContext
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "demo.py").write_text("alpha = 1\nbeta = foo(bar)\n", encoding="utf-8")
+            ctx = ToolContext(workspace=ws)
+            # Inline unique match (not at line start)
+            r1 = json.loads(code_tools.apply_patch("demo.py", search="foo(bar)", replace="baz(bar)", ctx=ctx))
+            self.assertTrue(r1["ok"], r1)
+            # Field aliases old_str / new_str in edits
+            r2 = json.loads(code_tools.apply_patch("demo.py", edits=[{"old_str": "alpha = 1", "new_str": "alpha = 2"}], ctx=ctx))
+            self.assertTrue(r2["ok"], r2)
+            self.assertEqual((ws / "demo.py").read_text(encoding="utf-8"), "alpha = 2\nbeta = baz(bar)\n")
 
     def test_bash_error_streak_injects_structural_reminder(self):
         from agent import Agent, BASH_ERR_STREAK_REMIND
