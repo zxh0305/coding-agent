@@ -203,6 +203,94 @@ class WorkspaceBashGuardTests(unittest.TestCase):
             self.assertTrue(g["ok"])
             self.assertTrue(g["result"][0]["text"].endswith("..."))
 
+    def test_transient_stream_error_retries_and_recovers(self):
+        import agent as agent_mod
+        from agent import Agent
+
+        class _FlakyStreamLLM:
+            def __init__(self):
+                self.calls = 0
+
+            def chat_stream(self, messages, tools=None, cancel=None, allow_thinking=True):
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("LLM 连接中断（网络断开或读取超时）")
+                yield "usage", {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60}
+                yield "message", {"role": "assistant", "content": "recovered after stream drop"}
+
+        orig_backoffs = agent_mod.STREAM_RETRY_BACKOFFS
+        agent_mod.STREAM_RETRY_BACKOFFS = (0.01, 0.01)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                llm = _FlakyStreamLLM()
+                ag = Agent(llm=llm, workspace=Path(td))
+                events = list(ag.run("hi"))
+                done = [p for k, p in events if k == "done"]
+                self.assertEqual(len(done), 1)
+                self.assertEqual(done[0]["answer"], "recovered after stream drop")
+                self.assertEqual(llm.calls, 2)
+        finally:
+            agent_mod.STREAM_RETRY_BACKOFFS = orig_backoffs
+
+    def test_adaptive_thinking_disables_after_clean_readonly_round(self):
+        from agent import Agent
+
+        class _ThinkingProbeLLM:
+            def __init__(self):
+                self.thinking_flags = []
+
+            def chat_stream(self, messages, tools=None, cancel=None, allow_thinking=True):
+                self.thinking_flags.append(allow_thinking)
+                if len(self.thinking_flags) == 1:
+                    yield "usage", {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60}
+                    yield "message", {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "tc1",
+                            "type": "function",
+                            "function": {"name": "read_file", "arguments": json.dumps({"path": "a.txt"})},
+                        }],
+                    }
+                else:
+                    yield "usage", {"prompt_tokens": 80, "completion_tokens": 10, "total_tokens": 90}
+                    yield "message", {"role": "assistant", "content": "all done"}
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "a.txt").write_text("hello\n", encoding="utf-8")
+            llm = _ThinkingProbeLLM()
+            ag = Agent(llm=llm, workspace=ws)
+            list(ag.run("inspect a.txt"))
+            # Round 1 enables thinking; Round 2 after clean read_file disables thinking
+            self.assertEqual(llm.thinking_flags, [True, False])
+
+    def test_bash_error_streak_injects_structural_reminder(self):
+        from agent import Agent, BASH_ERR_STREAK_REMIND
+
+        class _DummyLLM:
+            pass
+
+        with tempfile.TemporaryDirectory() as td:
+            ag = Agent(llm=_DummyLLM(), workspace=Path(td))
+            ag._streak_sig = None
+            ag._streak_count = 0
+            ag._bash_only_streak = 0
+            ag._bash_err_streak = 0
+            ag._file_patch_counts = {}
+            ag._reminded_patch_files = set()
+            ag._reminders_used = 99  # exhausted normal budget
+            ag._budget_remind_rounds = set()
+
+            for r in range(1, BASH_ERR_STREAK_REMIND + 1):
+                call = {"id": f"e{r}", "function": {"name": "run_bash", "arguments": json.dumps({"command": f"false {r}"})}}
+                ag.history.append({"role": "tool", "tool_call_id": f"e{r}", "content": json.dumps({"ok": False, "exit_code": 1})})
+                ag._maybe_remind([call], round_no=r)
+
+            synthetic = [m for m in ag.history if m.get("_synthetic")]
+            self.assertEqual(len(synthetic), 1)
+            self.assertIn("run_bash 报错", synthetic[0]["content"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

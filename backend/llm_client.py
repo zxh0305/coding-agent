@@ -689,7 +689,7 @@ class AnthropicMessagesClient:
       * 流式事件是 message_start / content_block_delta / message_delta / message_stop。
     """
 
-    DEFAULT_THINKING_BUDGET = 2048
+    DEFAULT_THINKING_BUDGET = 1024
 
     def __init__(self, api_key: str, base_url: str, model: str, timeout: int = 60,
                  on_retry=None, thinking_budget: int | None = None):
@@ -923,12 +923,14 @@ class AnthropicMessagesClient:
         message, _ = self._from_anthropic(data)
         return message
 
-    def chat_stream(self, messages: list, tools: list | None = None, cancel=None):
+    def chat_stream(self, messages: list, tools: list | None = None, cancel=None,
+                    allow_thinking: bool = True):
         """流式：产出 ("delta", 文字) / ("usage", 用量)，最后 ("message", 完整消息)。
 
         cancel：threading.Event，置位时看护线程强断连接（见 _arm_cancel_watchdog）。
+        allow_thinking：是否允许本轮开启 Extended Thinking（纯只读侦察轮/收尾轮可关闭以压低输出 Token 与延迟）。
         """
-        body = self._to_anthropic(messages, tools)
+        body = self._to_anthropic(messages, tools, allow_thinking=allow_thinking)
         body["stream"] = True
 
         blocks: dict[int, dict] = {}  # content block 下标 -> 累积中的内容

@@ -191,6 +191,19 @@ TOOL_RESULT_PREVIEW_CHARS = 4_000
 REPEAT_STREAK_REMIND = 3   # 同一工具 + 相同参数连续重复达到该次数 → 注入循环提醒
 BASH_STREAK_REMIND = 5     # 连续多轮仅调 run_bash 无文件改动 → 提醒合并进测试文件或直接收敛
 BASH_STREAK_REPEAT = 5     # 连续纯 run_bash 超过阈值后，每隔 N 轮升级一次强收敛提醒（第 5/10/15… 轮）
+BASH_ERR_STREAK_REMIND = 3 # 连续 N 轮 run_bash 报错退出 → 注入止损纠偏提醒，防临时调试脚本死循环
+MAX_STREAM_RETRIES = 2     # 流式读取中途网络断流/超时的自动重试上限（指数退避 1s / 2s）
+STREAM_RETRY_BACKOFFS = (1.0, 2.0)
+
+
+def _is_transient_stream_error(exc: Exception) -> bool:
+    """判断流式读取中途的瞬断/超时（可安全重试当前轮，不污染历史）。"""
+    msg = str(exc or "").lower()
+    return any(k in msg for k in (
+        "连接中断", "网络断开", "读取超时", "timed out", "timeout",
+        "incompleteread", "remotedisconnected", "connection reset",
+        "broken pipe", "eof occurred",
+    ))
 SAME_FILE_PATCH_REMIND = 3 # 同一文件累计多次 apply_patch 局部微调 → 提醒整文件重写或一次性批量 edits
 MAX_TURN_REMINDERS = 3     # 每回合全部合成提醒的总预算（循环提醒与轮数预算提醒共享）
 MAX_OVERFLOW_RECOVERIES = 2  # 单回合内遇到 400 上下文溢出时，最多执行几次反应式压缩自愈重试
@@ -783,6 +796,8 @@ class Agent:
         self._progress_window = ProgressWindow()
         self._streak_count = 0
         self._bash_only_streak = 0
+        self._bash_err_streak = 0
+        self._last_round_readonly_ok = False
         self._file_patch_counts: dict[str, int] = {}
         self._reminded_patch_files: set[str] = set()
         self._reminders_used = 0
@@ -850,7 +865,11 @@ class Agent:
             self._trace({"type": "round", "round": round_no})
             yield "round", {"round": round_no}
 
-            # 流式拿模型回复：支持遇到 400 上下文溢出时自动清理旧工具输出 + 强制压缩后重试。
+            # 流式拿模型回复：支持遇到瞬断/超时自动退避重试，以及 400 上下文溢出时自动压缩重试。
+            stream_retries = 0
+            allow_thinking = self._should_enable_thinking(
+                round_no, None if self._completion_final else self._tool_schemas()
+            )
             while True:
                 messages = [{"role": "system", "content": self._system_content()},
                             *self._messages_for_model()]
@@ -860,9 +879,23 @@ class Agent:
                 try:
                     assistant_msg = yield from self._consume_stream(
                         messages, None if self._completion_final else self._tool_schemas(),
-                        usage_total, metrics, round_no)
+                        usage_total, metrics, round_no, allow_thinking=allow_thinking)
                     break
                 except Exception as exc:
+                    if (
+                        not self.cancel_event.is_set()
+                        and stream_retries < MAX_STREAM_RETRIES
+                        and _is_transient_stream_error(exc)
+                    ):
+                        delay = STREAM_RETRY_BACKOFFS[min(stream_retries, len(STREAM_RETRY_BACKOFFS) - 1)]
+                        stream_retries += 1
+                        self.reasoning_live.pop(round_no, None)
+                        log.warning("第 %d 轮流式连接瞬断（%s），%.1fs 后进行第 %d/%d 次重试…",
+                                    round_no, exc, delay, stream_retries, MAX_STREAM_RETRIES)
+                        self.turn_state.to(REQUESTING, f"流式断流，第 {stream_retries} 次重试")
+                        if self.cancel_event.wait(delay):
+                            raise
+                        continue
                     if (
                         self.cancel_event.is_set()
                         or overflow_recoveries >= MAX_OVERFLOW_RECOVERIES
@@ -1017,9 +1050,21 @@ class Agent:
     # 收尾轮与流的统一消费（主循环 / 收尾轮共用，防两份逻辑漂移）
     # ------------------------------------------------------------------
 
+    def _should_enable_thinking(self, round_no: int, tools: list | None) -> bool:
+        """按阶段自适应控制 Extended Thinking：
+        - 最终收尾总结轮（tools is None）关闭 thinking；
+        - 纯只读侦察轮（round_no > 1 且上一轮全是只读调用且全部成功）关闭 thinking，避免每轮翻代码白烧输出 Token；
+        - 第 1 轮（全局规划）、编辑/执行/排错轮保持开启 thinking。
+        """
+        if tools is None:
+            return False
+        if round_no > 1 and getattr(self, "_last_round_readonly_ok", False):
+            return False
+        return True
+
     def _consume_stream(self, messages: list[dict], tools: list | None,
                         usage_total: dict, metrics: dict, round_no: int = 0,
-                        *, buffer_final: bool = False):
+                        *, buffer_final: bool = False, allow_thinking: bool = True):
         """消费一次 LLM 流式回复。
 
         产出与 run() 同名的事件：answer_delta / reasoning_delta 实时透传；usage
@@ -1039,8 +1084,14 @@ class Agent:
         leading_markup = []
         text_started = False
         round_wait = time.monotonic()  # 本轮请求发出到流结束的墙钟（含思考+工具分片）
-        for kind, payload in self.llm.chat_stream(messages=messages, tools=tools,
-                                                  cancel=self.cancel_event):
+        stream_kwargs = {"messages": messages, "tools": tools, "cancel": self.cancel_event}
+        try:
+            import inspect as _inspect
+            if "allow_thinking" in _inspect.signature(self.llm.chat_stream).parameters:
+                stream_kwargs["allow_thinking"] = allow_thinking
+        except (TypeError, ValueError):
+            pass
+        for kind, payload in self.llm.chat_stream(**stream_kwargs):
             if kind == "delta":
                 if final_deltas is not None:
                     final_deltas.append(payload)
@@ -1407,6 +1458,43 @@ class Agent:
                 "换搜索范围或验证假设；若正在合理等待或复验，可说明原因后继续。"
                 "此提示不会停止任务，也不授予额外权限。）", "no_progress", {"tools":names})
         names_in_round = [(c.get("function") or {}).get("name", "") for c in tool_calls]
+        # 追踪本轮工具执行结果（供下一轮动态 thinking 决策 & 连续 bash 报错止损提醒）
+        recent_tool_msgs = [m for m in self.history[-len(tool_calls):] if m.get("role") == "tool"]
+        round_any_err = False
+        bash_any_err = False
+        bash_any_ok = False
+        for c, tm in zip(tool_calls, recent_tool_msgs):
+            tname = (c.get("function") or {}).get("name", "")
+            ok_val = True
+            try:
+                parsed = json.loads(tm.get("content") or "{}")
+                if isinstance(parsed, dict) and parsed.get("ok") is False:
+                    ok_val = False
+            except Exception:
+                pass
+            if not ok_val:
+                round_any_err = True
+                if tname == "run_bash":
+                    bash_any_err = True
+            elif tname == "run_bash":
+                bash_any_ok = True
+        self._last_round_readonly_ok = bool(
+            names_in_round
+            and all(n in ("read_file", "grep", "list_dir", "read_tool_result") for n in names_in_round)
+            and not round_any_err
+        )
+        if any(n in ("apply_patch", "write_file") for n in names_in_round) or (bash_any_ok and not bash_any_err):
+            self._bash_err_streak = 0
+        elif bash_any_err:
+            self._bash_err_streak = getattr(self, "_bash_err_streak", 0) + 1
+            if (
+                self._bash_err_streak >= BASH_ERR_STREAK_REMIND
+                and (self._bash_err_streak - BASH_ERR_STREAK_REMIND) % BASH_ERR_STREAK_REMIND == 0
+            ):
+                self._inject_reminder(
+                    f"（系统强提醒：你已连续 {self._bash_err_streak} 轮 run_bash 报错！请立即停止用临时脚本或零碎 shell 命令试错，"
+                    "直接用 read_file 精读相关源码与官方测试文件，理清根因后再修改并用精准单测验证。）",
+                    "bash_error_streak", {"streak": self._bash_err_streak}, structural=True)
         if names_in_round and all(n == "run_bash" for n in names_in_round):
             self._bash_only_streak = getattr(self, "_bash_only_streak", 0) + 1
             if (

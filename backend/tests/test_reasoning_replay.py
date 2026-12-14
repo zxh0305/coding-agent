@@ -246,7 +246,7 @@ class TestAnthropicThinkingReplay(unittest.TestCase):
     def test_anthropic_thinking_enabled_by_default_and_disabled_with_temperature(self):
         client = AnthropicMessagesClient(api_key="k", base_url="https://x/v1", model="deepseek-v4.1-flash")
         body = client._to_anthropic([{"role": "user", "content": "hi"}], tools=None)
-        self.assertEqual(body["thinking"], {"type": "enabled", "budget_tokens": 2048})
+        self.assertEqual(body["thinking"], {"type": "enabled", "budget_tokens": 1024})
         self.assertGreater(body["max_tokens"], body["thinking"]["budget_tokens"])
 
         body_no_think = client._to_anthropic([{"role": "user", "content": "hi"}], tools=None, allow_thinking=False)
