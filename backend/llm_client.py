@@ -794,10 +794,10 @@ class AnthropicMessagesClient:
             else:
                 merged.append(c)
 
-        max_tokens = 16384
+        max_tokens = 24576
         use_thinking = allow_thinking and self.thinking_budget > 0 and not self._thinking_disabled
         if use_thinking:
-            max_tokens = max(max_tokens, self.thinking_budget + 4096)
+            max_tokens = max(max_tokens, self.thinking_budget + 8192)
         body = {"model": self.model, "max_tokens": max_tokens, "messages": merged}
         if use_thinking:
             body["thinking"] = {"type": "enabled", "budget_tokens": self.thinking_budget}

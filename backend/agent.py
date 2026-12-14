@@ -194,6 +194,13 @@ BASH_STREAK_REPEAT = 5     # 连续纯 run_bash 超过阈值后，每隔 N 轮�
 BASH_ERR_STREAK_REMIND = 3 # 连续 N 轮 run_bash 报错退出 → 注入止损纠偏提醒，防临时调试脚本死循环
 MAX_STREAM_RETRIES = 2     # 流式读取中途网络断流/超时的自动重试上限（指数退避 1s / 2s）
 STREAM_RETRY_BACKOFFS = (1.0, 2.0)
+MAX_TRUNCATED_RECOVERIES = 2  # 输出达到 max_tokens 截断导致空回复/半截工具调用时的自动续推恢复上限
+
+
+def _is_truncated_tool_error(exc: Exception) -> bool:
+    """判断因 max_tokens 截断导致工具参数未输出完的异常（可提醒模型拆小后继续，不直接崩溃）。"""
+    msg = str(exc or "")
+    return "工具调用参数未输出完" in msg or "工具调用参数传输中途中断" in msg
 
 
 def _is_transient_stream_error(exc: Exception) -> bool:
@@ -840,6 +847,7 @@ class Agent:
         extensions_left = MAX_ROUND_EXTENSIONS
         last_progress_round = 0
         overflow_recoveries = 0
+        truncated_recoveries = 0
         round_no = 0
         while round_no < hard_limit:
             round_no += 1
@@ -897,6 +905,25 @@ class Agent:
                             raise
                         continue
                     if (
+                        not self.cancel_event.is_set()
+                        and truncated_recoveries < MAX_TRUNCATED_RECOVERIES
+                        and _is_truncated_tool_error(exc)
+                    ):
+                        truncated_recoveries += 1
+                        self.reasoning_live.pop(round_no, None)
+                        log.warning("第 %d 轮工具调用参数被截断（%s），启动第 %d/%d 次恢复提醒…",
+                                    round_no, exc, truncated_recoveries, MAX_TRUNCATED_RECOVERIES)
+                        self.history.append({
+                            "role": "user",
+                            "_synthetic": True,
+                            "content": (
+                                "（系统提醒：你上一轮的输出达到 max_tokens 上限，导致工具调用参数未输出完而被放弃。"
+                                "请大幅精简思考内容，并将单次编辑或写入拆分成更小的步骤后重新发出工具调用。）"
+                            ),
+                        })
+                        self.turn_state.to(REQUESTING, "工具参数截断后重试本轮请求")
+                        continue
+                    if (
                         self.cancel_event.is_set()
                         or overflow_recoveries >= MAX_OVERFLOW_RECOVERIES
                         or not _is_context_overflow_error(exc)
@@ -935,6 +962,27 @@ class Agent:
                 return
             tool_calls = assistant_msg.get("tool_calls")
             if not tool_calls:
+                is_empty_reply = not (assistant_msg.get("content") or "").strip()
+                if (
+                    assistant_msg.get("_truncated")
+                    and is_empty_reply
+                    and not self._completion_final
+                    and round_no < hard_limit
+                    and truncated_recoveries < MAX_TRUNCATED_RECOVERIES
+                ):
+                    truncated_recoveries += 1
+                    log.warning("第 %d 轮因 %s 截断返回空内容（无工具调用），启动第 %d/%d 次续推恢复…",
+                                round_no, assistant_msg.get("_truncated"),
+                                truncated_recoveries, MAX_TRUNCATED_RECOVERIES)
+                    self.history.append({
+                        "role": "user",
+                        "_synthetic": True,
+                        "content": (
+                            "（系统提醒：你上一轮在思考阶段达到 max_tokens 上限被截断，尚未输出任何正文或工具调用。"
+                            "请显著精简内部思考，直接发出下一步工具调用或给出明确结论。）"
+                        ),
+                    })
+                    continue
                 if self.completion_policy is not None:
                     decision = yield from self.completion_policy.before_answer(
                         self, assistant_msg, can_repair=round_no < hard_limit)

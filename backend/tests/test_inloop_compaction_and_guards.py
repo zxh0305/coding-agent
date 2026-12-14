@@ -307,6 +307,54 @@ class WorkspaceBashGuardTests(unittest.TestCase):
             self.assertEqual(len(synthetic), 1)
             self.assertIn("run_bash 报错", synthetic[0]["content"])
 
+    def test_truncated_empty_reply_recovers_instead_of_premature_exit(self):
+        from agent import Agent
+
+        class _TruncatedThenOkLLM:
+            def __init__(self):
+                self.calls = 0
+
+            def chat_stream(self, messages, tools=None, cancel=None, allow_thinking=True):
+                self.calls += 1
+                if self.calls == 1:
+                    yield "usage", {"prompt_tokens": 100, "completion_tokens": 8000, "total_tokens": 8100}
+                    yield "message", {"role": "assistant", "content": None, "_truncated": "length"}
+                else:
+                    yield "usage", {"prompt_tokens": 150, "completion_tokens": 20, "total_tokens": 170}
+                    yield "message", {"role": "assistant", "content": "recovered from length truncation"}
+
+        with tempfile.TemporaryDirectory() as td:
+            llm = _TruncatedThenOkLLM()
+            ag = Agent(llm=llm, workspace=Path(td))
+            events = list(ag.run("fix bug"))
+            done = [p for k, p in events if k == "done"]
+            self.assertEqual(len(done), 1)
+            self.assertEqual(done[0]["answer"], "recovered from length truncation")
+            self.assertEqual(llm.calls, 2)
+
+    def test_truncated_tool_args_error_recovers_with_reminder(self):
+        from agent import Agent
+
+        class _TruncatedToolLLM:
+            def __init__(self):
+                self.calls = 0
+
+            def chat_stream(self, messages, tools=None, cancel=None, allow_thinking=True):
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("LLM 输出达到 max_tokens 上限，工具调用参数未输出完：已放弃执行本轮工具调用")
+                yield "usage", {"prompt_tokens": 120, "completion_tokens": 20, "total_tokens": 140}
+                yield "message", {"role": "assistant", "content": "recovered after split"}
+
+        with tempfile.TemporaryDirectory() as td:
+            llm = _TruncatedToolLLM()
+            ag = Agent(llm=llm, workspace=Path(td))
+            events = list(ag.run("refactor"))
+            done = [p for k, p in events if k == "done"]
+            self.assertEqual(len(done), 1)
+            self.assertEqual(done[0]["answer"], "recovered after split")
+            self.assertEqual(llm.calls, 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
