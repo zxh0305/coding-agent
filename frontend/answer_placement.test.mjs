@@ -30,6 +30,17 @@ class FakeEl {
     const i = this.parentNode.children.indexOf(this);
     return i < 0 ? null : this.parentNode.children[i + 1] || null;
   }
+  closest(cls) {
+    // 模拟 Element.closest：沿 parentNode 链找带某 class 的祖先。
+    let n = this;
+    while (n) { if (n.className && n.className.split(/\s+/).includes(cls)) return n; n = n.parentNode; }
+    return null;
+  }
+  querySelector(sel) {
+    // 只覆盖被测用到的 [data-role="user"]：返回组内 role=user 的内层气泡。
+    const want = sel.match(/data-role="([^"]+)"/)?.[1];
+    return this.children.find(c => c.dataset.role === want) || null;
+  }
   appendChild(ch) { ch.parentNode = this; this.children.push(ch); return ch; }
   after(node) { return this.parentNode.appendChild(node); }  // 追加到末尾
 }
@@ -46,20 +57,37 @@ function chat(...nodes) {
 }
 
 // ---------- 被测算法（逐字对应 app.js 的实现） ----------
+// 找本回合提问在聊天流里的锚节点：先定位内层用户气泡，再爬到外层 .msg-group，
+// 兄弟遍历才发生在 chatEl 层（内层气泡被组边界困住就走不出去了）。
+function userTurnNode(root, userMid) {
+  const inner = root.children.find(n => n.dataset.role === "user" && n.dataset.mid === userMid)
+    || root.querySelector?.(`[data-role="user"]`);
+  return inner?.closest?.(".msg-group") || inner;
+}
+// 读一个兄弟节点的回合归属：组本身不一定带 role/mid（锚点打在内层气泡上），下钻取。
+function probeTurnNode(n) {
+  const innerUser = n.querySelector?.('[data-role="user"]');
+  const user = n.dataset?.role === "user" ? n : innerUser;
+  return {
+    role: n.dataset?.role || innerUser?.dataset?.role,
+    mid: n.dataset?.mid || innerUser?.dataset?.mid,
+    answerFor: n.dataset?.answerFor,
+    turnMid: n.dataset?.turnMid,
+    isTrace: n.className?.split(/\s+/).includes("trace"),
+  };
+}
 function nextTurnStart(fromNode) {
-  const ownMid = fromNode.dataset.mid;
+  const ownMid = probeTurnNode(fromNode).mid;
   for (let n = fromNode.nextElementSibling; n; n = n.nextElementSibling) {
-    const role = n.dataset?.role;
-    if (role === "user" && n.dataset.mid && n.dataset.mid !== ownMid) return n;
-    const forMid = n.dataset?.answerFor;
-    if (forMid && forMid !== ownMid) return n;
-    if (n.classList?.contains("trace") && n.dataset?.turnMid && n.dataset.turnMid !== ownMid) return n;
+    const p = probeTurnNode(n);
+    if (p.role === "user" && p.mid && p.mid !== ownMid) return n;
+    if (p.answerFor && p.answerFor !== ownMid) return n;
+    if (p.isTrace && p.turnMid && p.turnMid !== ownMid) return n;
   }
   return null;
 }
 function turnTailAnchor(root, userMid) {
-  const q = root.children.find(
-    (n) => n.dataset.role === "user" && n.dataset.mid === userMid);
+  const q = userTurnNode(root, userMid);
   if (!q) return null;
   const stopAt = nextTurnStart(q);
   let tail = q;
@@ -115,4 +143,27 @@ test("无归属信息（旧路径）：沿用 traceEl.after 原行为", () => {
   const ans = mk("div");
   placeAnswer(root, ans, trace, null);
   assert.deepEqual(root.children, [trace, ans, tail]);
+});
+
+test("用户气泡被 msg-group 包住：锚点爬出窄组，答案落在过程卡之后", () => {
+  const inner = mk("div", { role: "user", mid: "u1" });
+  const group = mk("div"); group.className = "msg-group is-user";
+  group.appendChild(inner);
+  const trace = mk("details"); trace.className = "trace"; trace.dataset.turnMid = "u1";
+  const root = chat(group, trace);
+  const ans = mk("div", { answerFor: "u1" });
+  placeAnswer(root, ans, trace, "u1");
+  assert.deepEqual(root.children, [group, trace, ans]);
+});
+
+test("追问也被各自组包住：答案落在追问组之前，不越界", () => {
+  const inner1 = mk("div", { role: "user", mid: "u1" });
+  const g1 = mk("div"); g1.className = "msg-group is-user"; g1.appendChild(inner1);
+  const trace = mk("details"); trace.className = "trace"; trace.dataset.turnMid = "u1";
+  const inner2 = mk("div", { role: "user", mid: "u2" });
+  const g2 = mk("div"); g2.className = "msg-group is-user"; g2.appendChild(inner2);
+  const root = chat(g1, trace, g2);
+  const ans = mk("div", { answerFor: "u1" });
+  placeAnswer(root, ans, trace, "u1");
+  assert.deepEqual(root.children, [g1, trace, ans, g2]);
 });

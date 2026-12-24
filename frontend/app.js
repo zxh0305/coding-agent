@@ -16,6 +16,13 @@ let workspacePending = false, workspaceGeneration = 0;
 let chatLoading = false, connectionState = "idle";
 let sessionViewVersion = 0; // Invalidates asynchronous work when the chat view changes.
 let currentSession = null;   // 当前任务（会话）id；null = 将开新任务
+// 上次打开的会话 id 持久化：刷新页面后回到原来的任务，而不是落回"新任务"。
+// 用户显式点新建任务、或把当前任务删掉时清空（见 rememberSession 调用点）。
+const LAST_SESSION_KEY = "lastSessionId";
+function rememberSession(id) {
+  if (id) localStorage.setItem(LAST_SESSION_KEY, String(id));
+  else localStorage.removeItem(LAST_SESSION_KEY);
+}
 let streaming = false;       // 正在生成回答：此时发送按钮变身停止按钮（由 turn_start/turn_end 事件驱动）
 let pendingProjectPath = null;  // 项目组头「＋」/chip 预选的项目：首条消息建会话时绑定
                                 // （必须在顶层求值前就位：newTask 在初始化阶段调用就会读它）
@@ -56,6 +63,7 @@ function showLogin() {
   authToken = "";
   who = "";
   currentSession = null;      // 下一个登录者不能沿用上一个用户的任务 id
+  rememberSession(null);       // 持久化的最近会话一并作废，跨用户不串任务
   chatEl.innerHTML = "";
   pendingQueue = [];          // 排队消息也作废（它们属于上一个用户的任务）
   renderQueueBar();
@@ -612,6 +620,7 @@ async function doDeleteSession(id) {
     discardSessionQueue(id);
     renderQueueBar();
     currentSession = null;
+    rememberSession(null);   // 当前任务被删：刷新后回到新任务，不再自动打开已删会话
     resetStreamState();
     chatEl.innerHTML = "";
     welcome();
@@ -636,6 +645,7 @@ async function newTask(presetProject = null) {
   saveDraft?.(currentSession);   // 离开当前会话前存草稿
   closePicker();
   currentSession = null;
+  rememberSession(null);   // 用户主动开新任务：刷新后也回到新任务，不自动跳回旧会话
   setComposerArchived(false);
   sessionList?.clearDeleteConfirm();   // 新任务视图：取消挂着的删除确认
   pendingProjectPath = presetProject;
@@ -989,6 +999,7 @@ async function doSwitchSession(id, forceReload) {
   closeEvents();
   closePicker();
   currentSession = id;
+  rememberSession(id);   // 记录当前打开的会话，刷新后回到这里
   markSessionSeen(id);            // 进入即视为已读：清掉该任务的未读徽标
   resetStreamState();  // 流式状态随旧会话一起复位（事件流已在上一步断开）
   // 归档态先同步定一次（用现有 cache）：resetStreamState 里 setStreaming(false)
@@ -3725,10 +3736,33 @@ function placeAnswerGroup(group, userMid) {
   if (anchor) anchor.after(group); else traceEl.after(group);
 }
 
+// 本回合提问在聊天流里的锚节点。提问气泡本身包在 .msg-group.is-user（靠右、限宽）
+// 里，直接拿内层气泡做兄弟遍历会被组边界困住（内层气泡的下一个兄弟是组内动作条，
+// 再下一个就是 null，永远走不出这个组）。这里统一爬到外层组，兄弟遍历才发生在
+// chatEl 层，与历史回放的落位口径一致。
+function userTurnNode(userMid) {
+  const inner = chatEl.querySelector(`[data-role="user"][data-mid="${CSS.escape(userMid)}"]`);
+  return inner?.closest?.(".msg-group") || inner;
+}
+
+// 读一个兄弟节点的回合归属：组本身不一定带 role/mid（锚点打在内层气泡上），需要
+// 下钻到内层用户气泡/答案组去取。
+function probeTurnNode(n) {
+  const innerUser = n.querySelector?.('[data-role="user"]');
+  const user = n.dataset?.role === "user" ? n : innerUser;
+  return {
+    role: n.dataset?.role || innerUser?.dataset?.role,
+    mid: n.dataset?.mid || innerUser?.dataset?.mid,
+    answerFor: n.dataset?.answerFor,
+    turnMid: n.dataset?.turnMid,
+    isTrace: n.classList?.contains("trace"),
+  };
+}
+
 // 本回合的"尾部锚点"：从本回合提问气泡的下一个兄弟开始往后扫，遇到下一回合
 // 的提问气泡就停，返回扫到的最后一个元素。
 function turnTailAnchor(userMid) {
-  const q = chatEl.querySelector(`[data-role="user"][data-mid="${CSS.escape(userMid)}"]`);
+  const q = userTurnNode(userMid);
   if (!q) return null;
   const stopAt = nextTurnStart(q);
   let tail = q;
@@ -3742,13 +3776,13 @@ function turnTailAnchor(userMid) {
 // 从某个节点往后找"下一回合的起点"：另一个用户提问，或一个属于别的回合的
 // 答案组/过程卡。找不到返回 null。用于给"本回合"划一个不越界的尾巴。
 function nextTurnStart(fromNode) {
-  const ownMid = fromNode.dataset.mid;
+  const own = probeTurnNode(fromNode);
+  const ownMid = own.mid;
   for (let n = fromNode.nextElementSibling; n; n = n.nextElementSibling) {
-    const role = n.dataset?.role;
-    if (role === "user" && n.dataset.mid && n.dataset.mid !== ownMid) return n;
-    const forMid = n.dataset?.answerFor;
-    if (forMid && forMid !== ownMid) return n;
-    if (n.classList?.contains("trace") && n.dataset?.turnMid && n.dataset.turnMid !== ownMid) return n;
+    const p = probeTurnNode(n);
+    if (p.role === "user" && p.mid && p.mid !== ownMid) return n;
+    if (p.answerFor && p.answerFor !== ownMid) return n;
+    if (p.isTrace && p.turnMid && p.turnMid !== ownMid) return n;
   }
   return null;
 }
@@ -4987,6 +5021,7 @@ async function performSend(item) {
     if (!target) {
       if (!isSendView()) { if (authToken === sendToken) loadSessions(); return; }
       currentSession = data.session_id;
+      rememberSession(currentSession);   // 新会话实体化：刷新后回到这个任务
       if (lastSent?.nonce === item.nonce) lastSent.sessionId = currentSession;
       if (window.SkillUI) SkillUI.adoptSession(currentSession);
       localStorage.removeItem(`draft_${DRAFT_NEW}`);  // 新任务已实体化：清掉 __new__ 草稿位
@@ -5734,7 +5769,11 @@ function boot() {  // 登录成功（或刷新后 token 仍有效）后的页面
   welcome();
   loadConfig();
   loadWorkspace();
-  loadSessions();
+  // 列表拉回来后，若上次打开的会话仍在，就切回它；不在（已删/归档出列）则留在新任务。
+  loadSessions().then(() => {
+    const sid = localStorage.getItem(LAST_SESSION_KEY);
+    if (sid && sessionList?.cache.some(s => s.id === sid)) switchSession(sid);
+  });
   restoreQueue(null);
   sessionList?.startPolling();  // 列表状态徽标的低频刷新（见 session_list.js）
   restoreDocsWidth();       // 恢复上次的文档栏宽度
