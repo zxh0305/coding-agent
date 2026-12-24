@@ -131,9 +131,12 @@ function createLiveTrace(deps) {
     traceEl.appendChild(summary);
     // 过程卡固定在本回合提问气泡之后（回合开头），而不是追加到聊天流末尾：
     // 否则晚到的 ensureTrace 会把卡顶到答案后面，结束后看着像"过程卡跑到了结尾"。
-    const anchor = g("activeTurnMid")
+    // 注意：提问气泡本身包在 .msg-group.is-user（靠右、限宽）里，锚点必须爬到
+    // 外层组再 after()，否则过程卡会被塞进这个靠右的窄组里，跟着右对齐、宽度被压窄。
+    const anchorRaw = g("activeTurnMid")
       ? chatEl.querySelector(`[data-role="user"][data-mid="${CSS.escape(g("activeTurnMid"))}"]`)
       : [...chatEl.querySelectorAll('[data-role="user"]')].pop();
+    const anchor = anchorRaw?.closest?.(".msg-group") || anchorRaw;
     if (anchor) anchor.after(traceEl); else chatEl.appendChild(traceEl);
     watchUserToggle(traceEl);
     markTraceTurn();  // 打回合归属（上面两条接管分支的卡早已带标记）
