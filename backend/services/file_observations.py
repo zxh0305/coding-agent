@@ -21,12 +21,13 @@ class FileObservations:
         self.entries = {}
         self.lock = threading.Lock()
 
-    def observe(self, path, raw, start, end, total):
+    def observe(self, path, raw, start, end, total, *, mtime=None):
         version = fingerprint(raw)
         key = str(path)
         with self.lock:
             previous = self.entries.get(key, {})
-            ranges = previous.get("ranges", []) if previous.get("version") == version else []
+            same = previous.get("version") == version
+            ranges = previous.get("ranges", []) if same else []
             ranges = sorted([*ranges, (start, end)])
             merged = []
             for lower, upper in ranges:
@@ -34,8 +35,17 @@ class FileObservations:
                     merged[-1] = (merged[-1][0], max(merged[-1][1], upper))
                 else:
                     merged.append((lower, upper))
-            self.entries[key] = {"version": version, "ranges": merged, "total": total}
+            if mtime is None and same:
+                mtime = previous.get("mtime")
+            self.entries[key] = {"version": version, "ranges": merged, "total": total,
+                                 "mtime": mtime}
         return version
+
+    def previous_version(self, path):
+        """返回当前记录的文件版本（未读过为 None），用于判断「同视图可复用」。"""
+        with self.lock:
+            entry = self.entries.get(str(path))
+            return entry.get("version") if entry else None
 
     def require(self, path, raw, *, whole=False):
         try:

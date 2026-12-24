@@ -5031,12 +5031,7 @@ bind("back-bottom", "click", () => {
   updateBackBottom();
   chatEl.scrollTo({ top: chatEl.scrollHeight, behavior: "smooth" });
 });
-bind("browser-chip", "click", () => {
-  const p = browserPanelEl();
-  if (!p) return;
-  if (p.classList.contains("hidden")) { p.classList.remove("hidden"); closeDocsPanel(); void refreshBrowserState(); }
-  else closeBrowserPanel();
-});
+bind("browser-chip", "click", toggleBrowserPanel);
 bind("browser-close", "click", closeBrowserPanel);
 bind("m-cancel", "click", closePicker);
 bind("m-close", "click", closePicker);
@@ -6544,12 +6539,12 @@ function bindDocsResizer() {
 }
 
 function toggleDocsPanel() {
+  if (window.SidePane?.toggleHosted("docs")) { loadDocsList(); return; }
   const p = docsPanelEl();
   if (!p) return;
   if (p.classList.contains("hidden")) {
     p.classList.remove("hidden");
     closeBrowserPanel();  // 与浏览器栏互斥（共用 --docs-w）
-    window.SidePane?.close();  // 右侧栏同占右侧，三者互斥
     loadDocsList();
   } else {
     p.classList.add("hidden");
@@ -6557,6 +6552,7 @@ function toggleDocsPanel() {
 }
 
 function closeDocsPanel() {
+  if (window.SidePane?.closeHosted("docs")) return;
   const p = docsPanelEl();
   if (p) p.classList.add("hidden");
 }
@@ -6567,7 +6563,11 @@ function closeDocsPanel() {
 // 一个「已展开却是空白」的文档栏（像凭空弹出一个空 tab）。
 function resetDocsPanel() {
   const p = docsPanelEl();
-  if (p) p.classList.add("hidden");
+  if (p) {
+    // 文档已收编进侧栏：清空内容但保持标签页可见；独立面板才收起
+    if (window.SidePane?.hasTab("docs")) p.classList.toggle("hidden", !window.SidePane.isActive("docs"));
+    else p.classList.add("hidden");
+  }
   const list = $("docs-list");
   if (list) list.innerHTML = "";
   const view = $("docs-view");
@@ -6733,8 +6733,8 @@ async function openDoc(name) {
 
 // doc_created 事件：刷新列表、展开面板、打开新文档。
 function onDocCreated(name) {
-  const p = docsPanelEl();
-  if (p) p.classList.remove("hidden");
+  if (window.SidePane?.hasTab("docs")) window.SidePane.open("docs");
+  else window.SidePane?.toggleHosted("docs");
   loadDocsList().then(() => { if (name) openDoc(name); });
   if (name) toast(`已生成文档《${name}》`);
 }
@@ -6754,12 +6754,11 @@ function onBrowserState(state) {
 
 // 用户主动开关浏览器面板（唯一入口）。打开时与文档栏互斥，沿用原有约定。
 function toggleBrowserPanel() {
+  if (window.SidePane?.toggleHosted("browser")) { void refreshBrowserState(); return; }
   const panel=browserPanelEl();
   if(!panel)return;
   if(panel.classList.contains("hidden")) {
     panel.classList.remove("hidden");
-    closeDocsPanel();
-    window.SidePane?.close();  // 右侧栏同占右侧，三者互斥
     void refreshBrowserState();
   } else {
     panel.classList.add("hidden");
@@ -6814,9 +6813,9 @@ setInterval(()=>{
   if(!browserPanelEl()?.classList.contains("hidden")){ void refreshBrowserState(); return; }
   if(++browserIdleTicks>=10){ browserIdleTicks=0; void refreshBrowserState(); }
 },3000);
-function closeBrowserPanel() {browserPanelEl()?.classList.add("hidden");}
+function closeBrowserPanel() {if (window.SidePane?.closeHosted("browser")) return; browserPanelEl()?.classList.add("hidden");}
 function resetBrowserPanel() {
-  closeBrowserPanel();
+  if (!window.SidePane?.hasTab("browser")) closeBrowserPanel();   // 收编时显隐由侧栏标签管理，只重置内容
   $("browser-address").value="";
   renderBrowserState({open:false});
 }

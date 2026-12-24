@@ -661,6 +661,19 @@ class TestSessionMemory(GateTestBase):
         self.assertEqual(gate.check("run_bash", {"command": "git push origin main"},
                                     overlay=overlay).verb, DENY)
 
+    def test_permission_request_carries_why_line(self):
+        gate = self.make_gate(mode="confirm")
+        v = gate.check("run_bash", {"command": "rm -rf build"})
+        reqs = gate.open_requests([("run_bash", {"command": "rm -rf build"}, v)])
+        self.assertEqual(len(reqs), 1)
+        self.assertIn("递归删除", reqs[0]["why"])
+        self.assertIn("无法恢复", reqs[0]["why"])
+        gate2 = self.make_gate(mode="restricted")
+        v2 = gate2.check("run_bash", {"command": "curl http://x"})
+        reqs2 = gate2.open_requests([("run_bash", {"command": "curl http://x"}, v2)])
+        self.assertEqual(len(reqs2), 1)
+        self.assertIn("白名单", reqs2[0]["why"])
+
     def test_open_requests_dedupes_by_rule(self):
         """同一规则一轮只问一次：两条 git push 只弹一张卡，决定一并生效。"""
         gate = self.make_gate()

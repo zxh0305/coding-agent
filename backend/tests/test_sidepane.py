@@ -5,9 +5,12 @@
 覆盖三块：
 1. 文件浏览：列目录（目录在前 / 隐藏项靠后 / 相对路径与不存在目录拒绝 / 越权 sid）、读文件（二进制识别、截断标记）；
 2. 审查：git status -z 与 numstat -z 的解析（重命名两段、二进制 "-" 列），以及真实临时仓库里的改动清单与单文件 diff；
-3. 终端：常驻 shell 的 cd 保持、退出码、伪造结束标记不被误认、超时整组杀掉后自动重建、exit 后重建。
+3. 终端：常驻 shell 的 cd 保持、退出码、伪造结束标记不被误认、超时整组杀掉后自动重建、exit 后重建；
+   流式：on_chunk 增量回调（命令结束前就能收到第一段输出）与 SSE 响应帧（chunk* → done）。
 """
 
+import io
+import json
 import shutil
 import subprocess
 import tempfile
@@ -218,8 +221,53 @@ class TestShell(SidePaneBase):
         out, code, _, _ = self.run_cmd("echo reborn")
         self.assertEqual((out.strip(), code), ("reborn", 0))
 
+    def test_on_chunk_streams_incrementally(self):
+        chunks, times = [], []
+        key = ("u", str(self.ws))
+        self.keys.append(key)
+        started = time.monotonic()
+        out, code, cwd, killed = _run_in_shell(
+            key, self.ws, "printf 'first\\n'; sleep 0.5; printf 'second\\n'", 10,
+            on_chunk=lambda c: (chunks.append(c), times.append(time.monotonic() - started)))
+        self.assertEqual((code, killed), (0, False))
+        self.assertEqual("".join(chunks), out)
+        self.assertIn("first\n", chunks)
+        self.assertIn("second\n", chunks)
+        # 第一段必须在命令跑完之前就交出来，否则还是"等跑完才回显"
+        self.assertLess(times[chunks.index("first\n")], 0.45)
+        self.assertGreaterEqual(times[chunks.index("second\n")], 0.4)
+
 
 class TestTerminalRoute(SidePaneBase):
+    def test_route_streams_sse_frames(self):
+        key = (1, str(self.ws))
+        self.keys.append(key)
+
+        class StreamHandler(FakeHandler):
+            def __init__(self, body):
+                super().__init__(body=body)
+                self.wfile = io.BytesIO()
+                self.headers_sent = {}
+            def send_response(self, code):
+                self.status = code
+            def send_header(self, k, v):
+                self.headers_sent[k] = v
+            def end_headers(self):
+                pass
+            def _json(self, obj, code=200):
+                raise AssertionError(f"流式分支不应回 JSON：{obj}")
+
+        h = StreamHandler({"session_id": "s1", "command": "printf 'a\\nb\\n'", "stream": True})
+        h._handle_terminal()
+        self.assertEqual(h.status, 200)
+        self.assertIn("text/event-stream", h.headers_sent["Content-Type"])
+        frames = [json.loads(line[6:]) for line in h.wfile.getvalue().decode("utf-8").split("\n")
+                  if line.startswith("data: ")]
+        text = "".join(f.get("data", "") for f in frames if f["type"] == "chunk")
+        self.assertEqual(text.strip(), "a\nb")
+        done = next(f for f in frames if f["type"] == "done")
+        self.assertEqual((done["ok"], done["exit_code"], done["cwd"]), (True, 0, str(self.ws)))
+
     def test_route_runs_and_rejects_foreign_session(self):
         key = (1, str(self.ws))
         self.keys.append(key)

@@ -736,9 +736,14 @@ function createLiveTrace(deps) {
     const title = document.createElement("div");
     title.className = "perm-title";
     title.textContent = `权限确认 · ${evt.tool}`;
+    // 「为什么要确认」：后端随 permission_request 带 why（判定来源 + 具体影响），
+    // 放在最显眼的一行——旧版只显示规则名/「高危」，用户不知道危险在哪。
+    const why = document.createElement("div");
+    why.className = "perm-why";
+    why.textContent = "为什么要确认：" + (evt.why || "该操作被判定为需要你确认后再执行");
     const reason = document.createElement("div");
     reason.className = "perm-reason";
-    reason.textContent = "触发原因：" + (evt.reason || "该操作需要确认");
+    reason.textContent = "触发规则：" + (evt.reason || "该操作需要确认");
     const body = buildPermissionBody(evt);
     const btns = document.createElement("div");
     btns.className = "perm-btns";
@@ -756,7 +761,7 @@ function createLiveTrace(deps) {
     const note = document.createElement("div");
     note.className = "perm-note";
     note.textContent = "等待你的决定（5 分钟未确认将按拒绝处理）";
-    card.append(title, reason, body, btns, note);
+    card.append(title, why, reason, body, btns, note);
     // 确认卡不进过程监视窗（窗内滚、会被滚走）：它是必须看到并操作的交互卡，
     // 挂在面板底部（说明卡 order:2 之后）常驻可见。不算执行步骤。
     traceEl.appendChild(card);

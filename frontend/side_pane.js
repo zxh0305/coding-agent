@@ -35,6 +35,27 @@
   const FILE_ICON = name => /\.(png|jpe?g|gif|webp|svg|ico|bmp)$/i.test(name) ? "image"
     : /\.(py|js|mjs|ts|tsx|jsx|go|rs|java|c|cpp|h|sh|json|css|html|sql|yml|yaml|toml)$/i.test(name) ? "file-code"
     : /\.md|\.txt|\.log$/i.test(name) ? "file-text" : "file";
+  // 文件预览按扩展名映射到 highlight.js 语言；未知扩展名保持纯文本。
+  const HL_LANG = {
+    py: "python", pyw: "python", js: "javascript", mjs: "javascript", cjs: "javascript", jsx: "javascript",
+    ts: "typescript", tsx: "typescript", json: "json", jsonc: "json", css: "css", scss: "scss", less: "less",
+    html: "xml", htm: "xml", xml: "xml", svg: "xml", vue: "xml", md: "markdown", markdown: "markdown",
+    yml: "yaml", yaml: "yaml", toml: "ini", ini: "ini", cfg: "ini", conf: "ini", sh: "bash", bash: "bash",
+    zsh: "bash", fish: "bash", sql: "sql", go: "go", rs: "rust", java: "java", kt: "kotlin",
+    c: "c", h: "c", cpp: "cpp", cc: "cpp", cxx: "cpp", hpp: "cpp", cs: "csharp", rb: "ruby", php: "php",
+    swift: "swift", lua: "lua", r: "r", diff: "diff", patch: "diff", dockerfile: "dockerfile", makefile: "makefile",
+  };
+  function highlightPreview(pre, name, content) {
+    if (typeof window.hljs === "undefined" || content.length > 200_000) { pre.textContent = content; return; }
+    const base = (name.split("/").pop() || name);
+    const ext = (base.includes(".") ? base.split(".").pop() : base).toLowerCase();
+    const lang = HL_LANG[ext] || (/^dockerfile$/i.test(base) ? "dockerfile" : /^makefile$/i.test(base) ? "makefile" : "");
+    if (!lang || !window.hljs.getLanguage(lang)) { pre.textContent = content; return; }
+    try {
+      pre.innerHTML = window.hljs.highlight(content, { language: lang, ignoreIllegals: true }).value;
+      pre.classList.add("hljs");
+    } catch { pre.textContent = content; }
+  }
 
   const state = { tabs: [], active: null, recent: [], open: false };
   let pane, tabsEl, bodyEl;
@@ -164,7 +185,7 @@
         if (data.binary) box.append(emptyState("image", "二进制文件", "这个文件不是文本，无法在这里预览"));
         else {
           const pre = node("pre", "spane-preview");
-          pre.textContent = data.content;
+          highlightPreview(pre, data.name, data.content);
           box.append(pre);
           const lines = data.content.split("\n").length;
           const foot = node("div", "spane-note", `${lines.toLocaleString()} 行 · ${size(data.size)}${data.truncated ? " · 文件较大，仅显示开头部分" : ""}`);
@@ -195,8 +216,76 @@
   }
 
   // =====================================================================
-  // 视图：终端（常驻 shell；一次一条，运行中禁止再发）
+  // 视图：终端（常驻 shell；流式输出 + ANSI 颜色；一次一条，运行中禁止再发）
   // =====================================================================
+  // ANSI SGR → 白名单 HTML：先转义所有文本，再只按解析出的颜色/字重拼 <span>，
+  // 未知/危险序列直接丢弃，不把终端输出原样塞进 innerHTML（防 XSS）。
+  const ANSI_FG = ["#3b4048", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#d7d9de"];
+  const ANSI_BRIGHT = ["#5c6370", "#ff7b86", "#b5e890", "#ffd68a", "#7cc4ff", "#df9bf0", "#7fd6e2", "#ffffff"];
+  function ansi256(n) {
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    if (n < 8) return ANSI_FG[n];
+    if (n < 16) return ANSI_BRIGHT[n - 8];
+    if (n < 232) {
+      const v = n - 16, r = Math.floor(v / 36), g = Math.floor((v % 36) / 6), b = v % 6;
+      const step = c => (c ? 55 + c * 40 : 0);
+      return `rgb(${step(r)},${step(g)},${step(b)})`;
+    }
+    const g = 8 + (n - 232) * 10;
+    return `rgb(${g},${g},${g})`;
+  }
+  function ansiToHtml(text) {
+    const st = { fg: "", bg: "", bold: false, dim: false, italic: false, underline: false };
+    const style = () => [
+      st.fg && `color:${st.fg}`, st.bg && `background:${st.bg}`,
+      st.bold && "font-weight:600", st.dim && "opacity:.65",
+      st.italic && "font-style:italic", st.underline && "text-decoration:underline",
+    ].filter(Boolean).join(";");
+    const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const emit = t => {
+      if (!t) return "";
+      const css = style();
+      return css ? `<span style="${css}">${esc(t)}</span>` : esc(t);
+    };
+    let out = "", last = 0, m;
+    const re = /\x1b\[([0-9;]*)m|\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b./g;
+    while ((m = re.exec(text))) {
+      out += emit(text.slice(last, m.index));
+      last = re.lastIndex;
+      if (m[1] == null) continue;   // 非 SGR（光标移动 / 清行等）：直接剥掉
+      const codes = m[1] === "" ? [0] : m[1].split(";").map(Number);
+      for (let i = 0; i < codes.length; i++) {
+        const c = codes[i];
+        if (c === 0) Object.assign(st, { fg: "", bg: "", bold: false, dim: false, italic: false, underline: false });
+        else if (c === 1) st.bold = true;
+        else if (c === 2) st.dim = true;
+        else if (c === 3) st.italic = true;
+        else if (c === 4) st.underline = true;
+        else if (c === 22) { st.bold = false; st.dim = false; }
+        else if (c === 23) st.italic = false;
+        else if (c === 24) st.underline = false;
+        else if (c >= 30 && c <= 37) st.fg = ANSI_FG[c - 30];
+        else if (c === 39) st.fg = "";
+        else if (c >= 40 && c <= 47) st.bg = ANSI_FG[c - 40];
+        else if (c === 49) st.bg = "";
+        else if (c >= 90 && c <= 97) st.fg = ANSI_BRIGHT[c - 90];
+        else if (c >= 100 && c <= 107) st.bg = ANSI_BRIGHT[c - 100];
+        else if (c === 38 || c === 48) {
+          const target = c === 38 ? "fg" : "bg";
+          if (codes[i + 1] === 5 && Number.isInteger(codes[i + 2])) {
+            const col = ansi256(codes[i + 2]);
+            if (col) st[target] = col;
+            i += 2;
+          } else if (codes[i + 1] === 2 && [codes[i + 2], codes[i + 3], codes[i + 4]].every(x => Number.isInteger(x) && x >= 0 && x <= 255)) {
+            st[target] = `rgb(${codes[i + 2]},${codes[i + 3]},${codes[i + 4]})`;
+            i += 4;
+          } else break;
+        }
+      }
+    }
+    out += emit(text.slice(last));
+    return out;
+  }
   function terminalView(tab) {
     const root = node("div", "spane-view spane-view-term");
     root.innerHTML = `<div class="spane-toolbar"><span class="spane-term-cwd mono"></span><span class="spane-flex"></span><button type="button" class="spane-btn" data-act="clear">清屏</button><button type="button" class="spane-btn" data-act="kill" disabled>停止</button></div><div class="spane-term-log" aria-live="polite" aria-label="终端输出"></div><div class="spane-term-input"><span class="spane-term-ps" aria-hidden="true">$</span><input type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="输入命令，Enter 执行（cd、变量会保留）" aria-label="终端命令"></div>`;
@@ -208,6 +297,67 @@
       const pre = node("pre", "spane-term-line" + (cls ? " " + cls : ""), text);
       log.append(pre); scrollEnd();
       while (log.children.length > 800) log.firstChild.remove();
+      return pre;
+    }
+    // 流式执行：POST /api/terminal {stream:true} 返回 SSE，边收 chunk 边刷新当前输出块；
+    // 结束时拿到 done（exit_code / cwd / killed）。失败或 401 与普通 api() 同款处理。
+    async function runStream(command, outEl) {
+      const payload = { command, stream: true };
+      if (typeof currentSession !== "undefined" && currentSession) payload.session_id = currentSession;
+      else if (HINT()) payload.workspace = HINT();
+      const headers = typeof authHeaders === "function" ? authHeaders()
+        : (() => { const t = localStorage.getItem("auth_token"); return t ? { Authorization: `Bearer ${t}` } : {}; })();
+      let resp;
+      try {
+        resp = await fetch("/api/terminal", {
+          method: "POST", headers: { "Content-Type": "application/json", ...headers },
+          body: JSON.stringify(payload),
+        });
+      } catch { throw new Error("无法连接后端服务，请先运行 python3 backend/app.py 再刷新页面"); }
+      if (resp.status === 401) {
+        if (typeof showLogin === "function") showLogin();
+        throw new Error("未登录或登录已失效");
+      }
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      let raw = "", pending = "", doneEvt = null, errMsg = "", scheduled = false;
+      const paint = () => {
+        scheduled = false;
+        const text = raw.endsWith("\n") ? raw.slice(0, -1) : raw;
+        outEl.innerHTML = ansiToHtml(text);
+        scrollEnd();
+      };
+      const schedulePaint = () => { if (!scheduled) { scheduled = true; requestAnimationFrame(paint); } };
+      const handleFrame = frame => {
+        let data = "";
+        for (const ln of frame.split("\n")) {
+          if (ln.startsWith("data:")) data += ln.slice(5).replace(/^ /, "");
+        }
+        if (!data) return;
+        let ev; try { ev = JSON.parse(data); } catch { return; }
+        if (ev.type === "chunk") { raw += ev.data || ""; schedulePaint(); }
+        else if (ev.type === "done") doneEvt = ev;
+        else if (ev.type === "error") errMsg = ev.error || "终端执行失败";
+      };
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        pending += dec.decode(value, { stream: true });
+        let i;
+        while ((i = pending.indexOf("\n\n")) >= 0) {
+          handleFrame(pending.slice(0, i));
+          pending = pending.slice(i + 2);
+        }
+      }
+      pending += dec.decode();
+      if (pending.trim()) handleFrame(pending);
+      paint();
+      if (errMsg) throw new Error(errMsg);
+      return doneEvt || {};
     }
     async function run(command) {
       if (running || !command.trim()) return;
@@ -216,10 +366,11 @@
       history.push(command); index = history.length;
       line("cmd", `$ ${command}`);
       input.value = "";
+      const outEl = node("pre", "spane-term-line");
+      log.append(outEl);
       try {
-        const data = await post("/api/terminal", { command });
+        const data = await runStream(command, outEl);
         if (my !== request) return;
-        if (data.output) line("", data.output.replace(/\n$/, ""));
         if (data.killed) line("sys", "［命令已终止（超过 25 秒或被手动停止）；输出可能不完整］");
         else {
           if (data.exit_code) line("sys", `［退出码 ${data.exit_code}］`);
@@ -227,6 +378,7 @@
         }
       } catch (e) {
         if (my !== request) return;
+        if (!outEl.textContent) outEl.remove();
         line("sys", `［${e.message}］`);
       } finally {
         if (my === request) { running = false; killBtn.disabled = true; }
@@ -369,6 +521,9 @@
       const card = e.target.closest("[data-key]");
       if (!card) return;
       const item = metaOf(card.dataset.key);
+      // 最近打开：原生与非原生入口都记（数据库/记忆等下次一眼能找回）
+      state.recent = [card.dataset.key, ...state.recent.filter(k => k !== card.dataset.key)];
+      persist();
       if (item.native) open(card.dataset.key);
       else { if (item.panel) close();   // 文档栏/浏览器栏与侧栏同占右侧
              item.open?.(); }
@@ -382,13 +537,38 @@
   // 收编标签：文档栏 / 浏览器栏的 DOM 原样搬进侧栏标签体。所有既有逻辑
   // （列表加载、截图轮询、resizer 绑定）都挂在元素 id 上，跟着元素走，零改动。
   const HOSTED = { docs: "docs-panel", browser: "browser-panel" };
+  const HOST_IDS = Object.values(HOSTED);
+  const PANELS = {};   // 收编面板 DOM 引用：切到别的标签时也留在侧栏体里（hidden），app.js 的 $("docs-…") / $("browser-…") 才拿得到
+  const HOME = {};
   function hostView(tab) {
-    const panel = el(HOSTED[tab.kind]);
-    if (!tab.home) tab.home = panel?.parentElement || null;  // 关标签时送回这个位置
+    const panel = PANELS[tab.kind] || el(HOSTED[tab.kind]);
+    if (!tab.home) tab.home = HOME[tab.kind] || panel?.parentElement || null;  // 关标签时送回这个位置
     return {
-      root: panel, hosted: true,
-      mount() { panel?.classList.add("hosted"); panel?.classList.remove("hidden"); },
+      root: panel, hosted: true, kind: tab.kind,
+      mount() {
+        if (!panel) return;
+        panel.dataset.hostedMounted = "1";
+        panel.classList.add("hosted");
+        panel.classList.remove("hidden");
+      },
     };
+  }
+  // 把当前视图摆进侧栏体：收编面板一旦挂载就常驻（非激活的加 hidden），
+  // 非收编视图独占可见区，避免两套 DOM 互相把对方 replaceChildren 掉。
+  function place(view) {
+    if (!bodyEl) return;
+    for (const kind of Object.keys(HOSTED)) {
+      const p = PANELS[kind];
+      if (!p || p.dataset.hostedMounted !== "1") continue;
+      if (p.parentNode !== bodyEl) bodyEl.appendChild(p);
+      p.classList.toggle("hidden", !(view.hosted && view.kind === kind));
+    }
+    if (view.hosted) {
+      for (const c of Array.from(bodyEl.children)) if (!HOST_IDS.includes(c.id)) c.remove();
+    } else {
+      if (view.root.parentNode !== bodyEl) bodyEl.appendChild(view.root);
+      for (const c of Array.from(bodyEl.children)) if (!HOST_IDS.includes(c.id) && c !== view.root) c.remove();
+    }
   }
   const FACTORY = { files: filesView, terminal: terminalView, review: reviewView, docs: hostView, browser: hostView };
   function persist() {
@@ -419,30 +599,86 @@
   }
   function render() {
     tabsEl.replaceChildren();
+    // 标签条单独横向滚动：标签再多也不把「新标签页 / 收起侧栏」挤出视野
+    const strip = node("div", "spane-tab-strip");
+    strip.setAttribute("role", "presentation");
     for (const tab of state.tabs) {
       const m = metaOf(tab.kind);
       const b = node("button", "spane-tab" + (tab.id === state.active ? " active" : ""));
       b.type = "button"; b.dataset.id = tab.id;
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", tab.id === state.active ? "true" : "false");
       b.innerHTML = `<span class="spane-tab-ico">${ico(m.icon, 14)}</span>`;
       b.append(node("span", "spane-tab-title", m.title), node("span", "spane-tab-x", ""));
       b.querySelector(".spane-tab-x").innerHTML = ico("x", 12);
-      b.title = m.title;
-      tabsEl.append(b);
+      b.title = m.title + "（右键更多，中键关闭）";
+      strip.append(b);
     }
     const add = iconBtn("plus", "新标签页", "new");
     add.classList.add("spane-tab-add");
     const shut = iconBtn("panel-right-close", "收起侧栏", "close-pane");
     shut.classList.add("spane-tab-shut");
-    tabsEl.append(add, node("span", "spane-tab-spacer"), shut);
+    tabsEl.append(strip, add, shut);
+    const activeBtn = strip.querySelector(".spane-tab.active");
+    if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+      activeBtn.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }
+  // 标签右键菜单：关闭 / 关闭其他 / 全部关闭（点空白、Esc、滚动或失焦即收起）
+  let tabMenu = null;
+  function hideTabMenu() {
+    if (!tabMenu) return;
+    tabMenu.remove(); tabMenu = null;
+  }
+  function showTabMenu(x, y, id) {
+    hideTabMenu();
+    const menu = node("div", "spane-menu");
+    menu.setAttribute("role", "menu");
+    const item = (label, fn) => {
+      const b = node("button", "spane-menu-item", label);
+      b.type = "button"; b.setAttribute("role", "menuitem");
+      b.addEventListener("click", () => { hideTabMenu(); fn(); });
+      return b;
+    };
+    menu.append(
+      item("关闭", () => closeTab(id)),
+      item("关闭其他", () => {
+        for (const t of [...state.tabs]) if (t.id !== id) closeTab(t.id);
+        if (state.tabs.some(t => t.id === id)) { state.active = id; show(); }
+      }),
+      item("全部关闭", () => { for (const t of [...state.tabs]) closeTab(t.id); }),
+    );
+    document.body.append(menu);
+    const rect = menu.getBoundingClientRect();
+    const vw = window.innerWidth, vh = window.innerHeight;
+    menu.style.left = Math.max(6, Math.min(x, vw - rect.width - 6)) + "px";
+    menu.style.top = Math.max(6, Math.min(y, vh - rect.height - 6)) + "px";
+    tabMenu = menu;
+    const dismiss = ev => {
+      if (ev.type === "pointerdown" && menu.contains(ev.target)) return;
+      hideTabMenu();
+      window.removeEventListener("pointerdown", dismiss, true);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("blur", dismiss);
+      window.removeEventListener("resize", dismiss);
+    };
+    const onKey = ev => { if (ev.key === "Escape") { hideTabMenu(); window.removeEventListener("pointerdown", dismiss, true); } };
+    setTimeout(() => {
+      if (!tabMenu) return;
+      window.addEventListener("pointerdown", dismiss, true);
+      window.addEventListener("keydown", onKey, true);
+      window.addEventListener("blur", dismiss);
+      window.addEventListener("resize", dismiss);
+    }, 0);
   }
   function mount(tab) {
-    if (tab.view) { tab.view.root.remove(); tab.view = null; }
+    if (tab.view) { if (!tab.view.hosted) tab.view.root.remove(); tab.view = null; }
     const view = tab.kind === "launcher" ? launcherView() : FACTORY[tab.kind](tab);
     tab.view = view;
     // 视图属于"这个任务 / 这个目录"：任一变化（切任务、新任务换了项目）就从头挂载
     tab.sid = typeof currentSession !== "undefined" ? currentSession : null;
     tab.wsKey = tab.sid || HINT();
-    bodyEl.replaceChildren(view.root);
+    place(view);
     view.mount();
   }
   function show(renderTabs = true) {
@@ -455,7 +691,7 @@
     const wsKey = sid || HINT();
     if (!tab.view || (tab.wsKey !== wsKey && tab.kind !== "launcher")) mount(tab);
     else {
-      if (tab.view.root.parentNode !== bodyEl) bodyEl.replaceChildren(tab.view.root);
+      place(tab.view);
       if (tab.refresh) void tab.refresh();   // 审查：切回来时看最新改动
     }
     pane.classList.remove("hidden");
@@ -494,10 +730,16 @@
     const wasActive = tab.id === state.active;
     // 收编的面板（文档 / 浏览器）先送回主区右侧的旧位置，恢复成独立面板待命
     if (HOSTED[tab.kind] && tab.home) {
-      const panel = el(HOSTED[tab.kind]);
-      if (panel) { tab.home.appendChild(panel); panel.classList.remove("hosted"); panel.classList.add("hidden"); }
+      const panel = PANELS[tab.kind] || el(HOSTED[tab.kind]);
+      if (panel) {
+        tab.home.appendChild(panel);
+        delete panel.dataset.hostedMounted;
+        panel.classList.remove("hosted");
+        panel.classList.add("hidden");
+      }
+    } else {
+      tab.view?.root.remove();
     }
-    tab.view?.root.remove();
     state.tabs.splice(i, 1);
     if (wasActive) state.active = state.tabs[Math.min(i, state.tabs.length - 1)]?.id || null;
     if (!state.tabs.length) return openLauncher();
@@ -509,6 +751,7 @@
     pane.id = "side-pane"; pane.setAttribute("aria-label", "侧栏");
     pane.innerHTML = `<div class="spane-resizer" title="拖动调整宽度"></div><div class="spane-tabs" role="tablist" aria-label="侧栏标签页"></div><div class="spane-body"></div>`;
     const anchor = document.querySelector(".docs-panel");   // 与文档栏同级：主区右侧的一列
+    for (const [kind, id] of Object.entries(HOSTED)) { PANELS[kind] = el(id); HOME[kind] = PANELS[kind]?.parentElement || null; }
     if (anchor) anchor.before(pane); else document.body.append(pane);
     // 左缘拖宽：320–760px 夹紧，写回 --pane-w 并持久化
     pane.querySelector(".spane-resizer").addEventListener("pointerdown", e => {
@@ -539,6 +782,20 @@
       if (e.target.closest(".spane-tab-x")) return closeTab(b.dataset.id);
       state.active = b.dataset.id; show();
     });
+    // 中键关标签（与浏览器习惯一致），右键弹标签菜单
+    tabsEl.addEventListener("auxclick", e => {
+      if (e.button !== 1) return;
+      const b = e.target.closest(".spane-tab");
+      if (!b) return;
+      e.preventDefault();
+      closeTab(b.dataset.id);
+    });
+    tabsEl.addEventListener("contextmenu", e => {
+      const b = e.target.closest(".spane-tab");
+      if (!b) return;
+      e.preventDefault();
+      showTabMenu(e.clientX, e.clientY, b.dataset.id);
+    });
   }
 
   window.SidePane = {
@@ -561,6 +818,10 @@
       closeTab(tab.id); return true;
     },
     hasTab: kind => state.tabs.some(t => t.kind === kind),
+    isActive: kind => {
+      const t = state.tabs.find(x => x.kind === kind);
+      return !!t && state.open && t.id === state.active;
+    },
   };
   el("side-toggle")?.addEventListener("click", () => window.SidePane.toggle());
   ensureDom();

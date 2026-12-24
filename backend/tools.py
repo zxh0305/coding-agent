@@ -477,7 +477,28 @@ TOOL_READ_ONLY.update(SUBAGENT_TOOL_READ_ONLY)  # 并入子代理工具（spawn_
 
 def is_read_only(name: str) -> bool:
     """name 是否只读工具。未知工具返回 False——没有元数据就当写操作走串行，永远站在安全侧。"""
+    spec = TOOL_SPECS.get(name)
+    if spec is not None:
+        return spec.read_only
     return bool(TOOL_READ_ONLY.get(name))
+
+
+def is_concurrent_safe(name: str) -> bool:
+    """能否与同组只读调用并行（调度器唯一判据，来自 ToolSpec）。"""
+    spec = TOOL_SPECS.get(name)
+    if spec is not None:
+        return spec.read_only and spec.concurrent_safe
+    return bool(TOOL_READ_ONLY.get(name))
+
+
+def tool_permission(name: str) -> str:
+    """该工具的默认权限策略（ToolSpec.permission：read/allow/write/rules）。"""
+    return spec_for(name).permission
+
+
+def tool_spec(name: str):
+    """按名字取统一 ToolSpec（未知工具返回安全侧默认规格）。"""
+    return spec_for(name)
 
 
 def tool_schema(name: str) -> dict | None:
@@ -549,3 +570,7 @@ CODING_CORE_TOOLSET: frozenset[str] = frozenset({
     "spawn_subagent",
 })
 TOOL_READ_ONLY.update({name: name != "database_execute" for name in DATABASE_TOOLS})
+# 统一规格表（tool_specs.py）是调度/权限的唯一事实来源：并入后覆盖上面各模块
+# 的零散标记，保证 is_read_only / is_concurrent_safe / permissions 读同一份数据。
+from tool_specs import TOOL_SPECS, spec_for, read_only_names, write_tool_names
+TOOL_READ_ONLY.update({name: spec_for(name).read_only for name in TOOL_SPECS})

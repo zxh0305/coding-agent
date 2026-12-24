@@ -387,7 +387,9 @@ BUILTIN_RULES = [
 # 直接复用 code_tools._resolve 的工作区边界检查——工作区内 allow、越界 deny。
 # 把边界检查从「工具执行时静默抛错」提前到「权限判定时带原因拒绝」，
 # 这正是本次改造的题眼。
-_WRITE_TOOLS = {"write_file", "apply_patch"}
+# 写工具 / 只读模式放行集合统一从 ToolSpec 规格表派生（tool_specs.py 是唯一事实来源）
+from tool_specs import read_only_names as _spec_read_only_names, write_tool_names as _spec_write_tool_names
+_WRITE_TOOLS = set(_spec_write_tool_names()) or {"write_file", "apply_patch"}
 
 # 「命令解析失败 → ask」的固定规则键：它不是清单里的规则，但 ask 的
 # 等待/恢复、会话记忆必须能对它生效（恢复后重新判定时 overlay 找得到它，
@@ -400,11 +402,10 @@ _PARSE_FAIL_KEY = ("run_bash", "<unparseable>")
 # 会话记忆吸收——用户点过允许之后恢复重判必须找得到这个键。
 _READONLY_MODE_KEY_PREFIX = "<readonly_mode>"
 
-READONLY_TOOLS = {"read_file", "list_dir", "grep", "analyze_image", "todo_write",
-                  # create_doc 并非真的只读，但文档生成视为【低危】：无论哪种权限
-                  # 模式都直接放行、不弹确认卡。放进本集合即达成——只读模式下的
-                  # "非本集合工具一律 ask"（见 check）不再对它生效。
-                  "create_doc"}
+# readonly 模式下直接放行的工具（spec.permission == "read"；create_doc 并非真的只读，
+# 但文档生成视为低危、各模式均直接放行，规格表里同样标 read —— 注释见 tool_specs.py）
+READONLY_TOOLS = set(_spec_read_only_names()) or {"read_file", "list_dir", "grep", "analyze_image",
+                                                  "todo_write", "create_doc"}
 
 # 浏览器工具整工具 ask（confirm 模式）：真实浏览器带本地登录态出网、可点击/
 # 填表，操作面大于工作区工具——每个动作先弹确认卡，用户可用「本会话内允许」
@@ -570,6 +571,46 @@ class _Pending:
     reason: str
     event: threading.Event = field(default_factory=threading.Event)
     decision: str | None = None
+
+
+_WHY_RULES = (
+    (("递归删除", "rm -rf", "rm -r"), "会递归删除文件或目录，删除后通常无法恢复"),
+    (("提权", "sudo"), "会以管理员权限执行，影响范围不限于当前项目"),
+    (("推送远端", "git push"), "会把本地提交推送到远端仓库，协作者立刻可见"),
+    (("格式化文件系统", "底层磁盘"), "会直接写入磁盘或分区，可能造成不可逆的数据丢失"),
+    (("关机", "重启", "shutdown", "reboot"), "会关机或重启电脑，中断正在进行的任务"),
+    (("丢弃全部未提交", "git reset --hard"), "会丢弃未提交的改动，且无法找回"),
+    (("清理未跟踪", "git clean"), "会删除未跟踪的文件/目录，无法恢复"),
+    (("修改文件权限", "修改文件属主", "chmod", "chown"), "会改动文件权限或属主，可能影响系统或其他用户"),
+    (("截断文件", "truncate"), "会把文件内容截断清零"),
+    (("管道输入交给 shell",), "上游输出会被直接当成命令执行，结果不可控"),
+    (("find 带",), "find 会在遍历过程中删除文件或执行命令，影响范围随目录变化"),
+    (("工作区之外", "越界"), "命令会写到当前项目目录之外，可能影响其他文件"),
+    (("内联脚本", "破坏性调用"), "破坏性操作藏在 -c/-e 脚本参数里，静态查看看不到全部影响"),
+    (("解析",), "命令太复杂，静态解析不清它实际会做什么"),
+)
+
+
+def _confirm_why(tool: str, arguments: dict, reason: str, mode: str) -> str:
+    """给确认卡/工具行的一句「为什么需要确认」人话理由（参考 ZCode decisionReason：
+    结构化判定之外单独给出用户需要知道的影响，而不是只丢一个规则名/「高危」）。"""
+    reason = str(reason or "")
+    if mode == "readonly" or "只读模式" in reason:
+        return "当前是只读模式：写文件和执行命令都需要你逐个确认，确认后才会运行"
+    if "受限模式" in reason:
+        return "当前是受限模式：只自动放行白名单里的只读命令，这条命令不在名单内"
+    for keys, why in _WHY_RULES:
+        if any(k in reason for k in keys):
+            return why
+    if tool in ("database_connections", "database_schema", "database_execute", "database_query") \
+            or tool.startswith("browser_"):
+        return "它会操作真实的数据库连接或浏览器页面，可能读写项目之外的数据"
+    if tool in _WRITE_TOOLS:
+        return "这会修改项目里的文件，确认后才会写入"
+    if reason:
+        # 用户自定义规则（reason 是规则自带文字）或未归类的内置 ask：把命中项本身讲清楚
+        return f"命中了需要确认的规则：{reason}"
+    return "这条操作被判定为需要你确认后再执行"
 
 
 class PermissionGate:
@@ -917,7 +958,8 @@ class PermissionGate:
                 self._pending[pid] = _Pending(pid, keys, tool, arguments, verdict.reason)
                 claimed.update(keys)
                 payloads.append({"id": pid, "tool": tool,
-                                 "input": arguments, "reason": verdict.reason})
+                                 "input": arguments, "reason": verdict.reason,
+                                 "why": _confirm_why(tool, arguments, verdict.reason, self.mode)})
         return payloads
 
     def resolve(self, request_id: str, decision: str) -> bool:

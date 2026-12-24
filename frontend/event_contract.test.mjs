@@ -22,7 +22,7 @@
  *   answer_delta    {delta, mid}
  *   tool_call   {name, arguments}                       arguments 是 JSON 字符串
  *   tool_result {name, result}
- *   permission_request {id, tool, input, reason}        input 可能是对象
+ *   permission_request {id, tool, input, reason, why?}   input 可能是对象；why = 为什么要确认的人话理由
  *   usage       {...prompt_tokens, prompt_tokens_total?, completion_tokens, round?, round_cache_hit_rate?, context_tokens?}
  *   done        {answer, mid, elapsed_s, usage, timing?, stopped?, stopped_reason?}
  *                                                        timing = {llm_total_s, tool_total_s, ttft_avg_s, tps, cache_hit_rate, rounds}
@@ -122,12 +122,14 @@ test("契约：permission_request 用 id/tool/input/reason（input 是对象）"
   // 这是曾被我猜错的字段——本用例专门锁死
   const blocks = blocksFromEvents([
     { type: "turn_start", input: "x", atts: [] },
-    { type: "permission_request", id: "req-1", tool: "run_bash", input: { command: "rm -rf x" }, reason: "高危" },
+    { type: "permission_request", id: "req-1", tool: "run_bash", input: { command: "rm -rf x" },
+      reason: "高危", why: "会递归删除文件或目录，删除后通常无法恢复" },
   ]);
   const tool = blocks.find((b) => b.kind === "process").items.find((i) => i.kind === "tool");
   assert.equal(tool.name, "run_bash");          // 来自 tool，不是 name
   assert.equal(tool.permission.request_id, "req-1"); // 来自 id，不是 request_id
   assert.equal(tool.permission.reason, "高危");
+  assert.equal(tool.permission.why, "会递归删除文件或目录，删除后通常无法恢复");
   // input 是对象 → 序列化成字符串供渲染层用
   assert.equal(typeof tool.arguments, "string");
   assert.deepEqual(JSON.parse(tool.arguments), { command: "rm -rf x" });

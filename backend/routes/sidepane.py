@@ -8,7 +8,10 @@
     就是当前任务真正在操作的目录；新任务态由前端把预选目录作为 workspace 传入。
 """
 
+import codecs
+import json
 import os
+import queue
 import re
 import signal
 import subprocess
@@ -253,11 +256,72 @@ class SidePaneRoutes:
             return self._json({"ok": True, "output": "", "exit_code": None, "cwd": str(ws), "killed": False})
         if len(command) > 20000:
             return self._json({"error": "命令过长"}, 400)
+        if body.get("stream"):
+            return self._terminal_stream(key, ws, command, body)
         try:
             output, code, cwd, killed = _run_in_shell(key, ws, command, _TERM_TIMEOUT)
         except OSError as e:
             return self._json({"error": f"无法启动 shell：{e}"}, 500)
         self._json({"ok": True, "output": output, "exit_code": code, "cwd": cwd, "killed": killed})
+
+    def _terminal_stream(self, key, ws, command, body):
+        """POST /api/terminal 的流式分支：SSE 增量推送输出（chunk* → done|error）。
+
+        旧的 JSON 响应原样保留（stream 未置位时走上面），单测与旧客户端不受影响。
+        写连接失败（用户关掉标签页）只停止推送，命令本身仍受 25 秒超时兜底。
+        """
+        events = queue.Queue()
+        outcome = {}
+
+        def worker():
+            try:
+                out, code, cwd, killed = _run_in_shell(key, ws, command, _TERM_TIMEOUT, on_chunk=events.put)
+                outcome.update({"ok": True, "exit_code": code, "cwd": cwd, "killed": killed})
+            except OSError as e:
+                outcome.update({"error": f"无法启动 shell：{e}"})
+            except Exception as e:  # 不让后台线程静默吞掉异常导致 SSE 永远挂着
+                outcome.update({"error": f"终端执行失败：{e}"})
+            finally:
+                events.put(None)
+
+        threading.Thread(target=worker, daemon=True, name="sidepane-term-sse").start()
+        self.protocol_version = "HTTP/1.0"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        def send(obj):
+            self.wfile.write(b"data: " + json.dumps(obj, ensure_ascii=False).encode("utf-8") + b"\n\n")
+            self.wfile.flush()
+
+        sent, truncated = 0, False
+        try:
+            while True:
+                item = events.get()
+                if item is None:
+                    break
+                if sent >= _TERM_OUTPUT_CAP:
+                    truncated = True
+                    continue
+                piece = item
+                if sent + len(piece) > _TERM_OUTPUT_CAP:
+                    piece = piece[:_TERM_OUTPUT_CAP - sent]
+                    truncated = True
+                sent += len(piece)
+                if piece:
+                    send({"type": "chunk", "data": piece})
+            if outcome.get("error"):
+                send({"type": "error", "error": outcome["error"]})
+            else:
+                if truncated:
+                    send({"type": "chunk", "data": "\n… 输出过长，已截断 …\n"})
+                send({"type": "done", "ok": True, "exit_code": outcome.get("exit_code"),
+                      "cwd": outcome.get("cwd"), "killed": outcome.get("killed")})
+        except (BrokenPipeError, ConnectionResetError, ValueError, OSError):
+            pass
 
 
 # ============================== 常驻 shell（纯逻辑，便于单测） ==============================
@@ -266,34 +330,66 @@ _shells_lock = threading.Lock()
 
 
 def _spawn(directory):
-    """非交互 bash：从 stdin 逐条读命令。cd / 变量 / 函数在多条命令之间保持。"""
+    """非交互 bash：从 stdin 逐条读命令。cd / 变量 / 函数在多条命令之间保持。
+
+    管道走二进制字节流：读线程用 os.read 拿到哪算哪，才能把输出边跑边推给前端
+    （文本行缓冲要等换行 / 缓冲满才吐，进度条类输出会整段卡到命令结束）。
+    """
     env = {**os.environ, "PS1": "", "TERM": "dumb", "PAGER": "cat", "GIT_PAGER": "cat"}
     return subprocess.Popen(
         ["/bin/bash", "--noprofile", "--norc"], cwd=str(directory), env=env,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace", bufsize=1,
+        bufsize=0,
         start_new_session=True,   # 自成进程组：超时可整组杀掉（含 sleep / 子进程）
     )
 
 
 def _pump(entry):
-    """每条 shell 一个读线程：把输出行交给"当前这条命令"，并识别它的结束标记。"""
+    """每条 shell 一个读线程：边读边把输出交给"当前这条命令"，并识别它的结束标记。"""
     proc = entry["proc"]
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+    def handle(line):
+        cur = entry["current"]
+        if cur is None:
+            return
+        prefix = cur["prefix"]
+        if line.startswith(prefix):
+            code, _, cwd = line[len(prefix):].rstrip("\n").partition("\t")
+            cur["code"], cur["cwd"] = code, cwd
+            cur["done"].set()
+            return
+        cur["chunks"].append(line)
+        cb = cur.get("on_chunk")
+        if cb:
+            try:
+                cb(line)
+            except Exception:
+                pass   # 回调（SSE 队列）出错不能把读线程带死，命令仍要能正常收尾
+
+    buf = ""
     try:
-        for line in proc.stdout:
-            cur = entry["current"]
-            if cur is None:
-                continue
-            prefix = cur["prefix"]
-            if line.startswith(prefix):
-                code, _, cwd = line[len(prefix):].rstrip("\n").partition("\t")
-                cur["code"], cur["cwd"] = code, cwd
-                cur["done"].set()
-                continue
-            cur["chunks"].append(line)
+        fd = proc.stdout.fileno()
+        while True:
+            raw = os.read(fd, 4096)
+            if not raw:
+                break
+            buf += decoder.decode(raw)
+            while True:
+                i = buf.find("\n")
+                if i < 0:
+                    break
+                handle(buf[:i + 1])
+                buf = buf[i + 1:]
     except (ValueError, OSError):
         pass
     finally:
+        try:
+            tail = buf + decoder.decode(b"", final=True)
+        except Exception:
+            tail = buf
+        if tail:
+            handle(tail)
         entry["dead"] = True
         cur = entry["current"]
         if cur is not None:
@@ -345,22 +441,24 @@ def _get_shell(key, directory):
         return entry
 
 
-def _run_in_shell(key, directory, command, timeout=_TERM_TIMEOUT):
+def _run_in_shell(key, directory, command, timeout=_TERM_TIMEOUT, on_chunk=None):
     """执行一条命令并等待结束标记。返回 (output, exit_code, cwd, killed)。
 
     结束标记带一次性随机串：命令自身即便打印出同样的文字也不会被误认成标记。
     超时视为失控命令：杀掉整条 shell（连带它拉起的子进程），下次调用自动重建。
+    on_chunk：可选回调，每读到一段输出就立刻调用（SSE 流式推送用）。
     """
     entry = _get_shell(key, directory)
     with entry["lock"]:
         proc = entry["proc"]
         token = uuid.uuid4().hex
         cur = {"prefix": f"__SP_{token}__ ", "chunks": [], "done": threading.Event(),
-               "code": "", "cwd": ""}
+               "code": "", "cwd": "", "on_chunk": on_chunk}
         entry["current"] = cur
         try:
-            proc.stdin.write(command.rstrip("\n") + "\n")
-            proc.stdin.write(f"printf '\\n__SP_{token}__ %s\\t%s\\n' \"$?\" \"$PWD\"\n")
+            script = (command.rstrip("\n") + "\n"
+                      + f"printf '\\n__SP_{token}__ %s\\t%s\\n' \"$?\" \"$PWD\"\n")
+            proc.stdin.write(script.encode("utf-8"))
             proc.stdin.flush()
         except (BrokenPipeError, ValueError, OSError):
             cur["done"].set()

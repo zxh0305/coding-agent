@@ -264,8 +264,17 @@ def read_file(path: str, offset: int = 1, limit: int = 0, ctx=None) -> str:
 
     observations = getattr(ctx, "file_observations", None)
     version = None
+    unchanged = False
+    mtime = None
+    try:
+        mtime = p.stat().st_mtime_ns
+    except OSError:
+        pass
     if observations is not None and (window or not raw):
-        version = observations.observe(p, raw, start, start + len(window) - 1, total)
+        prior = observations.previous_version(p)
+        version = observations.observe(p, raw, start, start + len(window) - 1, total, mtime=mtime)
+        # 同视图未变化：sha256 与上次读取一致，直接标注，模型无需把相同内容再当新证据
+        unchanged = prior is not None and prior == version
     if not window and not raw:
         return _ok({"path": path, "result": "", "total_lines": 0, "shown": [1, 0], **({"version": version} if version else {})})
     if not window:
@@ -281,8 +290,13 @@ def read_file(path: str, offset: int = 1, limit: int = 0, ctx=None) -> str:
         content += (f"\n...[已截断：文件共 {total} 行，本次显示第 {start}-{start + len(window) - 1} 行。"
                     f"用 offset/limit 读取后续段：传 offset={next_offset}。"
                     f"修改前务必读到目标位置的真实原文]")
-    return _ok({"path": path, "result": content,
-                "total_lines": total, "shown": [start, start + len(window) - 1], **({"version": version} if version else {})})
+    payload = {"path": path, "result": content,
+               "total_lines": total, "shown": [start, start + len(window) - 1],
+               **({"version": version} if version else {}),
+               **({"unchanged": True,
+                   "note": "文件自上次读取后未变化（mtime/sha256 一致）；同视图可复用本次行号，"
+                           "无需为相同内容重复确认"} if unchanged else {})}
+    return _ok(payload)
 
 
 def _commit_observed(path, text, ctx, *, original, whole=False):

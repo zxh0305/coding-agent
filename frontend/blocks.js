@@ -275,6 +275,7 @@
           permission: {
             request_id: evt.id || null,
             reason: evt.reason || "",
+            why: evt.why || "",
           },
         });
         // 权限确认也是一次工具调用（后端命中 ask 时不发 tool_call，只发它），
@@ -630,7 +631,7 @@
             : "{}",
           result: null,
           status: "waiting",
-          permission: { request_id: evt.id || null, reason: evt.reason || "" },
+          permission: { request_id: evt.id || null, reason: evt.reason || "", why: evt.why || "" },
         };
         ensureProcess().items.push(tool);
         // 与 blocksFromEvents 同一口径：权限确认也算一步

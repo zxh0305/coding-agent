@@ -48,6 +48,21 @@ class FileObservationTests(unittest.TestCase):
         self.assertTrue(json.loads(write_file("main.py", "text", ctx=self.ctx))["ok"])
 
 
+    def test_reread_same_view_marks_unchanged_and_tracks_mtime(self):
+        first = json.loads(read_file("main.py", ctx=self.ctx))
+        self.assertNotIn("unchanged", first)
+        entry = next(iter(self.ctx.file_observations.entries.values()))
+        self.assertIsInstance(entry.get("mtime"), int)
+        second = json.loads(read_file("main.py", ctx=self.ctx))
+        self.assertTrue(second["unchanged"])
+        self.assertIn("mtime", second["note"])
+        self.assertEqual(second["version"], first["version"])
+        # 文件被外部改动 → 不再标 unchanged，且写工具仍报 STALE
+        self.file.write_text("old = 1\nchanged = 3\n")
+        third = json.loads(read_file("main.py", ctx=self.ctx))
+        self.assertNotIn("unchanged", third)
+        self.assertNotEqual(third["version"], first["version"])
+
     def test_invalid_encoding_cannot_be_silently_rewritten(self):
         self.file.write_bytes(b"header=1\ntext=\xff\n")
         read_file("main.py", ctx=self.ctx)

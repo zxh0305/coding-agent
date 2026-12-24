@@ -78,6 +78,121 @@ class ApiHTTPError(RuntimeError):
         super().__init__(f"API 返回错误 HTTP {status}：{body}")
 
 
+# ── 供应商业务码表（与 HTTP 状态解耦：业务码可藏在 HTTP 200 的 SSE error frame 里）──
+# 参照 docs §9.2：可重试 = 限流/排队/上游瞬态；终止 = 额度用尽/内容超窗/参数错，重试白等。
+RETRYABLE_BUSINESS_CODES = frozenset({1120, 1230, 1234, 1302, 1303, 1305, 1312, 2007})
+TERMINAL_BUSINESS_CODES = frozenset({1113, 1261, 1304, 1308, 1309, 1310, 1311, 1313})
+QUOTA_ERROR_CODES = frozenset({"insufficient_quota", "quota_exceeded",
+                               "billing_hard_limit_reached", "insufficient_balance"})
+
+
+class ApiBusinessError(RuntimeError):
+    """服务商业务错误（含 HTTP 200 的 SSE error frame）。retryable 由业务码表判定；
+    code 为业务码原值（int 或 str），拿不到为 None。"""
+
+    def __init__(self, message, code=None, *, retryable=False, status=None, body=None):
+        self.code = code
+        self.retryable = bool(retryable)
+        self.status = status
+        self.body = body
+        prefix = f"业务码 {code}：" if code is not None else ""
+        super().__init__(f"{prefix}{message}")
+
+
+def _coerce_code(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and 100 <= value <= 9999:
+        return value
+    if isinstance(value, str):
+        v = value.strip()
+        if v.isdigit() and 3 <= len(v) <= 4:
+            return int(v)
+        if v and all(ch.isalnum() or ch in "_-" for ch in v):
+            return v
+    return None
+
+
+def extract_business_code(payload):
+    """从错误载荷里提取业务码：兼容 {"code":1302,"message":...}、
+    {"error":{"code":"1302",...}}、{"error":{"type":"insufficient_quota"}}。"""
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (ValueError, TypeError):
+            return None
+    if not isinstance(payload, dict):
+        return None
+    err = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+    # 先具体业务码字段，再 error.type/payload.type；泛型词（error/object 等）不算业务码
+    for source in (payload, err):
+        for key in ("code", "error_code", "status_code", "business_code"):
+            code = _coerce_code(source.get(key))
+            if code is not None:
+                return code
+    for source in (err, payload):
+        code = _coerce_code(source.get("type"))
+        if code is not None and code not in ("error", "message", "object"):
+            return code
+    nested = payload.get("error")
+    if isinstance(nested, str) and nested in QUOTA_ERROR_CODES:
+        return nested
+    return None
+
+
+def classify_business_code(code, message: str = "") -> str | None:
+    """业务码归类：retry | terminal | quota | None（未知）。"""
+    text = (str(message or "") + " " + str(code or "")).lower()
+    if code in QUOTA_ERROR_CODES or any(q in text for q in QUOTA_ERROR_CODES):
+        return "quota"
+    if isinstance(code, int) or (isinstance(code, str) and code.isdigit()):
+        num = int(code)
+        if num in RETRYABLE_BUSINESS_CODES:
+            return "retry"
+        if num in TERMINAL_BUSINESS_CODES:
+            return "terminal"
+    return None
+
+
+def business_error_from_payload(payload, *, status=None, body=None):
+    """把错误载荷转成 ApiBusinessError；不是业务错误返回 None。"""
+    code = extract_business_code(payload)
+    if code is None:
+        return None
+    data = payload
+    if isinstance(payload, str):
+        try:
+            data = json.loads(payload)
+        except (ValueError, TypeError):
+            data = {}
+    err = data.get("error") if isinstance(data, dict) else None
+    msg = ""
+    if isinstance(err, dict):
+        msg = err.get("message") or err.get("msg") or ""
+    elif isinstance(err, str):
+        msg = err
+    if isinstance(data, dict):
+        msg = msg or data.get("message") or data.get("msg") or ""
+    msg = msg or body or str(payload)
+    kind = classify_business_code(code, msg)
+    return ApiBusinessError(msg, code, retryable=(kind == "retry"),
+                            status=status, body=body if body is not None else str(payload))
+
+
+def _retry_decision_http(error: "ApiHTTPError") -> bool:
+    """HTTP 错误是否重试：有业务码时业务码优先（1302 哪怕 HTTP 400 也重试；
+    1304/配额哪怕 HTTP 500 也不重试）；无业务码回退到状态码表。"""
+    biz = business_error_from_payload(error.body, status=error.status, body=error.body)
+    if biz is not None:
+        kind = classify_business_code(biz.code, str(biz))
+        if kind in ("retry", "terminal", "quota"):
+            return kind == "retry"
+        # 认不出的业务码：保守不重试（避免对参数错误反复打上游）
+        if isinstance(biz.code, int):
+            return False
+    return error.status in _RETRYABLE_STATUS
+
+
 class ApiConnectionError(RuntimeError):
     """连接层失败（DNS / 拒绝连接 / 读超时）：请求没发出去或没等到响应头。
     与 ApiHTTPError 的区分只在重试判断用——这类错误值得退避后再试一次。"""
@@ -307,7 +422,7 @@ def post_json_with_retry(url: str, headers: dict, payload: dict, timeout: int,
         try:
             response = _http_post_json(url, headers, payload, timeout)
         except ApiHTTPError as e:
-            if e.status not in _RETRYABLE_STATUS:
+            if not _retry_decision_http(e):
                 if request_observer:
                     request_observer("error", {"error_type": type(e).__name__, "http_status": e.status})
                 raise
@@ -457,6 +572,10 @@ class OpenAIChatClient:
         start = time.time()
         with self._post(payload) as resp:
             data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data, dict) and "choices" not in data:
+            biz = business_error_from_payload(data, status=200)
+            if biz is not None:
+                raise biz
         message = data["choices"][0]["message"]
         log.debug("API 往返 %.2fs", time.time() - start)
         return message
@@ -534,6 +653,12 @@ class OpenAIChatClient:
                             chunk = json.loads(data)
                         except json.JSONDecodeError:
                             continue
+                        if not isinstance(chunk, dict):
+                            continue
+                        # SSE error frame（HTTP 200 里塞业务错误）：交给业务码表判重试/终止
+                        biz = business_error_from_payload(chunk, status=200, body=data)
+                        if biz is not None and not chunk.get("choices"):
+                            raise biz
                         if chunk.get("usage"):  # 用量统计 chunk（choices 为空，必须先于 choices 判断）
                             u = chunk["usage"]
                             usage = {k: u.get(k, 0) for k in
@@ -919,6 +1044,9 @@ class AnthropicMessagesClient:
         with self._post_with_thinking_fallback(body) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         if data.get("type") == "error":
+            biz = business_error_from_payload(data, status=200)
+            if biz is not None:
+                raise biz
             raise RuntimeError(f"Anthropic API 错误：{(data.get('error') or {}).get('message', data)}")
         message, _ = self._from_anthropic(data)
         return message
@@ -1045,6 +1173,9 @@ class AnthropicMessagesClient:
                         usage["prompt_tokens_total"] = input_token_total(
                             usage, prompt_excludes_cache=_hit > (usage["prompt_tokens"] or 0))
                     elif t == "error":
+                        biz = business_error_from_payload(data, status=200, body=line)
+                        if biz is not None:
+                            raise biz
                         raise RuntimeError(f"Anthropic API 错误：{(data.get('error') or {}).get('message', data)}")
                     elif t == "message_stop":
                         saw_stop = True

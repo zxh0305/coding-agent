@@ -48,7 +48,7 @@ from permissions import ALLOW, ASK, DENY, PermissionGate, Verdict, rejection_res
 from subagent_tools import (SUBAGENT_MAX_PARALLEL, SUBAGENT_REPORT_MAX_CHARS,
                             SUBAGENT_TOOLSET)
 from system_prompt import SUBAGENT_SYSTEM_PROMPT, SYSTEM_PROMPT
-from tools import TOOL_SCHEMAS, ToolContext, error_result, execute_tool, is_read_only, tool_schema
+from tools import TOOL_SCHEMAS, ToolContext, error_result, execute_tool, is_concurrent_safe, is_read_only, tool_schema
 from ui import colored
 
 log = logging.getLogger("agent")  # 输出目的地由 logger.py 统一配置（写入 agent.log）
@@ -204,7 +204,10 @@ def _is_truncated_tool_error(exc: Exception) -> bool:
 
 
 def _is_transient_stream_error(exc: Exception) -> bool:
-    """判断流式读取中途的瞬断/超时（可安全重试当前轮，不污染历史）。"""
+    """判断流式读取中途的瞬断/超时/可重试业务码（可安全重试当前轮，不污染历史）。"""
+    retryable = getattr(exc, "retryable", None)
+    if isinstance(retryable, bool):
+        return retryable
     msg = str(exc or "").lower()
     return any(k in msg for k in (
         "连接中断", "网络断开", "读取超时", "timed out", "timeout",
@@ -214,6 +217,7 @@ def _is_transient_stream_error(exc: Exception) -> bool:
 SAME_FILE_PATCH_REMIND = 3 # 同一文件累计多次 apply_patch 局部微调 → 提醒整文件重写或一次性批量 edits
 MAX_TURN_REMINDERS = 3     # 每回合全部合成提醒的总预算（循环提醒与轮数预算提醒共享）
 MAX_OVERFLOW_RECOVERIES = 2  # 单回合内遇到 400 上下文溢出时，最多执行几次反应式压缩自愈重试
+MICROCOMPACT_EARLY_RATIO = 0.9  # 估算达到摘要阈值的 90% 时先做无损清理（microcompact），不等撞线
 
 _OVERFLOW_ERROR_HINTS = (
     "context_length_exceeded",
@@ -230,6 +234,8 @@ _OVERFLOW_ERROR_HINTS = (
 
 def _is_context_overflow_error(exc: Exception) -> bool:
     """识别 LLM 服务商返回的上下文长度溢出错误（400/413/422 或流内错误）。"""
+    if getattr(exc, "code", None) == 1261:  # 供应商业务码：上下文超窗（终止型，靠压缩自愈）
+        return True
     status = getattr(exc, "status", None)
     if status is not None and status not in (400, 413, 422):
         return False
@@ -686,7 +692,8 @@ class Agent:
           ("answer_delta",    {"delta": "..."})              LLM 正在输出的文字片段
           ("tool_call",       {"name", "arguments"})         模型请求调用工具
           ("permission_request", {"id", "tool", "input",     权限闸门命中 ask：回合
-                                  "reason"})                 在此暂停等用户决定
+                                  "reason", "why"})          在此暂停等用户决定；
+                                                             why = 为什么要确认的人话理由
                                                              （恢复后继续，见下）
           ("tool_result",     {"name", "result"})            工具执行结果
           ("usage",           {...})                         token 用量 / 上下文构成 / 缓存命中
@@ -2035,6 +2042,12 @@ class Agent:
         if target > 0:
             threshold = min(threshold, target)
         if not force and est_before <= threshold:
+            # microcompact：还没到摘要线、但已逼近（≥90%）时，提前把较早工具结果
+            # 换成占位符——不等撞线才动手，避免下一轮工具输出把历史顶进摘要。
+            if threshold > 0 and est_before >= threshold * MICROCOMPACT_EARLY_RATIO:
+                if self._clear_old_tool_results():
+                    log.info("microcompact 前置清理：估算 %d tokens 已逼近阈值 %d",
+                             est_before, int(threshold))
             return None
 
         # ── 分级压缩第一档：先清较早的工具结果（无损、不花 LLM 调用）──
@@ -2316,7 +2329,7 @@ class Agent:
                 continue
             end = idx
             while (end < len(items) and items[end]["verdict"].verb == ALLOW
-                   and is_read_only(items[end]["name"])):
+                   and is_concurrent_safe(items[end]["name"])):
                 end += 1
             if end == idx:  # 首个 allow 是写操作：单独成组，当前线程串行执行
                 end = idx + 1

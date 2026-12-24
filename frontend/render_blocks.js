@@ -90,6 +90,14 @@
         const callEl = deps.makeToolCallLine(item.name, item.arguments || "{}");
         const frag = doc.createDocumentFragment();
         frag.appendChild(callEl);
+        // 工具行补一行「为什么要确认」：权限流程的 waiting/已决条目都带 permission.why，
+        // 回放时也能看到当时为什么弹卡（不只是卡片里一闪而过）。
+        if (item.permission && item.permission.why) {
+          const whyRow = doc.createElement("div");
+          whyRow.className = "perm-why-row";
+          whyRow.textContent = "为什么要确认：" + item.permission.why;
+          frag.appendChild(whyRow);
+        }
         // 进行中快照的末位工具仍可能是 running：摘要行带🔵徽章提示"还在跑"
         if (running && item.status === "running" && callEl.querySelector) {
           const s = callEl.querySelector("summary");

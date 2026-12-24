@@ -1422,3 +1422,38 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 @media (max-width: 720px) { .side-pane { position: fixed; inset: 0; z-index: 70; width: 100vw; height: 100dvh; border-left: 0; } }
 /* 默认项目标识：不改动 title（路径），只用 ::after 画一枚小标 */
 #ws-pick.ws-default .ws-short::after { content: "默认"; margin-left: 6px; padding: 0 5px; border-radius: var(--r-full); background: var(--fill-active); color: var(--fg-3); font-size: 10px; line-height: 15px; font-weight: 500; }
+
+/* ---------- 23. 归档区头部修正 + 收编面板 + 侧栏拖宽 ---------- */
+.attach-head .attach-scope:empty { display: none; }          /* 空 scope 的 auto 与 ✕ 的 auto 平分空间，把「管理」悬在中间 */
+.arch-manage-btn { height:26px; padding:0 10px; border:1px solid var(--line-2); border-radius:var(--r-full); background:var(--panel-c); color:var(--fg-2); font-size:var(--fs-12); }
+.arch-manage-btn:hover { background:var(--fill-hover); color:var(--fg); }
+.attach-head b { font-size:var(--fs-14); font-weight:650; }   /* 归档区复用 attach-head 但不在 attach-pop 里 */
+#archive-pop .attach-head .arch-manage-btn { margin-left:auto; }  /* 贴右：与 ✕ 相邻 */
+#archive-pop .attach-head .git-x { margin-left:0; }
+.side-pane .docs-panel .docs-side { width:176px; }
+.side-pane .docs-panel .docs-view { padding:10px 14px 24px; }
+.side-pane .docs-panel, .side-pane .browser-panel { width:100%; min-width:0; height:auto; flex:1; border-left:0; transition:none; }
+.side-pane .docs-panel.hidden { display:none !important; width:100%; }
+.side-pane .docs-resizer, .side-pane .browser-resizer { display:none; }
+.side-pane { position:relative; }
+.spane-resizer { position:absolute; left:0; top:0; bottom:0; width:6px; cursor:col-resize; z-index:3; }
+.spane-resizer:hover { background:color-mix(in srgb, var(--accent) 18%, transparent); }
+body.spane-resizing { cursor:col-resize; user-select:none; }
+@media (max-width:720px) { .spane-resizer { display:none; } }
+
+/* ---------- 24. 文件预览语法高亮 + 终端工具栏补遗 ---------- */
+.spane-preview.hljs { display:block; border-radius: var(--r-sm); background: var(--code-bg); color: var(--code-fg); padding: 12px 14px; overflow-x: auto; }
+.spane-preview.hljs .hljs { background: transparent; padding: 0; }
+.spane-btn { flex: none; white-space: nowrap; }
+
+/* ---------- 25. 权限确认「为什么要确认」理由行 ---------- */
+.perm-why { font-size: var(--fs-13); font-weight: 500; color: var(--fg); line-height: 1.6; margin-top: 2px; }
+.perm-why-row { margin: -4px 0 6px 22px; font-size: var(--fs-12); color: var(--warning); line-height: 1.5; }
+
+/* ---------- 26. 侧栏标签溢出 / 右键菜单 ---------- */
+.spane-tab-strip { display: flex; align-items: center; gap: 2px; flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.spane-tab-strip::-webkit-scrollbar { display: none; }
+.spane-tab-add, .spane-tab-shut { margin-left: 2px; }
+.spane-menu { position: fixed; z-index: 80; min-width: 132px; padding: 4px; display: flex; flex-direction: column; gap: 2px; background: var(--panel-c); border: 1px solid var(--line-2); border-radius: var(--r-md); box-shadow: var(--shadow-md); }
+.spane-menu-item { display: block; width: 100%; padding: 6px 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--fg-2); font-size: var(--fs-12); text-align: left; cursor: pointer; }
+.spane-menu-item:hover { background: var(--fill-hover); color: var(--fg); }
