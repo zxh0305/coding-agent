@@ -176,16 +176,19 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
             # 不影响回合；DIAGNOSTICS=0 可整体关闭。
             diag = diagnostics.TurnRecorder(sid, user_mid)
             diag.turn_start(model_input_chars=len(plain or ""))
+            cur_round = 0
             try:
                 for kind, payload in agent.run(plain, user_message):
                     # 诊断：轮与工具的边界事件（只记结构化字段，不记正文）
                     if kind == "round":
-                        # 上一轮的收尾在下一条 round 到来时补记，避免在循环里
-                        # 维护"当前轮何时结束"的额外状态
-                        diag.round_end(payload.get("round") or 0)
-                        diag.round_start(payload.get("round") or 0)
+                        new_round = payload.get("round") or 0
+                        # 上一轮的收尾记在旧轮号上（而不是新轮号），避免 round_end 永远错位 +1
+                        if cur_round:
+                            diag.round_end(cur_round)
+                        cur_round = new_round
+                        diag.round_start(cur_round)
                     elif kind == "answer_delta":
-                        diag.llm_first_token(payload.get("round") or 0)
+                        diag.llm_first_token(cur_round)
                     elif kind == "tool_call":
                         diag.tool_start(str(payload.get("name") or ""))
                     elif kind == "tool_result":
@@ -307,6 +310,8 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
             # 归因只放"类别"（连接/限流/内部），不放错误正文，避免二次落盘用户数据。
             try:
                 _err_class = ""
+                if cur_round:
+                    diag.round_end(cur_round)
                 if error is not None:
                     _err_class = "retryable" if retryable else "fatal"
                 diag.finish(outcome=("error" if error is not None else

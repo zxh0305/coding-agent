@@ -4445,6 +4445,8 @@ function resetStreamState() {
   procBox = null;  // 过程监视窗引用随会话作废（窗子元素挂在旧 traceEl 上）
   editBox = null;  // 修改区同理：它挂在同一个旧 traceEl 上，不清会串进下个会话
   traceEl = null;
+  traceCurrent = ""; traceLast = ""; traceLastAt = 0; tracePhase = "";
+  liveTracker.reset();  // 工具步数记账随会话复位，防止切会话后新任务继承旧的 "N 步"
   liveMsgs = new Map(); pendingCalls = [];
   permissionCards = new Map();
   streamBuffer.discard();
