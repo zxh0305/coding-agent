@@ -17,6 +17,8 @@ import threading
 import time
 from pathlib import Path
 
+import config
+
 log = logging.getLogger("browser_tools")
 
 # playwright 是可选依赖
@@ -141,7 +143,7 @@ def manager_for(sid: str) -> "BrowserManager":
         return _MANAGERS[sid]
 
 
-PROFILES_BASE = Path("data/browser-profiles")
+PROFILES_BASE = config.DATA_DIR / "browser-profiles"
 
 
 def cleanup_stale_profiles(keep_days: int) -> int:
@@ -316,7 +318,7 @@ class BrowserManager:
 
     def _profile_dir(self) -> Path:
         """本会话独立 profile，登录一次后在本会话中复用。"""
-        base = Path("data/browser-profiles") / self.sid
+        base = config.DATA_DIR / "browser-profiles" / self.sid
         if base.exists():
             return base
         base.mkdir(parents=True, exist_ok=True)

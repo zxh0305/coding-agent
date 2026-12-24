@@ -61,11 +61,11 @@ function createLiveTrace(deps) {
   let historyMids = new Set();  // 已从分页接口加载进时间线的消息 mid（补发去重基准）
 
   const TOOL_ICONS = {
-    write_file: "✏️", apply_patch: "✏️",
-    read_file: "🔍", grep: "🔍", list_dir: "📂",
-    run_bash: "▶️",
-    spawn_subagent: "🕵️", read_tool_result: "📄",
-    browser_open: "🌐", browser_click: "🖱️", browser_type: "⌨️", browser_screenshot: "📷",
+    write_file: "file-pen", apply_patch: "file-pen",
+    read_file: "file-search", grep: "search-check", list_dir: "folder-open",
+    run_bash: "terminal",
+    spawn_subagent: "bot", read_tool_result: "scroll-text",
+    browser_open: "globe", browser_click: "mouse-pointer-click", browser_type: "type", browser_screenshot: "image",
   };
 
   // 折叠条用户手动开合监听：只挂 summary 上的原生 click/keydown，程序置 .open
@@ -247,7 +247,7 @@ function createLiveTrace(deps) {
       g.dataset.pg = kind;
       const h = document.createElement("div");
       h.className = "pg-head";
-      h.textContent = kind === "think" ? "🧠 思考过程" : "▶ 工具调用";
+      h.innerHTML = `${iconHtml(kind === "think" ? "brain" : "wrench", 14)}<span>${kind === "think" ? "思考过程" : "工具调用"}</span>`;
       // 只记「人点的」：程序化 toggle 不产生 click，天然区分（同 watchUserToggle）
       h.addEventListener("click", () => {
         const collapsed = g.classList.toggle("collapsed");
@@ -386,6 +386,18 @@ function createLiveTrace(deps) {
     browser_open: "打开", browser_click: "点击", browser_type: "输入", browser_screenshot: "截图",
   };
 
+  // 图标（icons.js 的 Lucide 子集）：拿不到时返回空串，行里就只剩文字，不影响可读。
+  const iconHtml = (name, size) =>
+    (typeof Icons !== "undefined" && Icons.svg && Icons.has(name)) ? Icons.svg(name, size) : "";
+  // 摘要行 = 图标槽 + 文案槽：图标与文字分列，文字才能单独省略号截断、图标不被压扁
+  function setSummary(summary, iconName, text) {
+    const ico = document.createElement("span"); ico.className = "row-ico";
+    ico.innerHTML = iconHtml(iconName, 15);
+    const txt = document.createElement("span"); txt.className = "row-text";
+    txt.textContent = text;
+    summary.replaceChildren(ico, txt);
+  }
+
   // 构建工具调用行（游离节点）：实时流与历史回放共用
   function makeToolCallLine(name, argsStr) {
     let a = {};
@@ -398,7 +410,8 @@ function createLiveTrace(deps) {
     const d = document.createElement("details");
     d.className = "tl" + (isWrite ? " write card" : "");
     const summary = document.createElement("summary");
-    summary.textContent = `${TOOL_ICONS[name] || "🔧"} ${kind}${kind ? " " : ""}${main}`;
+    // 没有可摘的参数时退回工具名：行不至于只剩一个图标
+    setSummary(summary, TOOL_ICONS[name] || "wrench", `${kind}${kind ? " " : ""}${main || (kind ? "" : name)}`);
     d.append(summary, buildArgsBody(name, a, argsStr));
     return d;
   }
@@ -459,7 +472,7 @@ function createLiveTrace(deps) {
     let a = {};
     try { a = JSON.parse(argsStr); } catch { /* 非 JSON */ }
     const target = g('summarize')(a.command || a.path || a.pattern || a.expression || a.city || "", 30);
-    return `${TOOL_ICONS[name] || "🔧"} ${TOOL_KIND[name] || name}${target ? " " + target : ""}`;
+    return `${TOOL_KIND[name] || name}${target ? " " + target : ""}`;
   }
 
   function toolCallLine(name, argsStr) {
@@ -497,43 +510,44 @@ function createLiveTrace(deps) {
     let parsed = null;
     try { parsed = JSON.parse(resultStr); } catch { /* 纯文本 */ }
 
-    const hintSuffix = (p) => p.hint ? `\n💡 ${p.hint}` : "";
+    const hintSuffix = (p) => p.hint ? `\n提示：${p.hint}` : "";
 
     if (parsed && typeof parsed === "object" && "exit_code" in parsed) {
       // run_bash：非零退出也带完整输出（统一信封下 ok:false 但输出是第一手材料）。
       // 输出只在 result 字段（stdout 与 [stderr] 段已拼合，历史里只存这一份）
-      summary.textContent = `↩ ${dur.replace(" · ", "") || "0s"} · exit ${parsed.exit_code}`;
+      setSummary(summary, "corner-down-left", `${dur.replace(" · ", "") || "0s"} · exit ${parsed.exit_code}`);
       if (parsed.exit_code !== 0) summary.classList.add("err");
       pre.textContent = parsed.result || "(无输出)";
       pre.textContent += hintSuffix(parsed);
     } else if (parsed && typeof parsed === "object" && "error" in parsed) {
       // 权限拒绝是"人做的决定"而非故障：单独标注，并带上给模型的改道提示
       const denied = typeof parsed.error === "string" && parsed.error.startsWith("权限拒绝");
-      summary.textContent = denied ? `↩ 已拒绝${dur}` : `↩ 出错${dur}`;
+      setSummary(summary, "corner-down-left", denied ? `已拒绝${dur}` : `出错${dur}`);
       summary.classList.add("err");
-      pre.textContent = [parsed.error, parsed.hint ? "💡 " + parsed.hint : ""].filter(Boolean).join("\n");
+      pre.textContent = [parsed.error, parsed.hint ? "提示：" + parsed.hint : ""].filter(Boolean).join("\n");
     } else if (parsed && typeof parsed === "object" && "added" in parsed) {
-      summary.textContent = `↩ +${parsed.added} −${parsed.removed}${dur}`;
+      setSummary(summary, "corner-down-left", `+${parsed.added} −${parsed.removed}${dur}`);
     } else if (parsed && typeof parsed === "object" && "lines" in parsed) {
-      summary.textContent = `↩ 新建 ${parsed.lines} 行${dur}`;
+      setSummary(summary, "corner-down-left", `新建 ${parsed.lines} 行${dur}`);
     } else if (parsed && typeof parsed === "object" && "ok" in parsed && "result" in parsed) {
       // 统一信封的成功返回（read_file/grep/list_dir/…）：正文在 result 字段，
       // 直接展示正文而不是整坨 JSON
       const r = parsed.result;
       const flat = typeof r === "string" ? r : JSON.stringify(r, null, 2);
-      summary.textContent = `↩ ${summarize(flat, 60)}${dur}`;
+      setSummary(summary, "corner-down-left", `${summarize(flat, 60)}${dur}`);
       pre.textContent = flat + hintSuffix(parsed);
     } else if (parsed) {
-      summary.textContent = `↩ ${summarize(resultStr, 60)}${dur}`;
+      setSummary(summary, "corner-down-left", `${summarize(resultStr, 60)}${dur}`);
       pre.textContent = JSON.stringify(parsed, null, 2);
     } else {
-      summary.textContent = `↩ ${summarize(resultStr, 60)}${dur}`;
+      setSummary(summary, "corner-down-left", `${summarize(resultStr, 60)}${dur}`);
       pre.textContent = resultStr;
     }
     if (parsed && typeof parsed === "object" && parsed.full && parsed.full.path) {
       // 结果落盘轻引用：完整原文已落盘、历史里是预览 + full 引用（协议见
       // agent._externalize_tool_result）——摘要行加一枚 📄 提示有全文可读
-      summary.textContent += " 📄";
+      summary.classList.add("has-full");
+      summary.insertAdjacentHTML("beforeend", iconHtml("scroll-text", 13));
     }
     d.append(summary, pre);
     return d;
@@ -553,7 +567,7 @@ function createLiveTrace(deps) {
       if (call.el && call.el.classList.contains("card")) { decorateWriteCard(call.el, resultStr); callWasEdit = true; }
     }
     // 写入类的成功结果不再画小行：修改区的调用卡上已回填 +N −M / 新建 N 行徽章，
-    // 再来一行 `↩ +30 −19` 与卡片完全重复（2026-10-08 用户反馈去掉）。
+    // 再来一行 `+30 −19` 与卡片完全重复（2026-10-08 用户反馈去掉）。
     // 失败/拒绝（error 信封）与非标准返回仍照旧画，保留可展开的详情。
     // 下面的 ✓ 摘要行状态更新不依赖结果行存在，照常执行。
     let earlyParsed = null;
@@ -576,7 +590,7 @@ function createLiveTrace(deps) {
     // 工具已返回：摘要行从"▶️ 正在命令 xxx"切换为"✓ 命令 xxx · 完成(0.4s)"并
     // 定格到下一次事件——而不是清空退回阶段文案。否则秒回的命令会让"正在→思考
     // 中→正在"来回横跳（闪烁来源）；"call+result 合并为一个连续状态"也符合直觉。
-    traceLast = `✓ ${TOOL_KIND[name] || name}${dur ? " " + dur.replace(" · ", "") : ""}`;
+    traceLast = `${TOOL_KIND[name] || name}${dur ? " " + dur.replace(" · ", "") : ""}`;
     traceLastAt = Date.now();
     traceCurrent = "";
     traceTick();
@@ -619,7 +633,7 @@ function createLiveTrace(deps) {
       d.className = "trace-nested";
       const s = document.createElement("summary");
       const idx = evt.index != null ? " " + (evt.index + 1) : "";
-      s.textContent = `🔍 子任务${idx}：${String(evt.task || "").slice(0, 60)}`;
+      setSummary(s, "bot", `子任务${idx}：${String(evt.task || "").slice(0, 60)}`);
       d.appendChild(s);
       subagentBox.appendChild(d);
       c = { card: d, lastCall: null };
@@ -638,7 +652,7 @@ function createLiveTrace(deps) {
   function applySubagentEvent(evt) {
     const c = subagentCardFor(evt);
     if (evt.kind === "round") {
-      traceLineInto(c.card, `🧠 第 ${evt.round != null ? evt.round : "?"} 轮`);
+      traceLineInto(c.card, `第 ${evt.round != null ? evt.round : "?"} 轮`);
     } else if (evt.kind === "tool_call") {
       const el = makeToolCallLine(evt.name, evt.arguments || "{}");
       c.card.appendChild(el);
@@ -647,8 +661,8 @@ function createLiveTrace(deps) {
       c.card.appendChild(makeToolResultLine(evt.name, evt.result || "{}"));
       c.lastCall = null;
     } else if (evt.kind === "done") {
-      traceLineInto(c.card, evt.ok ? `✅ 完成 · ${evt.rounds != null ? evt.rounds : "?"} 轮`
-                                   : `❌ ${evt.error || "失败"}`);
+      traceLineInto(c.card, evt.ok ? `完成 · ${evt.rounds != null ? evt.rounds : "?"} 轮`
+                                   : (evt.error || "失败"));
     }
   }
 
@@ -721,7 +735,7 @@ function createLiveTrace(deps) {
     g('notifyDesktop')("需要确认权限", `${evt.tool}：${summarize(evt.reason || "", 60)}`);
     const title = document.createElement("div");
     title.className = "perm-title";
-    title.textContent = `🔐 权限确认 · ${evt.tool}`;
+    title.textContent = `权限确认 · ${evt.tool}`;
     const reason = document.createElement("div");
     reason.className = "perm-reason";
     reason.textContent = "触发原因：" + (evt.reason || "该操作需要确认");

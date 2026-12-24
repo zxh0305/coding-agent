@@ -5,13 +5,21 @@
   <!-- viewport-fit=cover：让页面铺满 iPhone 刘海/圆角屏，配合 CSS 里的
        env(safe-area-inset-*) 内边距把输入框抬离底部横条 -->
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>🥟 豆沙包coding</title>
+  <title>豆沙包coding</title>
   <!-- 空 data: 图标：不给站点图标时浏览器会来要 /favicon.ico，控制台刷 404 噪音 -->
-  <link rel="icon" href="data:,">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%229%22%20fill%3D%22%23F3A98C%22/%3E%3Cpath%20d%3D%22M16%206.6c5.7%200%209.3%203.8%209.3%209%200%205.5-3.9%209.8-9.3%209.8s-9.3-4.3-9.3-9.8c0-5.2%203.6-9%209.3-9Z%22%20fill%3D%22%23C4674F%22/%3E%3Cpath%20d%3D%22M16%207.4c-1.5%201.3-2.4%202.8-2.6%204.7M16%207.4c1.5%201.3%202.4%202.8%202.6%204.7M9.3%2012.8c1.6.4%202.9%201.3%203.8%202.7M22.7%2012.8c-1.6.4-2.9%201.3-3.8%202.7%22%20stroke%3D%22%23FCE4D8%22%20stroke-width%3D%221.5%22%20stroke-linecap%3D%22round%22%20fill%3D%22none%22/%3E%3C/svg%3E">
 
   <!-- 设备模式判定：同步加载且排在样式表之前，首帧就带上 html[data-mode] -->
-  <script src="mode.js"></script>
-  <link rel="stylesheet" href="style.css?v=20261122-oneline-filter">
+  <script src="mode.js?v=20261224-r"></script>
+  <!-- 主题（浅色 / 深色 / 跟随系统）：同样同步加载且先于样式表生效，避免首帧闪色 -->
+  <meta name="color-scheme" content="light dark">
+  <script src="theme.js?v=20261224-r"></script>
+  <!-- 图标雪碧图（Lucide 子集）：必须早于首帧渲染挂到文档里，静态 <use href="#i-*"> 才有引用目标 -->
+  <script src="icons.js?v=20261224-r"></script>
+  <script>Icons.mount();</script>
+  <link rel="stylesheet" href="style.css?v=20261224-r">
+  <!-- 设计系统（2026-12 前端重做）：令牌层 + 组件视觉，必须加载在 style.css 之后 -->
+  <link rel="stylesheet" href="theme.css?v=20261224-r">
   <!-- highlight.js 主题（代码块高亮配色，配合 .md-pre 的深色底）。
        marked / DOMPurify / hljs 三个库 vendor 在 vendor/，任一缺失时
        app.js 自动降级为纯文本渲染（MD_READY 探测），页面不白屏。 -->
@@ -22,7 +30,7 @@
   <!-- 登录页：未登录时的唯一界面，登录/注册成功才进入对话页 -->
   <div id="login-page" class="login-page hidden">
     <div class="login-card">
-      <div class="login-brand">🥟 豆沙包coding</div>
+      <div class="login-brand"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#F3A98C"/><path d="M16 6.6c5.7 0 9.3 3.8 9.3 9 0 5.5-3.9 9.8-9.3 9.8s-9.3-4.3-9.3-9.8c0-5.2 3.6-9 9.3-9Z" fill="#C4674F"/><path d="M16 7.4c-1.5 1.3-2.4 2.8-2.6 4.7M16 7.4c1.5 1.3 2.4 2.8 2.6 4.7M9.3 12.8c1.6.4 2.9 1.3 3.8 2.7M22.7 12.8c-1.6.4-2.9 1.3-3.8 2.7" stroke="#FCE4D8" stroke-width="1.5" stroke-linecap="round" fill="none"/></svg><span>豆沙包coding</span></div>
       <p class="login-sub" id="login-tip">登录后开始使用；所有用户共用服务端配置的模型。</p>
       <label class="field">用户名
         <input id="login-user" autocomplete="username" placeholder="1-24 位字母/数字/中文">
@@ -34,7 +42,7 @@
       <button id="login-submit" class="primary login-submit">登录</button>
       <button id="login-mode" class="link-btn">没有账号？点此注册</button>
     </div>
-    <p class="login-foot">💾 任务与对话保存在本机 agent_data.db（SQLite），重启不丢</p>
+    <p class="login-foot"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-hard-drive"/></svg> 任务与对话保存在本机，重启不丢</p>
   </div>
 
   <div class="layout hidden" id="layout">
@@ -45,30 +53,30 @@
     <!-- 左侧：任务列表 + 配置 -->
     <aside class="sidebar">
       <div class="side-head">
-        <span class="brand">🥟 豆沙包coding</span>
-        <button id="new-task" class="new-task" title="新建任务">＋ 新任务</button>
-        <button id="side-collapse" class="side-collapse" title="收起侧栏">⇤</button>
+        <span class="brand"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#F3A98C"/><path d="M16 6.6c5.7 0 9.3 3.8 9.3 9 0 5.5-3.9 9.8-9.3 9.8s-9.3-4.3-9.3-9.8c0-5.2 3.6-9 9.3-9Z" fill="#C4674F"/><path d="M16 7.4c-1.5 1.3-2.4 2.8-2.6 4.7M16 7.4c1.5 1.3 2.4 2.8 2.6 4.7M9.3 12.8c1.6.4 2.9 1.3 3.8 2.7M22.7 12.8c-1.6.4-2.9 1.3-3.8 2.7" stroke="#FCE4D8" stroke-width="1.5" stroke-linecap="round" fill="none"/></svg><span>豆沙包coding</span></span>
+        <button id="new-task" class="new-task" type="button" title="新建任务"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg><span>新任务</span></button>
+        <button id="side-collapse" class="side-collapse" type="button" title="收起侧栏" aria-label="收起侧栏"><svg class="ico" aria-hidden="true"><use href="#i-panel-left"/></svg></button>
       </div>
       <div class="task-label">
         任务
         <button id="archive-btn" class="archive-btn" title="归档区">
-          🗄 归档<span id="archive-count" class="archive-count" hidden>0</span>
+          <svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-archive"/></svg><span>归档</span><span id="archive-count" class="archive-count" hidden>0</span>
         </button>
       </div>
       <!-- 会话过滤：纯客户端按标题过滤，⌘K/Ctrl+K 聚焦、Esc 清空。
            逻辑在 session_list.js（过滤生效期间禁用拖动，见那里的说明） -->
       <div class="task-filter">
-        <input id="task-filter" type="search" placeholder="🔍 过滤会话…" autocomplete="off"
+        <input id="task-filter" type="search" placeholder="搜索任务" autocomplete="off"
                title="按标题过滤会话（⌘K 聚焦 · Esc 清空）">
       </div>
       <ul id="task-list" class="task-list"></ul>
-      <button id="exp-open" class="new-task" type="button">实验与运行记录</button>
+      <button id="exp-open" class="new-task" type="button"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-flask-conical"/></svg><span>实验与运行记录</span></button>
 
       <!-- 左下角：头像 + 用户名，点击打开设置面板 -->
       <button id="user-btn" class="user-btn">
         <span id="user-avatar" class="user-avatar">牛</span>
         <span id="user-name" class="user-name">—</span>
-        <span class="user-caret">▴</span>
+        <span class="user-caret"><svg class="ico" aria-hidden="true"><use href="#i-chevrons-up-down"/></svg></span>
       </button>
     </aside>
     <!-- 侧栏右缘拖拽条：拖动改宽度（180~480px），窄屏媒体查询下隐藏 -->
@@ -84,25 +92,27 @@
            桌面版式一字不动；手机端才变成真正的 flex 一行（见 style.css 的 mobile 段）。 -->
       <div class="top-bar">
         <!-- 手机端唤出侧栏抽屉（任务列表）；桌面隐藏 -->
-        <button id="nav-toggle" class="nav-toggle" title="任务列表" aria-label="任务列表">☰</button>
+        <button id="nav-toggle" class="nav-toggle" title="任务列表" aria-label="任务列表"><svg class="ico" width="18" height="18" aria-hidden="true"><use href="#i-panel-left"/></svg></button>
         <div class="conversation-heading"><div class="conversation-title-row"><span id="conversation-title">新任务</span><button id="copy-session-id" class="copy-session-id" type="button" title="复制会话 ID" aria-label="复制会话 ID" disabled>会话 ID</button></div><span id="conversation-status" class="conversation-status" role="status" aria-live="polite">准备就绪</span></div>
         <button id="exp-open-mobile" class="chip" type="button">实验</button>
+        <!-- 右侧栏入口：标签页 + 启动器（文件 / 终端 / 审查，以及其余界面的统一入口） -->
+        <button id="side-toggle" class="git-chip" type="button" title="打开侧栏" aria-label="打开侧栏" aria-controls="side-pane" aria-expanded="false"><span class="git-chip-icon"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-panel-right"/></svg></span></button>
         <button id="git-chip" class="git-chip" title="查看当前项目文件夹的 Git 提交记录">
-          <span class="git-chip-icon">🌿</span>
+          <span class="git-chip-icon"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-git-branch"/></svg></span>
           <span id="git-chip-branch" class="git-chip-branch mono">Git</span>
         </button>
-        <button id="project-context-open" class="git-chip" type="button" title="项目设置：运行环境与项目规则" aria-label="项目设置" aria-haspopup="dialog" aria-controls="project-context-dialog"><span aria-hidden="true">⚙</span><span class="chip-label">项目设置</span></button>
+        <button id="project-context-open" class="git-chip" type="button" title="项目设置：运行环境与项目规则" aria-label="项目设置" aria-haspopup="dialog" aria-controls="project-context-dialog"><span aria-hidden="true"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-settings-2"/></svg></span><span class="chip-label">项目设置</span></button>
         <!-- 会话附件浮窗的入口：只看【已经上传落盘】的附件（用户视角的查看器），
              与工具栏的 📎（选本地文件、待发队列）是两回事，所以图标与位置都分开。
              "附件" 二字包在 .chip-label 里：手机顶栏太窄，只留 🗂 + 数字。 -->
         <button id="attach-chip" class="git-chip" title="查看本会话上传的附件文件">
-          <span class="git-chip-icon">🗂</span>
+          <span class="git-chip-icon"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-paperclip"/></svg></span>
           <span class="git-chip-branch mono"><span class="chip-label">附件 </span><span id="attach-count">0</span></span>
         </button>
         <!-- 任务清单入口：仅当前会话存在清单时显示；徽标 = 未完成数，全部
              完成时变 ✅。浮窗只读，实时随 todo_update 更新，不随回合结束消失 -->
         <button id="todo-chip" class="git-chip hidden" title="查看本会话的任务清单">
-          <span class="git-chip-icon">📋</span>
+          <span class="git-chip-icon"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-list-checks"/></svg></span>
           <span id="todo-badge" class="todo-badge mono">0</span>
         </button>
       </div>
@@ -111,12 +121,12 @@
       <div id="msg-rail" class="msg-rail hidden"></div>
       <!-- 回到底部：用户上滚看历史时出现（ZCode timelineScrollAnchor 的
            shouldShowBackToBottom）；贴底跟随本来就有，这里补的是"召回"入口 -->
-      <button id="back-bottom" class="back-bottom hidden" title="回到底部">↓ 最新</button>
+      <button id="back-bottom" class="back-bottom hidden" title="回到底部"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-arrow-down"/></svg> 最新</button>
 
       <div class="composer">
         <!-- 回退编辑横幅：✏️ 点击用户气泡后出现，发送即截断该轮及其后 -->
         <div id="edit-banner" class="edit-banner hidden">
-          <span>✏️ 正在回退编辑这一轮——发送后将删除该轮及其后的消息（附件需重新添加）</span>
+          <span><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-pencil"/></svg> 正在回退编辑这一轮——发送后将删除该轮及其后的消息（附件需重新添加）</span>
           <button id="edit-cancel" type="button">取消</button>
         </div>
         <div id="skill-tray" class="skill-tray hidden"></div>
@@ -127,22 +137,23 @@
         <div id="skill-favorites" class="skill-favorites hidden" aria-label="收藏的技能"></div>
         <div class="toolbar">
           <div class="toolbar-tools" aria-label="对话工具">
-          <button id="attach-btn" class="chip" title="添加图片或文本文件">📎</button>
+          <button id="attach-btn" class="chip" type="button" title="添加图片或文本文件" aria-label="添加附件"><svg class="ico" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
+          <button id="folder-btn" class="chip" type="button" title="附带文件夹（路径引用，不打包上传，Agent 直接读本机目录）" aria-label="附带文件夹"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg></button>
           <input type="file" id="file-input" multiple hidden
                  accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.py,.js,.ts,.jsx,.tsx,.json,.yaml,.yml,.html,.css,.csv,.log,.xml,.sh,.sql,.java,.c,.cpp,.go,.rs">
-          <button id="perm-chip" class="chip" title="权限模式：只读 = 写入和命令逐次确认；确认 = 高危操作才确认；完全访问 = 全部放行">🛡 <span id="perm-label">确认</span></button>
-          <button id="ws-pick" class="chip" title="选择工作区文件夹">📁 <span id="ws-short">工作区</span></button>
-          <button id="docs-chip" class="chip" title="查看本会话生成的文档">📄 文档 <span id="docs-count">0</span></button>
-          <button id="skills-chip" class="chip" type="button" aria-haspopup="dialog" aria-expanded="false">✦ 技能 <span id="skills-count"></span></button>
-          <button id="memory-chip" class="chip" title="查看与管理记忆（个人 / 项目两层）">🧠 记忆</button>
+          <button id="perm-chip" class="chip" title="权限模式：只读 = 写入和命令逐次确认；确认 = 高危操作才确认；完全访问 = 全部放行"><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span id="perm-label">确认</span></button>
+          <button id="ws-pick" class="chip" type="button" title="选择工作区文件夹"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg><span id="ws-short">工作区</span></button>
+          <button id="docs-chip" class="chip" type="button" title="查看本会话生成的文档"><svg class="ico" aria-hidden="true"><use href="#i-file-text"/></svg><span class="chip-label">文档</span> <span id="docs-count">0</span></button>
+          <button id="skills-chip" class="chip" type="button" aria-haspopup="dialog" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-sparkles"/></svg><span class="chip-label">技能</span> <span id="skills-count"></span></button>
+          <button id="memory-chip" class="chip" type="button" title="查看与管理记忆（个人 / 项目两层）"><svg class="ico" aria-hidden="true"><use href="#i-brain"/></svg><span class="chip-label">记忆</span></button>
           <!-- 🌐 浏览器栏入口：**唯一**入口。面板不再自动弹出（会遮挡对话区、打断工作），
                想看 agent 在网页上做了什么就点这里。默认隐藏——agent 没开浏览器时
                不占按钮栏位置（灰按钮点了没反应，只会让输入框显得拥挤）。 -->
-          <button id="browser-chip" class="chip" hidden disabled title="查看 agent 的内置浏览器画面">🌐 浏览器</button>
+          <button id="browser-chip" class="chip" hidden disabled title="查看 agent 的内置浏览器画面"><svg class="ico" aria-hidden="true"><use href="#i-globe"/></svg><span class="chip-label">浏览器</span></button>
           <!-- 🔔 桌面通知开关：默认不渲染。功能保留（notifyDesktop 仍生效，本地存了
                notify_desktop=1 的人照旧收到通知），只是不再占按钮栏。 -->
-          <button id="bell-chip" class="chip" hidden title="桌面通知">🔕</button>
-          <button id="model-chip" class="chip" title="切换模型 / 管理模型">⚙️ <span id="model-label">模型</span></button>
+          <button id="bell-chip" class="chip" hidden title="桌面通知"><svg class="ico" aria-hidden="true"><use href="#i-bell"/></svg></button>
+          <button id="model-chip" class="chip" type="button" title="切换模型 / 管理模型"><svg class="ico" aria-hidden="true"><use href="#i-cpu"/></svg><span id="model-label">模型</span></button>
           </div>
           <button id="send" class="primary send-btn">发送</button>
         </div>
@@ -150,9 +161,9 @@
         <!-- harness 式状态条：进行中显示，空闲/无数据隐藏。
              三段可点，各自弹出详情卡；数据源 = usage / done 事件。 -->
         <div id="stat-bar" class="stat-bar hidden">
-          <button class="stat-seg" id="stat-seg-run" title="查看会话统计"><span class="stat-ico">⏱</span><span id="stat-run-label">—</span></button>
-          <button class="stat-seg" id="stat-seg-tok" title="查看 Token 用量"><span class="stat-ico">🗜</span><span id="stat-tok-label">—</span></button>
-          <button class="stat-seg" id="stat-seg-ctx" title="查看上下文容量"><span class="stat-ico">◔</span><span id="stat-ctx-label">—</span></button>
+          <button class="stat-seg" id="stat-seg-run" title="查看会话统计"><span class="stat-ico"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-timer"/></svg></span><span id="stat-run-label">—</span></button>
+          <button class="stat-seg" id="stat-seg-tok" title="查看 Token 用量"><span class="stat-ico"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-coins"/></svg></span><span id="stat-tok-label">—</span></button>
+          <button class="stat-seg" id="stat-seg-ctx" title="查看上下文容量"><span class="stat-ico"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-circle-dashed"/></svg></span><span id="stat-ctx-label">—</span></button>
         </div>
       </div>
     </main>
@@ -162,18 +173,18 @@
     <aside id="docs-panel" class="docs-panel hidden">
       <div id="docs-resizer" class="docs-resizer" title="拖动调整宽度"></div>
       <div class="docs-head">
-        <b>📄 文档</b>
+        <b><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-file-text"/></svg> 文档</b>
         <div class="docs-actions">
-          <button id="docs-copy" class="docs-act" title="复制当前文档（可粘贴为文件）" disabled>📋</button>
-          <button id="docs-download" class="docs-act" title="下载当前文档（.md）" disabled>⬇</button>
+          <button id="docs-copy" class="docs-act" title="复制当前文档（可粘贴为文件）" disabled><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-copy"/></svg></button>
+          <button id="docs-download" class="docs-act" title="下载当前文档（.md）" disabled><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-download"/></svg></button>
         </div>
-        <button id="docs-close" class="docs-x" title="关闭">✕</button>
+        <button id="docs-close" class="docs-x" title="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button>
       </div>
       <div class="docs-body">
         <div class="docs-side">
           <div class="docs-side-head">
             <span class="docs-side-title">目录</span>
-            <button id="docs-toggle" class="docs-toggle" title="收起文档列表">⇤</button>
+            <button id="docs-toggle" class="docs-toggle" title="收起文档列表"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-panel-left-close"/></svg></button>
           </div>
           <ul id="docs-list" class="docs-list"></ul>
         </div>
@@ -186,8 +197,8 @@
     <aside id="browser-panel" class="docs-panel browser-panel hidden">
       <div id="browser-resizer" class="docs-resizer" title="拖动调整宽度"></div>
       <div class="docs-head">
-        <b>🌐 浏览器</b>
-        <button id="browser-close" class="docs-x" title="关闭">✕</button>
+        <b><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-globe"/></svg> 浏览器</b>
+        <button id="browser-close" class="docs-x" title="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button>
       </div>
       <div class="browser-meta">
         <span id="browser-url" class="browser-url">—</span>
@@ -199,7 +210,7 @@
           <p>页面在运行此服务的电脑上打开，你和 Agent 共用同一个窗口。</p>
           <form id="browser-navigate"><input id="browser-address" type="url" placeholder="http://localhost:3000" aria-label="浏览器地址"><button type="submit">打开</button></form>
           <div class="browser-controls">
-            <button data-browser-action="back" title="后退">←</button><button data-browser-action="forward" title="前进">→</button><button data-browser-action="reload">刷新</button>
+            <button data-browser-action="back" title="后退" aria-label="后退"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-arrow-left"/></svg></button><button data-browser-action="forward" title="前进" aria-label="前进"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-arrow-right"/></svg></button><button data-browser-action="reload" title="刷新"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-refresh-cw"/></svg> 刷新</button>
           </div>
           <p id="browser-status" role="status">尚未打开浏览器</p>
           <div class="browser-controls"><button data-browser-action="takeover">打开窗口并接管</button><button data-browser-action="release">交回 Agent</button><button data-browser-action="close">结束浏览器</button></div>
@@ -218,7 +229,7 @@
     <div id="model-pop-hint" class="model-pop-hint"></div>
     <div id="model-pop-list"></div>
     <div class="model-pop-foot">
-      <button id="manage-models" class="link-btn">⚙️ 管理模型</button>
+      <button id="manage-models" class="link-btn"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-settings-2"/></svg> 管理模型</button>
     </div>
   </div>
 
@@ -257,13 +268,13 @@
       <div class="prov-head">
         <b>模型设置</b>
         <span class="hint">管理自定义模型供应商，配置后可在聊天时选择使用。</span>
-        <button id="prov-close" class="t-del big">✕</button>
+        <button id="prov-close" class="t-del big"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button>
       </div>
       <div class="prov-body">
         <div class="prov-left">
           <ul id="prov-list" class="prov-list"></ul>
-          <button id="prov-add" class="add-row">＋ 添加供应商</button>
-          <button id="prov-usage" class="add-row">📊 模型用量</button>
+          <button id="prov-add" class="add-row"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-plus"/></svg> 添加供应商</button>
+          <button id="prov-usage" class="add-row"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-chart-column"/></svg> 模型用量</button>
         </div>
         <!-- 用量视图：与供应商编辑器互斥显示（同一块右侧区域） -->
         <div id="usage-view" class="prov-right usage-view hidden">
@@ -311,7 +322,7 @@
             <input type="password" id="p-key" autocomplete="off" placeholder="留空保持已保存的 Key 不变">
           </label>
           <div class="prov-actions">
-            <button id="p-test">🔌 测试链接</button>
+            <button id="p-test"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-plug"/></svg> 测试链接</button>
             <span id="p-test-result" class="status"></span>
             <span class="grow"></span>
             <button id="p-delete" class="danger-btn">删除供应商</button>
@@ -326,7 +337,7 @@
   </div>
 
   <dialog id="project-context-dialog" class="project-context-dialog" aria-labelledby="project-context-title">
-    <header><div><h2 id="project-context-title">项目设置</h2><p>运行环境与自动加载的项目规则</p></div><button id="project-context-close" type="button" aria-label="关闭项目设置">×</button></header>
+    <header><div><h2 id="project-context-title">项目设置</h2><p>运行环境与自动加载的项目规则</p></div><button id="project-context-close" type="button" aria-label="关闭项目设置"><svg class="ico" width="16" height="16" aria-hidden="true"><use href="#i-x"/></svg></button></header>
     <p id="project-context-status" role="status"></p>
     <div id="project-context-body"></div>
     <footer>设置按项目保存，日常对话无需重复配置。</footer>
@@ -338,13 +349,13 @@
       <div class="m-head">
         <div class="m-title-wrap">
           <h3 id="m-title">选择工作区文件夹</h3>
-          <span class="m-sub">Agent 将在此文件夹内读写文件、执行命令</span>
+          <span id="m-sub" class="m-sub">Agent 将在此文件夹内读写文件、执行命令</span>
         </div>
-        <button id="m-close" class="m-close" title="关闭（Esc）" aria-label="关闭">✕</button>
+        <button id="m-close" class="m-close" title="关闭（Esc）" aria-label="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button>
       </div>
 
       <div class="m-cwd">
-        <span class="m-cwd-icon" aria-hidden="true">📍</span>
+        <span class="m-cwd-icon" aria-hidden="true"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-map-pin"/></svg></span>
         <span class="m-cwd-label">当前位置</span>
         <span id="m-path" class="m-path mono"></span>
       </div>
@@ -355,8 +366,8 @@
         <button id="m-skip" class="m-skip" title="不绑定具体项目，新任务放进「其他」分组">不绑定项目（放进其他）</button>
         <span class="grow"></span>
         <div class="m-nav">
-          <button id="m-up" class="m-btn">← 上级</button>
-          <button id="m-home" class="m-btn">🏠 主目录</button>
+          <button id="m-up" class="m-btn"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-corner-left-up"/></svg> 上级</button>
+          <button id="m-home" class="m-btn"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-house"/></svg> 主目录</button>
         </div>
         <div class="m-decide">
           <button id="m-cancel" class="m-btn">取消</button>
@@ -364,7 +375,7 @@
         </div>
       </div>
 
-      <p class="m-warn"><span aria-hidden="true">⚠️</span> Agent 将获得该文件夹内完整的读写与命令执行权限，请勿选择系统目录。</p>
+      <p id="m-warn" class="m-warn"><span aria-hidden="true" class="warn-ico"><svg class="ico" width="14" height="14"><use href="#i-triangle-alert"/></svg></span> Agent 将获得该文件夹内完整的读写与命令执行权限，请勿选择系统目录。</p>
     </div>
   </div>
 
@@ -381,10 +392,16 @@
     <div class="up-row"><span>当前模型</span><b id="up-model" class="mono">—</b></div>
     <div class="up-row"><span>供应商</span><b id="up-provider">—</b></div>
     <div class="up-row"><span>上下文窗口</span><b id="up-window" class="mono">—</b></div>
-    <button id="up-manage" class="up-btn">⚙️ 管理模型</button>
+    <button id="up-manage" class="up-btn"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-settings-2"/></svg> 管理模型</button>
+    <div class="up-sec">外观</div>
+    <div class="up-theme" role="radiogroup" aria-label="界面主题">
+      <button type="button" class="up-theme-opt" data-theme-mode="light" role="radio"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-sun"/></svg>浅色</button>
+      <button type="button" class="up-theme-opt" data-theme-mode="dark" role="radio"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-moon"/></svg>深色</button>
+      <button type="button" class="up-theme-opt" data-theme-mode="system" role="radio"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-monitor"/></svg>跟随系统</button>
+    </div>
     <div class="up-sec">数据</div>
     <p class="hint up-hint">任务与对话保存在本机 agent_data.db（SQLite），重启不丢。</p>
-    <button id="pop-logout" class="up-btn danger">⎋ 退出登录</button>
+    <button id="pop-logout" class="up-btn danger"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-log-out"/></svg> 退出登录</button>
   </div>
 
   <!-- 记忆面板：两层记忆的查看/编辑/删除/换层。
@@ -392,16 +409,16 @@
        互斥与宽度两套账；记忆是低频操作，浮层更省事也更好关。 -->
   <div id="memory-pop" class="memory-pop hidden">
     <div class="mp-head">
-      <b>🧠 记忆</b>
+      <b><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-brain"/></svg> 记忆</b>
       <span id="mp-hint" class="hint"></span>
-      <button id="memory-close" class="docs-x" title="关闭">✕</button>
+      <button id="memory-close" class="docs-x" title="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
     <div class="mp-tabs">
       <button class="mp-tab active" data-layer="personal">
-        👤 个人记忆 <span id="mp-count-personal" class="mp-count">0</span>
+        <svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-user"/></svg> 个人记忆 <span id="mp-count-personal" class="mp-count">0</span>
       </button>
       <button class="mp-tab" data-layer="project">
-        📁 项目记忆 <span id="mp-count-project" class="mp-count">0</span>
+        <svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-folder"/></svg> 项目记忆 <span id="mp-count-project" class="mp-count">0</span>
       </button>
     </div>
     <p id="mp-desc" class="mp-desc"></p>
@@ -429,25 +446,25 @@
       </div>
     </div>
     <div class="mp-foot">
-      <button id="mp-new" class="mp-btn">＋ 新建</button>
+      <button id="mp-new" class="mp-btn"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-plus"/></svg> 新建</button>
       <span class="hint">改动立即生效，下一轮对话即被模型看到</span>
     </div>
   </div>
 
   <!-- 权限模式气泡：四选，按工作区记忆 -->
   <div id="perm-pop" class="ctx-pop hidden">
-    <div class="perm-row" data-mode="readonly"><b>🔍 只读</b><span class="hint">看代码可以，写文件与执行命令每一步都先确认</span></div>
-    <div class="perm-row" data-mode="restricted"><b>🧷 受限</b><span class="hint">命令走白名单：查看/搜索/git 只读自动放行，名单外先确认</span></div>
-    <div class="perm-row" data-mode="confirm"><b>🛡 确认</b><span class="hint">日常操作自动放行，删除/推送等高危操作先确认</span></div>
-    <div class="perm-row" data-mode="yolo"><b>⚡ 完全访问</b><span class="hint">全部放行，不再弹确认卡（工作区外的路径仍拒绝）</span></div>
+    <div class="perm-row" data-mode="readonly"><b><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-eye"/></svg> 只读</b><span class="hint">看代码可以，写文件与执行命令每一步都先确认</span></div>
+    <div class="perm-row" data-mode="restricted"><b><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-shield-check"/></svg> 受限</b><span class="hint">命令走白名单：查看/搜索/git 只读自动放行，名单外先确认</span></div>
+    <div class="perm-row" data-mode="confirm"><b><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-shield-alert"/></svg> 确认</b><span class="hint">日常操作自动放行，删除/推送等高危操作先确认</span></div>
+    <div class="perm-row" data-mode="yolo"><b><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-zap"/></svg> 完全访问</b><span class="hint">全部放行，不再弹确认卡（工作区外的路径仍拒绝）</span></div>
   </div>
 
   <!-- Git 提交记录浮窗：右上角触发，列表 ↔ 详情两级 -->
   <div id="git-pop" class="git-pop hidden">
     <div class="git-head">
-      <b>🌿 提交记录</b>
+      <b><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-git-branch"/></svg> 提交记录</b>
       <button id="git-branch" class="git-branch mono" title="点击切换分支"></button>
-      <button id="git-close" class="git-x" title="关闭">✕</button>
+      <button id="git-close" class="git-x" title="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
     <!-- 这个列表读的是「当前任务绑定的项目文件夹」里的仓库，不是服务进程的
          cwd——多个任务各自绑不同项目时，这里显示的是当前任务那个 -->
@@ -473,9 +490,9 @@
       <button id="attach-list-toggle" class="icon-btn" title="收起文件列表">
         <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
-      <b>🗂 会话附件</b>
+      <b><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-paperclip"/></svg> 会话附件</b>
       <span id="attach-scope" class="attach-scope"></span>
-      <button id="attach-close" class="icon-btn" title="关闭">✕</button>
+      <button id="attach-close" class="icon-btn" title="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
     <div class="attach-body">
       <ul id="attach-list" class="attach-list"></ul>
@@ -488,8 +505,8 @@
        数据随会话持久化（重进会话仍在），任务全部完成后显示完成态不自动消失 -->
   <div id="todo-pop" class="todo-pop hidden">
     <div class="attach-head">
-      <b id="todo-pop-title">📋 任务清单</b>
-      <button id="todo-close" class="git-x" title="关闭">✕</button>
+      <b id="todo-pop-title"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-list-checks"/></svg> 任务清单</b>
+      <button id="todo-close" class="git-x" title="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
     <div id="todo-pop-body" class="todo-pop-body"></div>
     <!-- 状态条常驻底部（不随清单滚动）：进度条 + 计数 + 当前进行中任务（带旋转指示） -->
@@ -499,18 +516,18 @@
   <!-- 归档区浮窗：已归档任务的清单；只有这里提供"恢复 / 删除（二次确认弹窗）" -->
   <div id="archive-pop" class="archive-pop hidden">
     <div class="attach-head">
-      <b>🗄 归档区</b>
+      <b><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-archive"/></svg> 归档区</b>
       <span id="archive-scope" class="attach-scope"></span>
       <button id="archive-batch" class="arch-manage-btn" title="批量恢复 / 删除">管理</button>
-      <button id="archive-close" class="git-x" title="关闭">✕</button>
+      <button id="archive-close" class="git-x" title="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
     <ul id="archive-list" class="archive-list"></ul>
     <!-- 批量操作条：仅"管理"模式下出现；恢复直接执行，删除仍走确认弹窗 -->
     <div id="archive-batch-bar" class="archive-batch-bar hidden">
       <span id="archive-batch-count" class="ab-count">已选 0</span>
       <button id="archive-batch-all" class="ab-btn">全选</button>
-      <button id="archive-batch-restore" class="ab-btn">↩ 恢复</button>
-      <button id="archive-batch-del" class="ab-btn danger">🗑 删除</button>
+      <button id="archive-batch-restore" class="ab-btn"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-undo-2"/></svg> 恢复</button>
+      <button id="archive-batch-del" class="ab-btn danger"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-trash-2"/></svg> 删除</button>
       <button id="archive-batch-cancel" class="ab-btn">取消</button>
     </div>
   </div>
@@ -570,22 +587,22 @@
     </div>
   </section>
   <div id="message-skill-popover" class="message-skill-popover" popover="auto" role="dialog" aria-labelledby="message-skill-name">
-    <header><div><p>本条消息使用的技能</p><h3 id="message-skill-name"></h3></div><button id="message-skill-close" type="button" aria-label="关闭技能详情">✕</button></header>
+    <header><div><p>本条消息使用的技能</p><h3 id="message-skill-name"></h3></div><button id="message-skill-close" type="button" aria-label="关闭技能详情"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button></header>
     <div class="message-skill-meta">发送时的版本 <code id="message-skill-version"></code></div>
     <pre id="message-skill-body" tabindex="0" aria-label="发送时的技能指令"></pre>
     <footer><span id="message-skill-status" role="status"></span><button id="message-skill-retry" type="button" hidden>重试加载</button><button id="message-skill-copy" type="button" disabled>复制指令</button></footer>
   </div>
   <div id="skill-picker" class="skill-picker" popover="auto" role="dialog" aria-label="选择技能">
-    <header><strong>选择技能</strong><button id="sp-close" type="button" aria-label="关闭技能选择">✕</button></header>
+    <header><strong>选择技能</strong><button id="sp-close" type="button" aria-label="关闭技能选择"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button></header>
     <input id="sp-search" placeholder="搜索技能…（也可在输入框输入 $）" aria-label="搜索技能">
     <div id="sp-list"></div><div id="sp-detail" hidden></div>
-    <footer><button id="sp-new" type="button">＋ 新建技能</button><button id="sp-manage" type="button">管理技能 →</button></footer>
+    <footer><button id="sp-new" type="button"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-plus"/></svg> 新建技能</button><button id="sp-manage" type="button">管理技能 <svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-arrow-right"/></svg></button></footer>
     <p id="sp-status" role="status"></p>
   </div>
   <dialog id="skills-dialog" class="skills-dialog" aria-labelledby="skills-title">
-    <header class="sk-head"><div><h2 id="skills-title">✦ 我的技能</h2><p>把常用的工作方法保存下来，选择后随下一条消息使用。</p></div><button id="sk-close" type="button" aria-label="关闭">✕</button></header>
+    <header class="sk-head"><div><h2 id="skills-title"><svg class="ico" width="16" height="16" aria-hidden="true"><use href="#i-sparkles"/></svg> 我的技能</h2><p>把常用的工作方法保存下来，选择后随下一条消息使用。</p></div><button id="sk-close" type="button" aria-label="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button></header>
     <div class="sk-layout">
-      <aside class="sk-side"><div class="sk-actions"><button id="sk-new" type="button">＋ 新建</button><button id="sk-import" type="button">导入 .md</button><input id="sk-file" type="file" accept=".md,text/markdown,text/plain" hidden></div><input id="sk-search" placeholder="搜索技能…" aria-label="搜索技能"><div id="sk-list"></div></aside>
+      <aside class="sk-side"><div class="sk-actions"><button id="sk-new" type="button"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-plus"/></svg> 新建</button><button id="sk-import" type="button"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-upload"/></svg> 导入 .md</button><input id="sk-file" type="file" accept=".md,text/markdown,text/plain" hidden></div><input id="sk-search" placeholder="搜索技能…" aria-label="搜索技能"><div id="sk-list"></div></aside>
       <section class="sk-editor"><div id="sk-empty"><h3>让常用方法随手可用</h3><p>新建一个技能，写下希望助手遵循的步骤、输出格式和注意事项。也可以导入已有的 SKILL.md。</p><button id="sk-example" type="button">从“代码审查”示例开始</button></div>
         <form id="sk-form" hidden><label>保存位置 <select id="sk-source"><option value="project">当前项目</option><option value="personal">个人通用</option></select></label><label>名称 <input id="sk-name" required maxlength="100" placeholder="例如 代码审查"></label><label>简介 <input id="sk-desc" maxlength="500" placeholder="什么时候使用这个技能"></label><details id="sk-advanced"><summary>高级选项</summary><label>标识（留空自动生成）<input id="sk-id" maxlength="64" placeholder="自动生成" pattern="[a-z0-9][a-z0-9-]{0,63}"></label></details><label class="sk-body-label">技能指令 <textarea id="sk-body" required spellcheck="false" placeholder="描述执行步骤、输出要求和注意事项…"></textarea></label><div class="sk-actions"><button type="submit" class="primary">保存</button><button id="sk-select" type="button">保存并使用</button><span class="grow"></span><button id="sk-delete" type="button">删除</button></div></form>
         <p id="sk-status" role="status"></p>
@@ -600,45 +617,46 @@
   <script src="vendor/marked.min.js"></script>
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/highlight.min.js"></script>
-  <script src="md.js"></script>
+  <script src="md.js?v=20261224-r"></script>
   <!-- 卡住自证：静默超阈值时把状态条换成「仍在等待 N 秒」（纯展示，有单测） -->
-  <script src="stall_watch.js"></script>
+  <script src="stall_watch.js?v=20261224-r"></script>
   <!-- R2 拆文件（第 1 步）：从 app.js 搬出的四个模块。都导出 create* 工厂，
        app.js 在 DOMContentLoaded 时调用它们并把结果挂回同名全局。
        这里用**经典脚本**（不是 type="module"）：模块里没有 import/export，
        且 app.js 目前仍是经典脚本，混用两种脚本类型会引入时序差异。 -->
-  <script src="auth.js"></script>
-  <script src="sidebar_prefs.js"></script>
-  <script src="session_list_model.js"></script>
-  <script src="session_list.js?v=20261122-oneline-filter"></script>
-  <script src="turn_snapshot.js"></script>
-  <script src="trace_status.js"></script>
-  <script src="stream_buffer.js"></script>
-  <script src="live_trace.js"></script>
-  <script src="stall_runtime.js"></script>
-  <script src="device_mode.js"></script>
-  <script src="drafts.js"></script>
-  <script src="bubble_actions.js"></script>
-  <script src="blocks.js"></script>
-  <script src="render_blocks.js"></script>
+  <script src="auth.js?v=20261224-r"></script>
+  <script src="sidebar_prefs.js?v=20261224-r"></script>
+  <script src="session_list_model.js?v=20261224-r"></script>
+  <script src="session_list.js?v=20261224-r"></script>
+  <script src="turn_snapshot.js?v=20261224-r"></script>
+  <script src="trace_status.js?v=20261224-r"></script>
+  <script src="stream_buffer.js?v=20261224-r"></script>
+  <script src="live_trace.js?v=20261224-r"></script>
+  <script src="stall_runtime.js?v=20261224-r"></script>
+  <script src="device_mode.js?v=20261224-r"></script>
+  <script src="drafts.js?v=20261224-r"></script>
+  <script src="bubble_actions.js?v=20261224-r"></script>
+  <script src="blocks.js?v=20261224-r"></script>
+  <script src="render_blocks.js?v=20261224-r"></script>
   <!-- 回合状态机与排队队列的纯逻辑（有单测：queue_state.test.mjs）。
        与 blocks.js / render_blocks.js 同属"纯模块 + 单测"三层：数据→结构、
        结构→DOM、状态→动作。必须排在 app.js 之前。 -->
-  <script src="outbox.js"></script>
-  <script src="queue_state.js"></script>
-  <script src="memory_view.js"></script>
-  <script src="turn_checks.js"></script>
-  <script src="image_editor.js"></script>
-  <script src="server_queue.js"></script>
-  <script src="conversation_inputs.js"></script>
-  <script src="app.js?v=20261122-oneline-filter"></script>
-  <script src="skills_state.js"></script>
-  <script src="skills_view.js"></script>
-  <script src="project_context_view.js"></script>
-  <script src="experiments_view.js"></script>
-  <script src="experiments.js"></script>
-<script src="sql_completion.js"></script>
-<script src="sql_completion_ui.js"></script>
-<script src="databases.js"></script>
+  <script src="outbox.js?v=20261224-r"></script>
+  <script src="queue_state.js?v=20261224-r"></script>
+  <script src="memory_view.js?v=20261224-r"></script>
+  <script src="turn_checks.js?v=20261224-r"></script>
+  <script src="image_editor.js?v=20261224-r"></script>
+  <script src="server_queue.js?v=20261224-r"></script>
+  <script src="conversation_inputs.js?v=20261224-r"></script>
+  <script src="app.js?v=20261224-r"></script>
+  <script src="skills_state.js?v=20261224-r"></script>
+  <script src="skills_view.js?v=20261224-r"></script>
+  <script src="project_context_view.js?v=20261224-r"></script>
+  <script src="experiments_view.js?v=20261224-r"></script>
+  <script src="experiments.js?v=20261224-r"></script>
+<script src="sql_completion.js?v=20261224-r"></script>
+<script src="sql_completion_ui.js?v=20261224-r"></script>
+<script src="databases.js?v=20261224-r"></script>
+<script src="side_pane.js?v=20261224-r"></script>
 </body>
 </html>

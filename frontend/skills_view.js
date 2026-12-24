@@ -3,6 +3,9 @@
   const el = id => document.getElementById(id);
   const dialog = el('skills-dialog'), picker = el('skill-picker');
   const state = window.SkillState;
+  // 图标走 Lucide 雪碧图（icons.js 先加载）；不可用时为空串，文本仍照常显示
+  const ico = (name, size) => (typeof Icons !== 'undefined' && Icons.svg && Icons.has(name) ? Icons.svg(name, size) : '');
+  const icoText = (name, text, size) => ico(name, size) + '<span>' + esc(text) + '</span>';
   let catalog = [], selected = [], favorites = [], editing = null, dirty = false;
   let owner = who, epoch = 0, detailId = null, completion = null, activeIndex = -1;
   let context = null, request = 0, editVersion = null;
@@ -96,8 +99,11 @@
       const tag = document.createElement('span'); tag.className = 'skill-tag';
       const fresh = catalog.find(x => x.id === s.id);
       const changed = fresh && fresh.version !== s.version;
-      tag.append(button(`✦ ${s.name || s.id}${s.fromDefault ? ' · 项目默认' : s.scope === 'session' ? ' · 本会话' : ' · 本次'}${changed ? ' · 有更新' : ''}`, () => openDetail(s.id)),
-        button('×', () => setSelection(selected.filter(x => x.id !== s.id)), `取消选择 ${s.name || s.id}`));
+      const open = button('', () => openDetail(s.id));
+      open.innerHTML = icoText('sparkles', `${s.name || s.id}${s.fromDefault ? ' · 项目默认' : s.scope === 'session' ? ' · 本会话' : ' · 本次'}${changed ? ' · 有更新' : ''}`, 13);
+      const remove = button('', () => setSelection(selected.filter(x => x.id !== s.id)), `取消选择 ${s.name || s.id}`);
+      remove.innerHTML = ico('x', 12); remove.classList.add('skill-tag-remove');
+      tag.append(open, remove);
       tray.append(tag);
     }
     el('skills-count').textContent = selected.length || '';
@@ -112,20 +118,22 @@
     // 收起态：只剩一个「常用」小按钮，点开才展开常用技能列表。
     // 之前常驻一整行，把输入框区域顶得很挤；需要时才展开。
     const expanded = box.dataset.expanded === '1';
-    const toggleBtn = button(expanded ? '常用 ▾' : '常用 ▸', () => {
+    const toggleBtn = button('', () => {
       box.dataset.expanded = expanded ? '' : '1';
       renderFavorites();
     });
+    toggleBtn.innerHTML = icoText(expanded ? 'chevron-down' : 'chevron-right', '常用', 13);
     toggleBtn.setAttribute('aria-expanded', String(expanded));
     toggleBtn.title = '常用技能';
     box.append(toggleBtn);
     if (!expanded) return;
     for (const s of items.slice(0, 3)) {
       const chosen = selected.some(x => x.id === s.id);
-      const b = button(`${chosen ? '✓' : '✦'} ${s.name}`, () => toggle(s));
+      const b = button('', () => toggle(s));
+      b.innerHTML = icoText(chosen ? 'check' : 'sparkles', s.name, 13);
       b.setAttribute('aria-pressed', String(chosen)); b.title = s.description || s.name; box.append(b);
     }
-    if (items.length > 3) box.append(button(`更多 ${items.length - 3} →`, () => openPicker()));
+    if (items.length > 3) { const more = button('', () => openPicker()); more.innerHTML = icoText('chevron-right', `更多 ${items.length - 3}`, 13); box.append(more); }
   }
   async function refresh() {
     const stamp = epoch, user = who, seq = ++request;
@@ -219,10 +227,11 @@
       const row = document.createElement('div'); row.className = 'sp-row';
       const chosen = selected.some(x => x.id === s.id);
       const pick = button('', () => toggle(s)); pick.className = 'sp-pick'; pick.setAttribute('aria-pressed', String(chosen));
-      const title = document.createElement('strong'); title.textContent = `${chosen ? '✓' : '○'} ${s.name}`;
+      const title = document.createElement('strong'); title.innerHTML = icoText(chosen ? 'circle-check' : 'circle', s.name, 14);
       const desc = document.createElement('span'); desc.textContent = s.description || s.slug; pick.append(title, desc);
       const star = favoriteButton(s); star.classList.add('sp-star');
-      row.append(pick, star, button('⋯', () => openDetail(s.id), `查看 ${s.name} 的选项`)); list.append(row);
+      const detail = button('', () => openDetail(s.id), `查看 ${s.name} 的选项`); detail.innerHTML = ico('ellipsis', 16); detail.classList.add('sp-detail');
+      row.append(pick, star, detail); list.append(row);
     });
     positionPicker();
   }
@@ -242,7 +251,8 @@
     const box = el('sp-detail');
     const chosen = selected.find(s => s.id === detailId), fresh = catalog.find(s => s.id === detailId), s = chosen || fresh;
     if (!s) { detailId = null; renderPicker(); return; }
-    const back = button('← 全部技能', () => { detailId = null; renderPicker(); el('sp-search').focus(); });
+    const back = button('', () => { detailId = null; renderPicker(); el('sp-search').focus(); });
+    back.innerHTML = icoText('arrow-left', '全部技能', 14);
     back.className = 'sp-back'; box.append(back);
     const title = document.createElement('h3'); title.textContent = s.name || s.id; box.append(title);
     const field = document.createElement('fieldset'), legend = document.createElement('legend'); legend.textContent = '作用范围'; field.append(legend);

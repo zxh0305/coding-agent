@@ -6,6 +6,7 @@
 """
 
 import base64
+from pathlib import Path
 
 import db
 
@@ -33,6 +34,20 @@ def _build_user_message(body: dict, sid: str) -> tuple[str, dict | None]:
     names, file_notes = [], []
     for att in (body.get("attachments") or [])[:6]:
         name = str(att.get("name") or "file").replace("\n", " ")[:80]
+        # 文件夹 = 路径引用（ZCode local_ref 同款设计）：不传字节、不落附件区，
+        # 只注入一段说明，模型用文件工具按需浏览。目录再大也不受上传路径的
+        # 大小/数量约束——引用本身只有几十个字。
+        if att.get("kind") == "folder":
+            p = str(att.get("path") or "").strip()
+            if not p or not Path(p).is_dir():
+                continue  # 引用已失效（目录被删/移动）：跳过，不让整条消息失败
+            file_notes.append(
+                f"### 附件文件夹：{p}\n"
+                f"这是用户本机的一个文件夹（路径引用，内容未上传）。请用文件工具"
+                f"按需浏览：先列目录了解结构，再读取需要的文件；不要一次性读入"
+                f"全部文件。")
+            names.append(Path(p).name or name)
+            continue
         data = str(att.get("data") or "")
         if att.get("kind") == "image":
             if not data:

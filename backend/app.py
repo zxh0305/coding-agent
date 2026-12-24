@@ -136,6 +136,7 @@ from routes.skills import SkillRoutes
 from routes.models import ModelRoutes
 from routes.sessions import SessionRoutes
 from routes.workspace import WorkspaceRoutes
+from routes.sidepane import SidePaneRoutes
 
 log = logging.getLogger("app")
 
@@ -456,7 +457,8 @@ install_service_hooks()  # 模块导入即装配（只需一次，重复调用�
 from routes.databases import DatabaseRoutes
 
 class Handler(DatabaseRoutes, ExperimentRoutes, AuthRoutes, SessionRoutes, ChatRoutes, ModelRoutes,
-              GitRoutes, WorkspaceRoutes, MemoryRoutes, SkillRoutes, DispatchMixin, HandlerBase):
+              GitRoutes, WorkspaceRoutes, MemoryRoutes, SkillRoutes, SidePaneRoutes, DispatchMixin,
+              HandlerBase):
     """API 路由 + 静态文件托管（frontend/ 目录）。
 
     HandlerBase 必须排在最后（提供 SimpleHTTPRequestHandler 基类与 __init__），

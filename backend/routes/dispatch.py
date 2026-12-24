@@ -153,8 +153,21 @@ class DispatchMixin:
                 ws = db.get_setting(f"default_workspace:{self.user['id']}")
                 custom = bool(ws)
             self._json({"path": str(ws) if ws else "", "custom": custom})
+        elif path == "/api/fs/list":
+            # 右侧栏「文件」：列目录（含文件）；工作区与会话工具同源解析
+            self._handle_fs_list()
+        elif path == "/api/fs/read":
+            self._handle_fs_read()
         elif self.path.startswith("/api/fs/dirs"):
             self._handle_fs_dirs()
+        elif path == "/api/fs/resolve_folder":
+            # 拖拽文件夹的名字 → 本机路径候选（前端只拿到名字，浏览器不给路径）
+            self._handle_fs_resolve_folder()
+        elif path == "/api/git/working":
+            # 右侧栏「审查」：工作区未提交改动（只读）
+            self._handle_git_working()
+        elif path == "/api/git/file_diff":
+            self._handle_git_file_diff()
         elif self.path.startswith("/api/git/"):
             # Git 浮窗的三个只读接口：log（列表）/ show（单条 diff）/ summary
             self._handle_git(path)
@@ -366,6 +379,9 @@ class DispatchMixin:
                 self._handle_memory_move()
             elif self.path == "/api/git/checkout":
                 self._handle_git_checkout()
+            elif path == "/api/terminal":
+                # 右侧栏「终端」：用户自己的命令，不经 Agent 权限闸门（见 routes/sidepane.py）
+                self._handle_terminal()
             else:
                 self._json({"error": "未知接口"}, 404)
         except _BodyTooLarge as e:

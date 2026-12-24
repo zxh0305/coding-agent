@@ -154,6 +154,14 @@ const V = (over) => T.bootVerdict({
   ...over,
 });
 
+test("bootVerdict: 本页刚提交、服务端还没开始这一回合 → 不判中断（等 turn_start）", () => {
+  // 新任务首条消息的实测 bug：POST 立即返回、回合在后台线程起步，caught_up 先到且
+  // running=false。此时判中断会清掉回令，随后到达的 turn_start 把气泡和过程卡重画一份。
+  assert.equal(V({ activeTurnMid: null, sawTurnStart: false, ownPending: true }).action, "none");
+  // 没有待起步的提交时维持原判定
+  assert.equal(V({ activeTurnMid: null, sawTurnStart: false }).action, "interrupt");
+});
+
 test("bootVerdict: 服务端仍在跑且有回合身份 → 保持生成中", () => {
   const v = V({ caughtUp: { running: true, user_mid: "um-r3" } });
   assert.equal(v.action, "running");

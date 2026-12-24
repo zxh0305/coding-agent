@@ -137,7 +137,7 @@ test("渲染：过程块 details.trace，定稿折叠、进行中（running）�
   const r = createRenderer(deps);
   const frag = r.renderBlocks([
     { kind: "process", steps: 2, elapsed: 3.5, items: [
-      { kind: "note", text: "🧠 思考 · 第 1 轮", roundHead: true },
+      { kind: "note", text: "思考 · 第 1 轮", roundHead: true },
       { kind: "tool", name: "read_file", arguments: "{}", result: '{"ok":true}', status: "ok" },
     ] },
   ]);
@@ -220,11 +220,11 @@ test("渲染：整回合思考归一窗、说明归一卡，轮次标题变窗�
   const r = createRenderer(deps);
   const frag = r.renderBlocks([
     { kind: "process", running: true, steps: 1, elapsed: null, items: [
-      { kind: "note", text: "🧠 思考 · 第 1 轮", roundHead: true },
+      { kind: "note", text: "思考 · 第 1 轮", roundHead: true },
       { kind: "reasoning", text: "先看目录" },
       { kind: "note", text: "我打算这样做", demoted: true },
       { kind: "tool", name: "grep", arguments: "{}", result: null, status: "running" },
-      { kind: "note", text: "🧠 思考 · 第 2 轮", roundHead: true },
+      { kind: "note", text: "思考 · 第 2 轮", roundHead: true },
       { kind: "reasoning", text: "再看结果", live: true },
       { kind: "note", text: "还是不对", demoted: true },
     ] },
@@ -236,22 +236,22 @@ test("渲染：整回合思考归一窗、说明归一卡，轮次标题变窗�
   // 两轮思考进同一个窗，轮次标题降为窗内分段头；快照末段带 live 光标；
   // running 工具行也进窗、按真实时序插在两轮思考之间
   const win = d.children[1];
-  // 过程区按用户要求拆成可折叠分组：🧠 思考过程 / ▶ 工具调用。
+  // 过程区按用户要求拆成可折叠分组：思考过程 / 工具调用（图标由 icons.js 提供，文字不带 emoji）。
   // 分组按【真实时序】交错，「想→跑→再想」必须是三组（think/call/think），
   // 不能把所有思考打包成一组排在所有工具前面（那会丢掉时序，也与实时路径
   // 按到达顺序建组的观感不一致）。计数按条累加：轮次 1、2；步数 1。
   assert.deepEqual(win.children.map((c) => c.className),
                    ["pg pg-think", "pg pg-call", "pg pg-think"]);
-  assert.equal(win.children[0].children[0].textContent, "🧠 思考过程 · 1 轮");
-  assert.equal(win.children[1].children[0].textContent, "▶ 工具调用 · 1 步");
-  assert.equal(win.children[2].children[0].textContent, "🧠 思考过程 · 2 轮");
+  assert.equal(win.children[0].children[0].textContent, "思考过程 · 1 轮");
+  assert.equal(win.children[1].children[0].textContent, "工具调用 · 1 步");
+  assert.equal(win.children[2].children[0].textContent, "思考过程 · 2 轮");
   // 分组默认展开（没挂 collapsed）
   for (const g of win.children) assert.ok(!g.className.includes("collapsed"));
   // 第 1 轮分组：标题降为分段头 + 正文
   const thinkBody = win.children[0].children[1];
   assert.deepEqual(thinkBody.children.map((c) => c.className),
                    ["think-seg-head", "think-seg-body"]);
-  assert.equal(thinkBody.children[0].textContent, "🧠 思考 · 第 1 轮");
+  assert.equal(thinkBody.children[0].textContent, "思考 · 第 1 轮");
   assert.equal(thinkBody.children[1].textContent, "先看目录");
   // running 工具行进中间的「工具调用」分组
   const callBody = win.children[1].children[1];
@@ -260,7 +260,7 @@ test("渲染：整回合思考归一窗、说明归一卡，轮次标题变窗�
   const thinkBody2 = win.children[2].children[1];
   assert.deepEqual(thinkBody2.children.map((c) => c.className),
                    ["think-seg-head", "think-seg-body live"]);
-  assert.equal(thinkBody2.children[0].textContent, "🧠 思考 · 第 2 轮");
+  assert.equal(thinkBody2.children[0].textContent, "思考 · 第 2 轮");
   assert.equal(thinkBody2.children[1].textContent, "再看结果");
   // 两轮说明进同一张卡
   const nb = d.children[2];
@@ -272,7 +272,7 @@ test("渲染：没跟思考流的轮次标题留在时间线（非思考模型�
   const r = createRenderer(deps);
   const frag = r.renderBlocks([
     { kind: "process", steps: 1, elapsed: null, items: [
-      { kind: "note", text: "🧠 思考 · 第 1 轮", roundHead: true },
+      { kind: "note", text: "思考 · 第 1 轮", roundHead: true },
       { kind: "tool", name: "grep", arguments: "{}", result: '{"ok":true}', status: "ok" },
     ] },
   ]);
@@ -282,7 +282,7 @@ test("渲染：没跟思考流的轮次标题留在时间线（非思考模型�
                    ["proc-line"]);
   // 只有工具条目 → 只出「工具调用」一个分组（没有空的思考分组）
   assert.deepEqual(d.children[1].children.map((c) => c.className), ["pg pg-call"]);
-  assert.equal(d.children[1].children[0].children[0].textContent, "▶ 工具调用 · 1 步");
+  assert.equal(d.children[1].children[0].children[0].textContent, "工具调用 · 1 步");
   assert.deepEqual(d.children[1].children[0].children[1].children.map((c) => c.className || c.tagName),
                    ["trace-line", "tl", "tl result"]);
 });
@@ -340,12 +340,12 @@ test("渲染：spawn_subagent 工具块的 subtasks 渲染成嵌套折叠卡", (
     result: '{"ok":true,"results":[]}', status: "ok",
     subtasks: [
       { parent: "pA", index: 0, task: "任务A", items: [
-        { kind: "note", roundHead: true, text: "🧠 第 1 轮" },
+        { kind: "note", roundHead: true, text: "第 1 轮" },
         { kind: "tool", name: "read_file", arguments: "{}", result: '{"ok":true,"result":"x"}', status: "ok" },
-        { kind: "note", text: "✅ 完成 · 1 轮" },
+        { kind: "note", text: "完成 · 1 轮" },
       ]},
       { parent: "pB", index: 1, task: "任务B", items: [
-        { kind: "note", text: "❌ boom" },
+        { kind: "note", text: "boom" },
       ]},
     ],
   };
@@ -356,7 +356,7 @@ test("渲染：spawn_subagent 工具块的 subtasks 渲染成嵌套折叠卡", (
   const cardA = wrap.children[0];
   assert.equal(cardA.tagName, "DETAILS");
   assert.equal(cardA.className, "trace-nested");
-  assert.equal(cardA.children[0].textContent, "🔍 子任务 1：任务A");
+  assert.equal(cardA.children[0].textContent, "子任务 1：任务A");
   // 内部条目复用同一渲染器：round 标题 + 工具行 + done 注记 → 归组进一个过程窗
   assert.deepEqual(cardA.children.slice(1).map((c) => c.className || c.tagName),
                    ["proc-line"]);
@@ -366,7 +366,7 @@ test("渲染：spawn_subagent 工具块的 subtasks 渲染成嵌套折叠卡", (
   assert.ok(winACall, "子代理卡内应有工具调用分组");
   assert.deepEqual(winACall.children[1].children.map((c) => c.className || c.tagName),
                    ["trace-line", "tl", "tl result", "process-text"]);
-  assert.equal(wrap.children[1].children[0].textContent, "🔍 子任务 2：任务B");
+  assert.equal(wrap.children[1].children[0].textContent, "子任务 2：任务B");
   // 调用行在前、容器居中、结果行在后
   assert.deepEqual(frag.children.map((c) => c.className || c.tagName),
                    ["tl", "subagent-cards", "tl result"]);

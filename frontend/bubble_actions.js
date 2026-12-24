@@ -59,18 +59,20 @@ function createBubbleActions(deps) {
     if (sid) void copyIdentifier("会话 ID", sid);
   });
 
+  // 图标走 Lucide 雪碧图；Icons 不可用（如测试环境）时为空串，按钮仍可凭 title 使用
+  const ico = (name) => (typeof Icons !== "undefined" && Icons.svg && Icons.has(name) ? Icons.svg(name) : "");
   // 📋 复制按钮：复制一条消息的原文（助手=Markdown 源码，用户=输入原文）。
   // 点击后短暂变 ✅/❌ 给个反馈，再弹 toast 兜底说明。
   function makeCopyBtn(rawText) {
     const btn = (typeof document !== "undefined" ? document : deps.document).createElement("button");
     btn.className = "msg-copy";
-    btn.textContent = "📋";
+    btn.innerHTML = ico("copy");
     btn.title = "复制原文";
     btn.addEventListener("click", async (e) => {
       e.stopPropagation();
       const ok = await (deps.copyText || localCopyText)(rawText);
-      btn.textContent = ok ? "✅" : "❌";
-      setTimeout(() => { btn.textContent = "📋"; }, 1200);
+      btn.innerHTML = ico(ok ? "check" : "x");
+      setTimeout(() => { btn.innerHTML = ico("copy"); }, 1200);
       toast(ok ? "已复制到剪贴板" : "复制失败：浏览器拒绝了剪贴板访问", ok ? "success" : "error");
     });
     return btn;

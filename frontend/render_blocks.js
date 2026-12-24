@@ -27,11 +27,11 @@
   // 工具状态 → 摘要行前缀徽章。waiting/running 用动态样式，其余用文字。
   // 说明：本项目工具串行，同时最多一个 running。
   const STATUS_BADGE = {
-    running: "🔵",
-    waiting: "🛡",
-    ok: "✅",
-    err: "❌",
-    denied: "🚫",
+    running: "loader-circle",
+    waiting: "shield",
+    ok: "circle-check",
+    err: "circle-x",
+    denied: "ban",
   };
 
   /*
@@ -93,7 +93,11 @@
         // 进行中快照的末位工具仍可能是 running：摘要行带🔵徽章提示"还在跑"
         if (running && item.status === "running" && callEl.querySelector) {
           const s = callEl.querySelector("summary");
-          if (s) s.textContent = "🔵 " + s.textContent;
+          // 徽章用图标而不是字符；测试的假 DOM 没有 classList/insertAdjacentHTML，逐项判空
+          if (s && s.classList) s.classList.add("tl-running");
+          if (s && s.insertAdjacentHTML && typeof Icons !== "undefined" && Icons.svg) {
+            s.insertAdjacentHTML("afterbegin", Icons.svg(STATUS_BADGE.running, 13));
+          }
         }
         // 子代理嵌套卡（spawn_subagent 专用）：夹在调用行与结果行之间，每个
         // 子任务一张折叠卡，内部条目复用同一渲染器（note/reasoning/tool）。
@@ -105,7 +109,7 @@
             d.className = "trace-nested";
             const s = doc.createElement("summary");
             const idx = typeof st.index === "number" ? " " + (st.index + 1) : "";
-            s.textContent = "🔍 子任务" + idx + "：" + String(st.task || "").slice(0, 60);
+            setHead(doc, s, "bot", "子任务" + idx + "：" + String(st.task || "").slice(0, 60));
             d.appendChild(s);
             d.appendChild(renderProcessGroup(Array.isArray(st.items) ? st.items : [], running));
             wrap.appendChild(d);
@@ -134,13 +138,26 @@
     // 同一个 api 开合（见 window.CodingAgentProcGroups），div 更好统一控制。
     // 开合状态默认「展开」：实时回合要能直接看到过程；用户手动收起后记在节点
     // 的 data-user 上，重渲染（切会话回放）不回翻。
+    // 标题 = 文字 + 前置图标槽。先写 textContent 再 prepend 图标：单测的极简假 DOM
+    // 没有 innerHTML 聚合，这样断言 textContent 仍拿到纯文字；真机 DOM 里图标槽无文字，
+    // textContent 同样是纯文字。
+    function setHead(doc, el, iconName, text) {
+      el.textContent = text;
+      if (typeof Icons === "undefined" || !Icons.svg || !Icons.has(iconName)) return;
+      if (typeof el.prepend !== "function") return;
+      const slot = doc.createElement("span");
+      slot.className = "row-ico";
+      slot.innerHTML = Icons.svg(iconName, 14);
+      el.prepend(slot);
+    }
+
     function renderProcGroup(kind, headText, expanded, fill) {
       const g = doc.createElement("div");
       g.className = "pg pg-" + kind + (expanded ? "" : " collapsed");
       g.dataset.pg = kind;
       const h = doc.createElement("div");
       h.className = "pg-head";
-      h.textContent = headText;
+      setHead(doc, h, kind === "think" ? "brain" : "wrench", headText);
       const body = doc.createElement("div");
       body.className = "pg-body";
       fill(body);
@@ -156,7 +173,8 @@
         if (s.head) {
           const h = doc.createElement("div");
           h.className = "think-seg-head";
-          h.textContent = s.head;
+          // 轮次标题由 blocks.js 生成，可能带旧式 emoji 前缀：剥掉后统一配脑图标
+          setHead(doc, h, "brain", String(s.head).replace(/^[^\u4e00-\u9fffA-Za-z]+/, ""));
           body.appendChild(h);
         }
         const b = doc.createElement("div");
@@ -240,8 +258,8 @@
           const kind = op.seg ? "think" : "call";
           if (kind !== lastKind) {
             const headText = kind === "think"
-              ? `🧠 思考过程 · ${thinkRounds} 轮`
-              : `▶ 工具调用 · ${toolSteps} 步`;
+              ? `思考过程 · ${thinkRounds} 轮`
+              : `工具调用 · ${toolSteps} 步`;
             // 空壳先建、条目后填：计数随条目累加，壳建好后再回写标题文字
             const g = renderProcGroup(kind, headText, true, () => {});
             lastFill = g.children[1];                       // pg-body
@@ -257,9 +275,9 @@
             lastFill.appendChild(renderProcessItem(op.it, running));
           }
           // 标题计数随条目累加（分组壳已建好，只改文字，不重建节点）
-          lastHead.textContent = lastKind === "think"
-            ? `🧠 思考过程 · ${thinkRounds} 轮`
-            : `▶ 工具调用 · ${toolSteps} 步`;
+          setHead(doc, lastHead, lastKind === "think" ? "brain" : "wrench", lastKind === "think"
+            ? `思考过程 · ${thinkRounds} 轮`
+            : `工具调用 · ${toolSteps} 步`);
         }
         procLine = box;
         frag.appendChild(box);
@@ -368,7 +386,7 @@
         const s = doc.createElement("summary");
         const files = (block.stat || "").trim().split("\n").filter(Boolean);
         const tail = files.length ? files[files.length - 1] : "";
-        s.textContent = block.kind === "checks" ? "自动检查" : `📝 本回合改动 ${tail || "（见展开）"}`;
+        s.textContent = block.kind === "checks" ? "自动检查" : `本回合改动 ${tail || "（见展开）"}`;
         d.appendChild(s);
         const verification = block.verification;
         if (verification) {

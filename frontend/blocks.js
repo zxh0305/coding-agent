@@ -116,7 +116,7 @@
   function subApply(st, evt) {
     if (evt.kind === "round") {
       st.items.push({ kind: "note", roundHead: true,
-                      text: "🧠 第 " + (evt.round != null ? evt.round : "?") + " 轮" });
+                      text: "第 " + (evt.round != null ? evt.round : "?") + " 轮" });
     } else if (evt.kind === "tool_call") {
       st.items.push({ kind: "tool", name: evt.name || "",
                       arguments: evt.arguments != null ? evt.arguments : "{}",
@@ -136,8 +136,8 @@
                       status: toolStatus(evt.result), orphan: true });
     } else if (evt.kind === "done") {
       st.items.push({ kind: "note",
-                      text: evt.ok ? "✅ 完成 · " + (evt.rounds != null ? evt.rounds : "?") + " 轮"
-                                   : "❌ " + (evt.error || "失败") });
+                      text: evt.ok ? "完成 · " + (evt.rounds != null ? evt.rounds : "?") + " 轮"
+                                   : (evt.error || "失败") });
     } else if (evt.kind === "note") {
       st.items.push({ kind: "note", text: evt.text || "" });
     }
@@ -201,7 +201,7 @@
         });
       } else if (t === "round") {
         // 轮次标题不单独成块：作 process 内的分组锚点，渲染器据此画分隔标题
-        pushItem({ kind: "note", text: `🧠 思考 · 第 ${evt.round} 轮`, roundHead: true, wrapUp: !!evt.wrap_up });
+        pushItem({ kind: "note", text: `思考 · 第 ${evt.round} 轮`, roundHead: true, wrapUp: !!evt.wrap_up });
       } else if (t === "reasoning_delta") {
         // 思考流与回答是两个流：reasoning 归 process，绝不进 answer
         const items = ensureProcess().items;
@@ -364,7 +364,7 @@
       for (const e of Array.isArray(trace) ? trace : []) {
         if (!isObj(e)) continue;
         if (e.type === "round") {
-          items.push({ kind: "note", text: `🧠 思考 · 第 ${e.round} 轮`, roundHead: true, wrapUp: !!e.wrap_up });
+          items.push({ kind: "note", text: `思考 · 第 ${e.round} 轮`, roundHead: true, wrapUp: !!e.wrap_up });
         } else if (e.type === "reasoning") {
           if (e.text) items.push({ kind: "reasoning", text: e.text, live: !!e.live });
         } else if (e.type === "process_text") {
@@ -396,7 +396,7 @@
             });
           }
         } else if (e.type === "system_reminder") {
-          items.push({ kind: "note", text: "🔔 系统提醒", reminder: true });
+          items.push({ kind: "note", text: "系统提醒", reminder: true });
         } else if (e.type === "sub_round" || e.type === "sub_tool_call" ||
                    e.type === "sub_tool_result" || e.type === "sub_truncated") {
           // 子代理过程条目（agent.py 以 sub_* 形态挂进父 trace）：归并进最近的
@@ -568,7 +568,7 @@
         return null;
       }
       if (t === "round") {
-        ensureProcess().items.push({ kind: "note", roundHead: true, text: `🧠 思考 · 第 ${evt.round} 轮` });
+        ensureProcess().items.push({ kind: "note", roundHead: true, text: `思考 · 第 ${evt.round} 轮` });
         return null;
       }
       if (t === "reasoning_delta") {

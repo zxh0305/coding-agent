@@ -27,9 +27,16 @@ window.ImageEditor = (() => {
     const toolbar = document.createElement("div"); toolbar.className = "lb-toolbar";
     toolbar.setAttribute("role", "toolbar"); toolbar.setAttribute("aria-label", "图片工具");
     const buttons = new Map();
+    // 工具栏图标统一走 Lucide 雪碧图；Icons 不可用时回落到原来的文字符号
+    const TOOL_ICONS = { "关闭图片预览": "x", "上一张图片": "chevron-left", "下一张图片": "chevron-right", select: "mouse-pointer-2",
+      pen: "pen", text: "type", rect: "square", ellipse: "circle", arrow: "arrow-up-right", erase: "eraser",
+      undo: "undo-2", redo: "redo-2", copy: "copy", download: "download" };
+    const escSymbol = (text) => String(text).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
     function button(label, symbol, action, key) {
       const el = document.createElement("button"); el.type = "button";
-      el.title = label; el.setAttribute("aria-label", label); el.textContent = symbol;
+      el.title = label; el.setAttribute("aria-label", label);
+      const icon = TOOL_ICONS[key] || TOOL_ICONS[label];
+      el.innerHTML = icon && typeof Icons !== "undefined" && Icons.has(icon) ? Icons.svg(icon) : escSymbol(symbol);
       el.addEventListener("click", action); toolbar.append(el);
       if (key) { el.dataset.action = key; buttons.set(key, el); }
       return el;
@@ -262,7 +269,7 @@ window.ImageEditor = (() => {
     width.value = "4"; toolbar.append(width); separator();
     button("撤销标注", "↶", () => history("undo"), "undo");
     button("重做标注", "↷", () => history("redo"), "redo"); separator();
-    button("复制图片（含标注）", "⧉", copy, "copy");
+    button("复制图片（含标注）", "复制", copy, "copy");
     button("下载图片（含标注）", "↓", download, "download"); separator();
     button("放大图片", "+", () => changeZoom(zoom * 1.25));
     button("恢复适合窗口大小", "100%", () => changeZoom(1), "reset");

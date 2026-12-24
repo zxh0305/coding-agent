@@ -20,6 +20,8 @@ import threading
 import uuid
 from pathlib import Path
 
+import config
+
 import db
 import memory
 import skills
@@ -606,7 +608,7 @@ class SessionRoutes:
         缺省取最新一张。归属已在上层校验；n 只允许数字，杜绝路径逃逸。"""
         qs = self._query()
         n = (qs.get("n") or [""])[0]
-        root = Path("data/browser-shots") / sid
+        root = config.DATA_DIR / "browser-shots" / sid
         if n.isdigit():
             target = root / f"shot-{int(n):04d}.png"
         else:

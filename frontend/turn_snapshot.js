@@ -137,7 +137,7 @@ const TurnSnapshot = (() => {
    *   interrupt 服务端没有在跑、本地这一轮没有在补发里出现完整结局 → 判断线中断
    *   none      本地本来就没挂着生成中：什么都不做
    */
-  function bootVerdict({ caughtUp, localStreaming, activeTurnMid, completedMids, sawTurnStart }) {
+  function bootVerdict({ caughtUp, localStreaming, activeTurnMid, completedMids, sawTurnStart, ownPending }) {
     const cu = caughtUp && typeof caughtUp === "object" ? caughtUp : {};
     const local = Boolean(localStreaming);
     if (cu.running === true) {
@@ -162,6 +162,13 @@ const TurnSnapshot = (() => {
     }
     if (activeTurnMid && completedMids && completedMids.has(activeTurnMid)) {
       return { action: "settle", reason: "时间线里本回合已完成" };
+    }
+    if (ownPending) {
+      // 本页刚提交、服务端还没开始这一回合：提交接口立即返回，回合在后台线程里
+      // 起步，所以新任务刚开流时 caught_up 必然先于 turn_start 到达且 running=false。
+      // 这不是中断——判成中断会清掉回令，随后到达的 turn_start 被当成别的标签页
+      // 发的消息，气泡与过程卡各画两份。真起不来的情况由调用方的宽限兜底收尾。
+      return { action: "none", reason: "本页的提交尚未在服务端开始，等 turn_start" };
     }
     return { action: "interrupt", reason: "服务端无进行中回合，本回合未见结局" };
   }

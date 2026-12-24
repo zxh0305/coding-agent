@@ -28,6 +28,13 @@ function createSessionList(deps) {
     onFlushSeq,          // () => void            页面切走/隐藏时冲刷续接锚点
   } = deps;
 
+  // 图标（icons.js 的 Lucide 子集，<head> 里已挂全局 Icons）：拿不到时退回旧字符，
+  // Node 单测环境不受影响。
+  const setIcon = (el, name, size, fallback) => {
+    const html = typeof Icons !== "undefined" && Icons.svg && Icons.has(name) ? Icons.svg(name, size) : null;
+    if (html) el.innerHTML = html; else el.textContent = fallback;
+  };
+
   // ---- 列表自身状态（外部一律走下面暴露的方法） ----
   let cache = [];              // 最近一次拉取的任务列表，删除的乐观更新直接改它
   let loadFailed = false;      // 最近一次列表拉取失败（要在列表区说出来）
@@ -273,7 +280,7 @@ function createSessionList(deps) {
     const state = stateBadge(s.state);
     const rename = document.createElement("button");
     rename.className = "t-del";
-    rename.textContent = "✏️";
+    setIcon(rename, "pencil", 14, "✏️");
     rename.title = "重命名";
     rename.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -285,7 +292,7 @@ function createSessionList(deps) {
     });
     const del = document.createElement("button");
     del.className = "t-del";
-    del.textContent = "🗄";
+    setIcon(del, "archive", 14, "🗄");
     del.title = "归档任务";
     del.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -322,7 +329,7 @@ function createSessionList(deps) {
     li.dataset.gkey = groupKey;
     const grip = document.createElement("span");
     grip.className = "t-grip";
-    grip.textContent = "⠿";
+    setIcon(grip, "grip-vertical", 12, "⠿");
     grip.title = "拖动调整顺序";
     grip.setAttribute("aria-hidden", "true");
     grip.draggable = true;
@@ -382,17 +389,18 @@ function createSessionList(deps) {
       const head = document.createElement("li");
       head.className = "group-head";
       const collapsed = collapsedGroups.has(key);
-      const icon = key === "__other__" ? "💬" : "📁";
+      const icon = key === "__other__" ? "messages-square" : "folder";
+      const iconFallback = key === "__other__" ? "💬" : "📁";
       const text = document.createElement("span");
       text.className = "gh-label";
       // 折叠标记/图标/名字分开成元素：只有名字可省略号截断，长项目名不会把
       // 折叠箭头和计数挤没（原来整串文本超宽时两端都会被裁）。
       const caret = document.createElement("span");
       caret.className = "gh-caret";
-      caret.textContent = collapsed ? "▸" : "▾";
+      setIcon(caret, collapsed ? "chevron-right" : "chevron-down", 13, collapsed ? "▸" : "▾");
       const iconEl = document.createElement("span");
       iconEl.className = "gh-ico";
-      iconEl.textContent = icon;
+      setIcon(iconEl, icon, 14, iconFallback);
       const name = document.createElement("span");
       name.className = "gh-name";
       name.textContent = label;
@@ -409,11 +417,11 @@ function createSessionList(deps) {
       // 拖动文件夹：行首的 ⠿ 抓手是拖动源（整行可拖会让"点一下折叠"变成误拖）。
       // 拖动中按指针在目标文件夹的上/下半区插到它之前/之后，松手后落盘顺序。
       // "其他"是兜底分组，不是项目，不参与排序。过滤生效期间不挂抓手（同任务行）。
-      head.title = key === UNGROUPED_KEY ? "没有归属项目的任务" : "点名称展开/折叠；拖 ⠿ 调整文件夹顺序";
+      head.title = key === UNGROUPED_KEY ? "没有归属项目的任务" : "点名称展开/折叠；拖动左侧把手调整文件夹顺序";
       head.dataset.gkey = key;
       const grip = document.createElement("span");
       grip.className = "gh-grip";
-      grip.textContent = "⠿";
+      setIcon(grip, "grip-vertical", 12, "⠿");
       grip.setAttribute("aria-hidden", "true");
       if (key !== UNGROUPED_KEY && !kw) {
         head.classList.add("draggable");
@@ -447,7 +455,7 @@ function createSessionList(deps) {
         const g = groups.get(key);
         const add = document.createElement("button");
         add.className = "gh-add";
-        add.textContent = "＋";
+        setIcon(add, "plus", 14, "＋");
         add.title = `在 ${label} 里新建任务`;
         add.addEventListener("click", (e) => {
           e.stopPropagation();

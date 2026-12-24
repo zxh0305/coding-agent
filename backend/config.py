@@ -15,3 +15,7 @@ BACKEND_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = BACKEND_DIR.parent
 FRONTEND_DIR = PROJECT_DIR / "frontend"
 ENV_FILE = PROJECT_DIR / ".env"
+# 运行时数据目录（库、附件、浏览器截图与 profile、记忆……）。一律从这里取绝对路径：
+# `Path("data/...")` 相对路径跟启动时的工作目录走，从 backend/ 启动就会与按库文件
+# 位置清理的 db.delete_session 对不上，残留目录无人回收。
+DATA_DIR = PROJECT_DIR / "data"

@@ -524,6 +524,10 @@ function updateBackBottom() {
   btn.classList.toggle("hidden", stickBottom || dist < 4);
 }
 
+// 图标统一走 Lucide 雪碧图（icons.js 先加载）；拿不到时退化为空串，不露出字符图标
+const ico = (name, size) => (typeof Icons !== "undefined" && Icons.svg && Icons.has(name) ? Icons.svg(name, size) : "");
+const icoText = (name, text, size) => ico(name, size) + "<span>" + esc(text) + "</span>";
+
 function bubble(className, text) {
   const div = buildBubble(className, text);
   chatEl.appendChild(div);
@@ -570,7 +574,7 @@ function fmtTime(ts) {
 function toast(text, type = "success") {
   const t = $("toast");
   t.className = "toast " + type;
-  const icon = type === "error" ? "✕" : (type === "info" ? "i" : "✓");
+  const icon = type === "error" ? ico("circle-x") : (type === "info" ? ico("info") : ico("circle-check"));
   t.innerHTML = `<span class="toast-icon">${icon}</span>`;
   t.appendChild(document.createTextNode(text));  // 文本走 textNode，避免消息内容被当 HTML 解析
   t.onclick = () => t.classList.add("hidden");   // 点击可提前关闭
@@ -950,7 +954,7 @@ function setComposerArchived(archived) {
   // 那样必然得到 null，紧接着的 .classList 会抛异常并中断 switchSession 的后续初始化。
   document.querySelector(".composer").classList.toggle("archived-locked", archived);
   input.placeholder = archived
-    ? "该任务已归档（只读），↩ 恢复后可继续对话"
+    ? "该任务已归档（只读），恢复后可继续对话"
     : INPUT_PLACEHOLDER[isMobileMode() ? "mobile" : "desktop"];
   applyPlaceholder?.(); refreshConversationHeader();
 }
@@ -1228,7 +1232,7 @@ const blocksRenderer = window.CodingAgentRenderBlocks.createRenderer({
   makeRetryButton: () => {
     const btn = document.createElement("button");
     btn.className = "retry-btn";
-    btn.textContent = "↻ 重试上一条";
+    btn.textContent = "重试上一条";
     btn.addEventListener("click", () => {
       btn.disabled = true;
       btn.textContent = "已重发";
@@ -1369,7 +1373,7 @@ function artifactCard(m) {
   const d = document.createElement("details");
   d.className = "bubble assistant artifact";
   const s = document.createElement("summary");
-  s.textContent = `📦 内容过大已归档（${fmtBytes(m.bytes)}）· 点开加载全文`;
+  s.innerHTML = icoText("package", `内容过大已归档（${fmtBytes(m.bytes)}）· 点开加载全文`);
   const box = document.createElement("div");
   const pre = document.createElement("pre");
   pre.className = "artifact-preview";
@@ -1407,7 +1411,7 @@ function hideWelcome() {
 }
 function welcome() {
   const div = document.createElement("div"); div.className = "empty-hint";
-  const mark = document.createElement("span"); mark.className = "empty-mark"; mark.textContent = "✦"; mark.setAttribute("aria-hidden", "true");
+  const mark = document.createElement("span"); mark.className = "empty-mark"; mark.innerHTML = (typeof Icons !== "undefined" && Icons.svg) ? Icons.svg("sparkles", 22) : ""; mark.setAttribute("aria-hidden", "true");
   const heading = document.createElement("h1"); heading.textContent = "开始一个任务";
   const description = document.createElement("p"); description.textContent = "描述要做的事，或附上文件。常用的工作方法可以保存为技能，随时选择使用。";
   const tip = document.createElement("div"); tip.className = "empty-shortcuts";
@@ -1427,10 +1431,13 @@ const attachDrafts = new Map();  // sid(或 __new__) -> attachments 数组快照
 
 function saveAttachDraft(sid) {
   const key = sid || DRAFT_NEW;
-  // 只存"已就绪"的附件：小附件读好了 data、大附件已分块上传落盘（uploaded）。
+  // 只存"已就绪"的附件：小附件读好了 data（空文件 data 为 ""，靠 reading===false
+  // 识别）、大附件已分块上传落盘（uploaded）、文件夹引用本来就是即时的（kind=folder）。
   // 仍在读文件/上传中的占位不跨会话保留——它们的 FileReader/上传回调绑在旧
-  // 列表上，带过去只会留下永远加载不出的空卡片。
-  const ready = attachments.filter(a => a.data || a.uploaded);
+  // 列表上，带过去只会留下永远加载不出的空卡片（大附件占位 pending 未清，即使
+  // reading 已翻 false 也不算就绪）。
+  const ready = attachments.filter(a => a.kind === "folder" || a.data || a.uploaded ||
+                                       (a.reading === false && !a.pending));
   if (ready.length) attachDrafts.set(key, ready);
   else attachDrafts.delete(key);  // 空托盘不留残留，避免下次误恢复
 }
@@ -1455,7 +1462,7 @@ function renderAttachTray() {
   attachments.forEach((a, i) => {
     const card = document.createElement("div");
     card.className = "att-card";
-    card.title = a.name;
+    card.title = a.kind === "folder" ? `文件夹引用：${a.path}` : a.name;
     if (a.kind === "image" && a.preview) {
       const img = msgImage(a.preview);  // 与消息里的图片同构：可点放大/复制
       img.alt = a.name;
@@ -1463,7 +1470,7 @@ function renderAttachTray() {
     } else {
       const icon = document.createElement("div");
       icon.className = "att-file";
-      icon.textContent = "📄 " + summarize(a.name, 14);
+      icon.innerHTML = icoText(a.kind === "folder" ? "folder" : "file-text", summarize(a.name, 14));
       card.appendChild(icon);
       // 分块上传进度：未完成时叠一层进度条，用户能看到大文件传了多少。
       if (a.pending && !a.uploaded) {
@@ -1476,7 +1483,7 @@ function renderAttachTray() {
     }
     const x = document.createElement("button");
     x.className = "att-del";
-    x.textContent = "✕";
+    x.innerHTML = ico("x");
     x.title = "移除";
     x.addEventListener("click", (e) => {
       e.stopPropagation();  // 别让「移除」的点击顺带触发卡片的放大
@@ -1595,10 +1602,12 @@ function addFileToAttachments(file) {
   // FileReader 是异步的：读取期间用户可能删除其他附件（数组前移/缩短），
   // 按读取开始时的下标回写会错位。这里先占一个真实位置，回写前核对
   // （token 不匹配 = 列表变过；找不到说明该附件已被移除，丢弃）。
+  // reading 标志区分"还在读"和"读完了但内容为空"：空文件 data 是 ""，
+  // 不能拿 data 是否为空来判断读取是否完成（否则空文件会永远卡在发送拦截）。
   const entry = isImage
     ? { kind: "image", name: file.name || `clipboard.${(file.type.split("/")[1] || "bin").replace("+xml", "")}`,
-        mime: file.type, data: "", preview: "" }
-    : { kind: "text", name: file.name || "clipboard.txt", mime: "text/plain", data: "", preview: "" };
+        mime: file.type, data: "", preview: "", reading: true }
+    : { kind: "text", name: file.name || "clipboard.txt", mime: "text/plain", data: "", preview: "", reading: true };
   attachments.push(entry);  // 占位：先出现在托盘里（空 data），读完后回填
   renderAttachTray();
   const reader = new FileReader();
@@ -1608,8 +1617,17 @@ function addFileToAttachments(file) {
     const i = attachments.indexOf(entry);  // 按对象身份找位置，不按下标猜
     if (i < 0) return;  // 读取期间被用户移除：丢弃，不写回
     entry.data = data;
+    entry.reading = false;
     entry.preview = isImage ? dataUrl : "";
     renderAttachTray();
+  };
+  reader.onerror = () => {
+    // 拖拽文件夹时浏览器给的 File 条目读不出内容（type 为空、size 为 0）：
+    // 不撤下的话 data 永远是空串，发送会被"还在读取中"永久拦截。
+    const i = attachments.indexOf(entry);
+    if (i >= 0) attachments.splice(i, 1);
+    renderAttachTray();
+    toast(`附件「${entry.name}」读取失败（文件夹暂不支持拖拽，请打成 zip 后再拖）`, "error");
   };
   reader.readAsDataURL(file);
 }
@@ -1633,15 +1651,74 @@ function onPaste(e) {
   if (hasFile) e.preventDefault();  // 阻止图片二进制被当文本粘进输入框
 }
 
-// 拖拽：把文件拖到输入框区域即可添加
+// 拖拽：文件走原有内联/分块上传；文件夹走【路径引用】（ZCode local_ref 同款
+// 设计）——浏览器拖拽拿不到绝对路径，只把文件夹名发给服务端，在绑定工作区/
+// 主目录下解析出真实路径，agent 直接用文件工具读本机目录。不打包、不上传、
+// 没有文件数限制（一千多个文件的项目目录照样一拖就进）。
 function bindDragAndDrop(el) {
   ["dragover", "dragenter"].forEach(ev =>
     el.addEventListener(ev, (e) => { e.preventDefault(); el.classList.add("dragging"); }));
   ["dragleave", "drop"].forEach(ev =>
     el.addEventListener(ev, (e) => { e.preventDefault(); el.classList.remove("dragging"); }));
   el.addEventListener("drop", (e) => {
-    for (const file of e.dataTransfer?.files || []) addFileToAttachments(file);
+    const items = e.dataTransfer?.items;
+    const files = [], dirNames = [];
+    // 条目必须在事件处理的同步阶段取走：事件返回后 item 就失效了
+    if (items?.length && typeof items[0].webkitGetAsEntry === "function") {
+      for (const item of items) {
+        const en = item.webkitGetAsEntry();
+        if (!en) { const f = item.getAsFile(); if (f) files.push(f); }
+        else if (en.isFile) { const f = item.getAsFile(); if (f) files.push(f); }
+        else if (en.isDirectory) dirNames.push(en.name);
+      }
+    } else {
+      for (const f of e.dataTransfer?.files || []) files.push(f);  // 旧浏览器兜底
+    }
+    for (const f of files) addFileToAttachments(f);
+    for (const n of dirNames) attachDroppedFolder(n);
   });
+}
+
+// ---------- 文件夹路径引用附件 ----------
+
+function addFolderRef(path, name) {
+  if (attachments.length >= MAX_ATTACH) { toast(`一次最多 ${MAX_ATTACH} 个附件`, "error"); return; }
+  if (attachments.some(a => a.kind === "folder" && a.path === path)) {
+    toast("这个文件夹已经在附件里了"); return;
+  }
+  attachments.push({ kind: "folder", name, path, data: "", preview: "" });
+  renderAttachTray();
+}
+
+async function attachDroppedFolder(name) {
+  let r;
+  const sidQ = currentSession ? `&session_id=${encodeURIComponent(currentSession)}` : "";
+  try {
+    r = await api(`/api/fs/resolve_folder?name=${encodeURIComponent(name)}${sidQ}`);
+  } catch (e) { toast("无法解析文件夹位置：" + e.message, "error"); return; }
+  const cands = r.candidates || [];
+  if (cands.length === 1) { addFolderRef(cands[0], name); return; }
+  // 命中多个或没有：打开目录浏览器让用户确认。有候选时预导航到第一个候选
+  // 的父目录，兄弟目录就在眼前，点一下就完。
+  if (cands.length > 1) toast(`找到 ${cands.length} 个同名文件夹，请在弹窗中确认要附带哪个`);
+  else toast(`没在项目附近找到「${name}」，请在弹窗中手动选择位置`);
+  openFolderPicker(cands[0] ? cands[0].replace(/\/[^/]+\/?$/, "") : undefined);
+}
+
+// 📂 / 拖拽确认共用：在【现有工作区弹窗】上开一个"附带文件夹"模式。复用同一
+// 个目录浏览器组件，只换标题/按钮文案与确认行为（chooseWorkspace 按 mode 分流）。
+let pickerMode = "workspace";  // "workspace" = 绑定项目；"folder" = 附带文件夹引用
+
+function openFolderPicker(startPath) {
+  pickerMode = "folder";
+  $("m-title").textContent = "选择要附带的文件夹";
+  $("m-sub").textContent = "只附带路径引用，不打包上传；Agent 用文件工具直接读取本机目录";
+  $("m-choose").textContent = "附带此文件夹";
+  $("m-warn").textContent = "路径引用会让 Agent 能读取该文件夹（工作区之外的内容仍会走权限确认）。";
+  $("m-skip").hidden = true;
+  $("modal").classList.remove("hidden");
+  navTo(startPath || (($("ws-pick").title || "").replace(/\/[^/]+\/?$/, "")) || undefined)
+    .catch(() => navTo(undefined));
 }
 
 // 压缩分隔卡片：早期消息已被总结为摘要（完整历史仍在数据库，只是不再发给模型）。
@@ -1651,7 +1728,7 @@ function compactCard(summary) {
   const d = document.createElement("details");
   d.className = "compact-divider";
   const s = document.createElement("summary");
-  s.textContent = "⇕ 以上较早的对话已压缩为摘要";
+  s.textContent = "以上较早的对话已压缩为摘要";
   const pre = document.createElement("pre");
   pre.className = "compact-summary";
   pre.textContent = summary || "（摘要内容为空）";
@@ -1763,7 +1840,7 @@ function buildUserBubble(text, atts, skills = [], mid = null, instruction = text
   for (const reference of references || []) div.appendChild(ConversationInputsUI.referenceButton(reference));
   for (const skill of skills) {
     const badge = document.createElement("button"); badge.type = "button"; badge.className = "ub-skill";
-    badge.textContent = "✦ " + (skill.name || skill.id);
+    badge.innerHTML = icoText("sparkles", skill.name || skill.id, 13);
     badge.title = "查看这条消息发送时使用的技能指令";
     badge.setAttribute("aria-haspopup", "dialog"); badge.setAttribute("aria-expanded", "false");
     badge.setAttribute("aria-controls", "message-skill-popover");
@@ -1797,11 +1874,21 @@ function buildUserBubble(text, atts, skills = [], mid = null, instruction = text
       // 没有可回放的预览）：直接跳过不渲染。占位芯片既无信息量又误导
       // （点了没反应），宁缺勿滥——文字正文不受影响。
       if (a.kind !== "image") {
+        // 文件夹引用：不在会话附件区（不落盘），没有可打开的浮窗——只显示
+        // 📁 名字，title 给出完整路径。
+        if (a.kind === "folder") {
+          const d = document.createElement("div");
+          d.className = "att-file";
+          d.innerHTML = icoText("folder", a.name);
+          d.title = a.path ? `文件夹引用：${a.path}` : "文件夹引用";
+          div.appendChild(d);
+          continue;
+        }
         // 文件名可点：直接打开会话附件浮窗并定位到这份文件——否则附件发出去
         // 之后就只剩这行死文本，用户想再看一眼只能去翻磁盘。
         const f = document.createElement("div");
         f.className = "att-file clickable";
-        f.textContent = "📄 " + a.name;
+        f.innerHTML = icoText("file-text", a.name);
         f.title = "点击查看这份附件";
         f.addEventListener("click", (e) => {
           // stopPropagation 必须加：点击会冒泡到 document 上的「点空白处关闭浮
@@ -1843,7 +1930,7 @@ function buildUserBubble(text, atts, skills = [], mid = null, instruction = text
   }
   const edit = document.createElement("button");
   edit.className = "ub-edit";
-  edit.textContent = "✏️";
+  edit.innerHTML = ico("file-pen");
   edit.title = "退回到这一轮重新编辑";
   actions.appendChild(edit);
   return wrapWithActions ? wrapWithActions(div, actions) : div;
@@ -1976,7 +2063,7 @@ async function loadModelPop() {
     win.textContent = fmtWan(m.context_window);
     const check = document.createElement("span");
     check.className = "mp-check";
-    check.textContent = isActive ? "✓" : "";
+    check.innerHTML = isActive ? ico("check") : "";
     row.append(name, win, check);
     row.addEventListener("click", async () => {
       try {
@@ -2093,11 +2180,11 @@ function renderModelRows() {
     const vision = document.createElement("label");
     vision.className = "pm-check";
     vision.title = "视觉：该模型支持看图（非视觉模型发图时，由它代为识别）";
-    vision.innerHTML = `<input type="checkbox" ${m.vision ? "checked" : ""}><span>👁</span>`;
+    vision.innerHTML = `<input type="checkbox" ${m.vision ? "checked" : ""}><span class="pm-vision">${ico("eye")}</span>`;
     vision.querySelector("input").addEventListener("change", (ev) => (editorModels[i].vision = ev.target.checked));
     const test = document.createElement("button");
     test.className = "pm-test";
-    test.textContent = "⚡";
+    test.innerHTML = ico("zap");
     test.title = "测试该模型是否连通";
     test.addEventListener("click", async () => {
       if (!editorModels[i].name.trim()) return toast("先填写模型名再测试", "error");
@@ -2114,18 +2201,18 @@ function renderModelRows() {
         model: editorModels[i].name.trim(),
       }),
     });
-        test.textContent = r.ok ? "✓" : "✗";
+        test.innerHTML = r.ok ? ico("check") : ico("x");
         test.classList.add(r.ok ? "ok" : "err");
         test.title = r.ok ? `连通（${r.latency_ms}ms）` : summarize(r.error, 120);
       } catch (e) {
-        test.textContent = "✗";
+        test.innerHTML = ico("x");
         test.classList.add("err");
         test.title = e.message;
       }
     });
     const del = document.createElement("button");
     del.className = "t-del big";
-    del.textContent = "🗑";
+    del.innerHTML = ico("trash-2");
     del.title = "删除模型";
     del.addEventListener("click", async () => {
       if (editingProvId && m.name) {
@@ -2220,14 +2307,14 @@ async function testProv() {
       }),
     });
     if (r.ok) {
-      result.textContent = `✅ 连接成功（${r.latency_ms}ms）`;
+      result.textContent = `连接成功（${r.latency_ms}ms）`;
       result.classList.add("ok");
     } else {
-      result.textContent = "❌ " + summarize(r.error, 90);
+      result.textContent = summarize(r.error, 90);
       result.classList.add("err");
     }
   } catch (e) {
-    result.textContent = "❌ " + e.message;
+    result.textContent = e.message;
   }
 }
 
@@ -2427,7 +2514,12 @@ async function loadWorkspace() {
     setWorkspacePending(false);
     wsCustom = !!pendingProjectPath;
     setWsLabel(pendingProjectPath || "");
+    defaultWorkspace = "";
     renderWsChip();
+    // 没有预选目录时，服务端会按用户的默认项目执行（services/workspace.py）。把
+    // 它显示出来，而不是含糊的「选择项目」——否则用户发送前并不知道 Agent 会在
+    // 哪个目录里干活，发送后项目名才突然冒出来。
+    if (!pendingProjectPath) loadDefaultWorkspace(isCurrent);
     return;
   }
   setWorkspacePending(true);
@@ -2459,11 +2551,31 @@ function setWsLabel(path) {
   $("ws-pick").title = path || "";
 }
 
+// 新任务视图将采用的默认项目（用户没预选目录时）；空 = 没有默认，仍提示选择
+let defaultWorkspace = "";
+async function loadDefaultWorkspace(isCurrent) {
+  try {
+    const w = await api("/api/workspace");
+    if (!isCurrent() || currentSession || pendingProjectPath || !w.path) return;
+    defaultWorkspace = w.path;
+    wsCustom = true;
+    setWsLabel(w.path);
+    renderWsChip();
+    refreshGitChip();
+  } catch { /* 拿不到默认项目：维持「选择项目」提示 */ }
+}
+
+// 侧栏等外围模块用：新任务视图将采用的目录（预选 > 默认），已有会话时返回空串（它们改用 session_id）
+window.currentWorkspaceHint = () => (currentSession ? "" : (pendingProjectPath || defaultWorkspace || ""));
+
 function renderWsChip() {
   // 未选过项目：像"选择项目"的下拉（示意待选）；选过：显示目录名
   $("ws-short").textContent = wsCustom ? (($("ws-pick").title || "").replace(/\/+$/, "").split("/").pop() || "工作区")
                                         : "选择项目";
   $("ws-pick").classList.toggle("ws-unset", !wsCustom);
+  // 默认项目只加一个样式类（CSS 画一枚小「默认」标）；title 必须始终是路径本身——
+  // 别处有逻辑把 ws-pick.title 当目录读，写成说明文字会让它们拿到一句话当路径。
+  $("ws-pick").classList.toggle("ws-default", Boolean(wsCustom && defaultWorkspace && !currentSession && !pendingProjectPath));
   window.SkillUI?.changeContext();
 }
 
@@ -2486,7 +2598,7 @@ async function navTo(path) {
     const li = document.createElement("li");
     const icon = document.createElement("span");
     icon.className = "m-dir-icon";
-    icon.textContent = "📁";
+    icon.innerHTML = ico("folder");
     const label = document.createElement("span");
     label.className = "m-dir-name";
     label.textContent = name;
@@ -2500,13 +2612,18 @@ async function navTo(path) {
   if (!info.dirs.length) {
     const li = document.createElement("li");
     li.className = "empty";
-    li.textContent = "📂 这里没有子目录了";
+    li.textContent = "这里没有子目录了";
     ul.appendChild(li);
   }
   $("m-up").disabled = !info.parent;
 }
 
 async function openPicker() {
+  pickerMode = "workspace";  // 复位：弹窗默认是绑定项目语义（folder 模式由 openFolderPicker 设置）
+  $("m-title").textContent = "选择工作区文件夹";
+  $("m-sub").textContent = "Agent 将在此文件夹内读写文件、执行命令";
+  $("m-choose").textContent = "选择此目录";
+  $("m-warn").textContent = "Agent 将获得该文件夹内完整的读写与命令执行权限，请勿选择系统目录。";
   $("m-skip").hidden = !!currentSession;
   $("modal").classList.remove("hidden");
   try {
@@ -2522,12 +2639,19 @@ async function openPicker() {
 function closePicker() {
   window.DatabaseWorkbench?.projectPickerClosed();
   directoryRequest++;
+  pickerMode = "workspace";
   $("modal").classList.add("hidden");
 }
 
 async function chooseWorkspace() {
   const path = mCwd;
   if (!path || $("m-choose").disabled) return;
+  // 文件夹附带模式：选中的目录变成路径引用附件，不绑定工作区
+  if (pickerMode === "folder") {
+    closePicker();
+    addFolderRef(path, path.replace(/\/+$/, "").split("/").pop() || path);
+    return;
+  }
   // 新任务还没有会话：选择=预绑到这个任务的首次发送（建会话时原子绑定）
   if (!currentSession) {
     if (pendingProjectPath !== path) window.SkillUI?.startProject(path);
@@ -2978,13 +3102,17 @@ function finishBoot(caughtUp) {
     // 补发里是否出现了 turn_start：有 = 客户端亲眼看到某轮从哪儿开始，足以自行定性
     // 结局；没有 = 只拿到一段"尾巴"，那就不许断言"这轮结束了"（见 bootVerdict）。
     const sawTurnStart = segments.some((seg) => seg.events[0]?.evt.type === "turn_start");
+    // 本页自己刚提交、回合还没在服务端起步（回令还在、没见到它的 turn_start）
+    const ownPending = Boolean(myNonce) && !activeTurnMid;
     const verdict = TurnSnapshot.bootVerdict({
       caughtUp,
       localStreaming: streaming,
       activeTurnMid,
       completedMids: historyCompletedMids,
       sawTurnStart,
+      ownPending,
     });
+    if (verdict.action === "none" && ownPending) armOwnTurnGrace();
     if (verdict.action === "settle") {
       // 服务端这一轮已经结束了（补发段完整覆盖到 turn_end）：走正常收尾，
       // 不能按"断线中断"处理——那会绕过已读标记与桌面通知。
@@ -3000,6 +3128,25 @@ function finishBoot(caughtUp) {
     finishingBoot = false;
   }
   if (viewVersion === sessionViewVersion) dispatchNextQueued();
+}
+
+// 本页刚发出的回合还没在服务端起步时（见 bootVerdict 的 ownPending 分支），提交也
+// 可能真的起不来（队列被暂停 / 服务异常）。留一个宽限：到点仍没看到自己的
+// turn_start，就再问一次服务端，确实没在跑才按中断收尾。
+let ownTurnGraceTimer = null;
+function armOwnTurnGrace() {
+  clearTimeout(ownTurnGraceTimer);
+  const sid = currentSession, view = sessionViewVersion;
+  ownTurnGraceTimer = setTimeout(async () => {
+    ownTurnGraceTimer = null;
+    if (!myNonce || activeTurnMid || !streaming || sid !== currentSession || view !== sessionViewVersion) return;
+    const snap = await fetchTurnSnapshot(sid).catch(() => null);
+    if (sid !== currentSession || view !== sessionViewVersion) return;
+    if (snap && snap.running) return;  // 服务端在跑：turn_start 很快就到
+    if (myNonce && !activeTurnMid && streaming) {
+      finalizeInterruptedRound("这次提交没有开始执行（服务端没有运行中的回合），可重新发送");
+    }
+  }, 12000);
 }
 
 // 本页是否正在实时渲染"这一回合"（进行中回合的 mid 与最后一条用户消息的 mid 一致）。
@@ -3108,7 +3255,7 @@ function applyRoundEndActions(actions) {
 // 与 turn_end 的差别（有意为之，不是遗漏）：这里【不】标记已读、【不】弹桌面
 // 通知——回合其实没跑完，宣称"回答已完成"是撒谎。但公共半边（计时器/流式态/
 // 队列推进）必须走同一份实现，这正是此前出 bug 的地方。
-function finalizeInterruptedRound() {
+function finalizeInterruptedRound(message) {
   applyRoundEndActions(endRound(refreshTurnState(), "interrupted"));
   if (liveBubble) {
     liveBubble.classList.remove("streaming");
@@ -3119,7 +3266,7 @@ function finalizeInterruptedRound() {
     note.textContent = "（连接中断，本回合未完成；你的输入已保存，回答未生成）";
     chatEl.appendChild(note);
   }
-  toast("连接已恢复；中断的回合没有生成回答，可重新发送");
+  toast(message || "连接已恢复；中断的回合没有生成回答，可重新发送");
 }
 
 // resync：服务端判定缺口补不齐（缓冲被挤掉 / 服务重启内存清空）。
@@ -3301,7 +3448,7 @@ function showStatPop(popId, segId) {
 }
 
 function metaText(elapsed, u) {
-  let t = `⏱ ${elapsed}s`;
+  let t = `${elapsed}s`;
   if (u && u.total_tokens) {
     // 万位缩写：原始 5 位数直接怼在统计行里读起来费劲（33359 → 3.3万）
     t += ` · 累计 ↑${fmtWan(u.prompt_tokens)} ↓${fmtWan(u.completion_tokens)}`;
@@ -3726,6 +3873,7 @@ function applyEvent(evt, seq) {
   if (t === "turn_inputs_changed") { void ConversationInputsUI.refresh(); return; }
   if (t === "queue_changed") { void ServerQueueUI.refresh(); return; }
   if (t === "turn_start") {
+    clearTimeout(ownTurnGraceTimer); ownTurnGraceTimer = null;  // 自己的回合起步了，宽限作废
     const submission = inFlight.get(evt.nonce);
     if (submission) submission.confirmed = true;
     const recovered = pendingQueue.find(entry => entry.nonce === evt.nonce && entry.owner === who);
@@ -3813,7 +3961,7 @@ function applyEvent(evt, seq) {
     }
     if (!thinkSeg) {
       roundNeedHead = false;  // 这轮的思考来了：标题进窗内，时间线不用补
-      const headText = `🧠 思考 · 第 ${curRoundNo || "?"} 轮`;
+      const headText = `思考 · 第 ${curRoundNo || "?"} 轮`;
       // 快照窗里可能已有同一轮的思考段（切回时快照只存到当下，补发却从轮首
       // 重放整轮）：整段让位给补发的完整流，避免同轮思考出现"前缀段+全文段"。
       for (const h of thinkBox.querySelectorAll(".think-seg-head")) {
@@ -4052,13 +4200,13 @@ function applyEvent(evt, seq) {
       traceEl.querySelector("summary").textContent =
         `已工作 ${fmtElapsed((Date.now() - traceStart()) / 1000)} · 出错`;
     }
-    const eb = bubble("assistant error", "❌ " + evt.message);
+    const eb = bubble("assistant error", evt.message);
     // 结构化错误（errorAttribution.retryable 语义）：余额/限流/网络类错误
     // 渲染"重试"按钮——充值后一键重发，不再要用户翻出上一条消息重打一遍。
     if (evt.retryable && lastSent && lastSent.text) {
       const btn = document.createElement("button");
       btn.className = "retry-btn";
-      btn.textContent = "↻ 重试上一条";
+      btn.textContent = "重试上一条";
       btn.addEventListener("click", () => {
         btn.disabled = true;
         btn.textContent = "已重发";
@@ -4107,7 +4255,7 @@ function setStreaming(on) {
   // placeholder 不能无条件重置：归档会话锁定时显示"已归档（只读）"提示，
   // 之前回合结束/手动停止走这里会把提示覆盖回普通文案，用户误以为还能发
   inputEl.placeholder = currentSessionArchived
-    ? "该任务已归档（只读），↩ 恢复后可继续对话"
+    ? "该任务已归档（只读），恢复后可继续对话"
     : on
       ? "继续输入以排队后续修改"
       : "输入问题或任务，Enter 发送（Shift+Enter 换行）";
@@ -4153,6 +4301,7 @@ function resetStreamState() {
   // 会重新满足自动展开条件 → 每次切进有清单的会话浮窗都自己弹开（真实 bug）。
   // 意愿周期 = 一个回合：新回合发送时在 send() 里重置。
   $("todo-pop").classList.add("hidden");
+  clearTimeout(ownTurnGraceTimer); ownTurnGraceTimer = null;
   setStreaming(false);
   myNonce = null;
   liveBubble = null; metaEl = null;
@@ -4182,7 +4331,7 @@ let notifyOn = localStorage.getItem(NOTIFY_KEY) === "1";
 
 function renderBell() {
   const chip = $("bell-chip");
-  chip.textContent = notifyOn ? "🔔" : "🔕";
+  chip.innerHTML = (typeof Icons !== "undefined" && Icons.svg) ? Icons.svg(notifyOn ? "bell" : "bell-off") : (notifyOn ? "🔔" : "🔕");
   chip.title = notifyOn ? "桌面通知：开（仅页面在后台时提醒）" : "桌面通知：关";
 }
 
@@ -4369,19 +4518,22 @@ async function send() {
     toast("附件还在上传中，请等进度走完再发送");
     return;
   }
-  if (attachments.some(a => !a.data && !a.uploaded)) {  // 小附件还在读文件：等下一拍
+  if (attachments.some(a => a.reading)) {  // 小附件还在读文件：等下一拍
     toast("附件还在读取中，请稍候一秒再发送");
     return;
   }
   // 已分块上传的大附件：只带 name（不带 data），服务端已落盘；
+  // 文件夹引用：只带 path，agent 直接读本机目录；
   // 小附件：沿用内联 data，由服务端落盘。
   if (editTarget && pendingQueue.length) { toast("有排队消息待处理，请先清理再发送回退编辑"); return; }
   if (window.SkillUI && !SkillUI.readyToSend()) return;
   const selectedSkills = window.SkillUI ? SkillUI.selection() : [];
-  const payloadAtts = attachments.map(a => a.uploaded
-    ? { kind: a.kind, name: a.name, mime: a.mime, data: "" }
-    : { kind: a.kind, name: a.name, mime: a.mime, data: a.data });
-  const outAtts = attachments.map(a => ({ kind: a.kind, name: a.name, preview: a.preview }));
+  const payloadAtts = attachments.map(a => a.kind === "folder"
+    ? { kind: a.kind, name: a.name, path: a.path, data: "" }
+    : a.uploaded
+      ? { kind: a.kind, name: a.name, mime: a.mime, data: "" }
+      : { kind: a.kind, name: a.name, mime: a.mime, data: a.data });
+  const outAtts = attachments.map(a => ({ kind: a.kind, name: a.name, path: a.path, preview: a.preview }));
   const item = outgoingItem(text, payloadAtts, selectedSkills);
   if (item.delivery === "steer" && !asSupplement) {  // 带附件/回退编辑：退回普通的下一条
     item.delivery = "queue";
@@ -4532,11 +4684,11 @@ function renderQueueBar() {
     row.title = item.text || "（仅附件）";  // 单行省略后的全文提示
     const handle = document.createElement("span");
     handle.className = "q-drag";
-    handle.textContent = "⠿";
+    handle.innerHTML = ico("grip-vertical");
     row.appendChild(handle);
     const t = document.createElement("div");
     t.className = "q-text";
-    t.textContent = (item.skills?.length ? "✦ " + item.skills.map(s => s.name || s.id).join("、") + " · " : "") + (item.text || "（仅附件）");
+    t.textContent = (item.skills?.length ? "技能 " + item.skills.map(s => s.name || s.id).join("、") + " · " : "") + (item.text || "（仅附件）");
     if (item.delivery === "steer") t.textContent = "补充当前任务 · " + t.textContent;
     if (item.expectedWorkspace !== undefined && item.expectedWorkspace !== confirmedWorkspace) {
       t.textContent = "项目已变更，切回原项目或编辑后发送 · " + t.textContent;
@@ -4589,7 +4741,7 @@ function renderQueueBar() {
         dispatchNextQueued();
         renderQueueBar();
       });
-    } else mk("⬆ 立即", "优先执行这一条", async () => {
+    } else mk("立即", "优先执行这一条", async () => {
       item.immediate = true;
       const i = pendingQueue.indexOf(item);
       item.created = Math.min(...pendingQueue.map(entry => entry.created)) - 1;
@@ -4599,7 +4751,7 @@ function renderQueueBar() {
       if (streaming) stopGeneration();
       else dispatchNextQueued();
     }, "q-immediate");
-    mk(item.delivery === "steer" ? "作为下一项编辑" : "✏", item.delivery === "steer" ? "保留原文，改为下一项任务" : "编辑", async () => {
+    mk(item.delivery === "steer" ? "作为下一项编辑" : "编辑", item.delivery === "steer" ? "保留原文，改为下一项任务" : "编辑", async () => {
       if (inputEl.value || attachments.length) { toast("请先处理输入框里的草稿"); return; }
       if (item.state === "uncertain") { toast("请先重试以确认原消息是否已接收"); return; }
       pendingQueue.splice(pendingQueue.indexOf(item), 1);
@@ -4608,7 +4760,8 @@ function renderQueueBar() {
       ConversationInputsUI.fromItem(item);
       if (window.SkillUI) SkillUI.setSelection(item.skills || []);
       for (const a of item.payloadAtts) {
-        attachments.push({ kind: a.kind, name: a.name, mime: a.mime, data: a.data, uploaded: !a.data && !!a.name,
+        attachments.push({ kind: a.kind, name: a.name, mime: a.mime, data: a.data, path: a.path,
+                           uploaded: a.kind !== "folder" && !a.data && !!a.name,
                            preview: a.kind === "image" ? `data:${a.mime};base64,${a.data}` : "" });
       }
       renderAttachTray();
@@ -4618,7 +4771,7 @@ function renderQueueBar() {
       inputEl.focus();
       dispatchNextQueued();
     });
-    mk("🗑", "删除", async () => {
+    mk("删除", "删除这条排队消息", async () => {
       await Outbox.remove(item);
       const index = pendingQueue.indexOf(item);
       if (index >= 0) pendingQueue.splice(index, 1);
@@ -4822,6 +4975,7 @@ bind("todo-close", "click", () => {
 // 现在与 ctx/git/attach 等浮窗同一逻辑：点击浮窗外任意位置即关闭（全局 click 处理）。
 bind("attach-btn", "click", () => $("file-input").click());
 bind("file-input", "change", onFilesChosen);
+bind("folder-btn", "click", () => openFolderPicker());
 bind("input", "paste", onPaste);
 bindDragAndDrop(document.querySelector(".composer"));
 bind("send", "click", () => (streaming ? stopGeneration() : send()));
@@ -4912,6 +5066,19 @@ bind("stat-seg-tok", "click", () => showStatPop("tok-pop", "stat-seg-tok"));
 bind("stat-seg-ctx", "click", () => showCtxPop($("stat-seg-ctx")));
 bind("perm-chip", "click", togglePermPop);
 bind("user-btn", "click", toggleUserPop);
+// 外观：浅色 / 深色 / 跟随系统（theme.js 负责持久化与 html[data-theme]，这里只同步选中态）
+function renderThemeOptions() {
+  const mode = window.Theme ? Theme.get() : "system";
+  for (const btn of document.querySelectorAll(".up-theme-opt")) {
+    const on = btn.dataset.themeMode === mode;
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-checked", String(on));
+  }
+}
+for (const btn of document.querySelectorAll(".up-theme-opt")) {
+  btn.addEventListener("click", () => { if (window.Theme) Theme.set(btn.dataset.themeMode); renderThemeOptions(); });
+}
+renderThemeOptions();
 bind("pop-logout", "click", logoutNow);
 bind("up-manage", "click", () => {
   $("user-pop").classList.add("hidden");
@@ -5029,7 +5196,7 @@ function gitWsName() {
 function gitPickHint() {
   if (!wsCustom) return pendingProjectPath
     ? "项目已选好，发送第一条消息后即可查看提交记录"
-    : "这个任务还没有项目文件夹：点输入框上方的「📁 选择项目」选一个目录，再点这里就能看提交记录";
+    : "这个任务还没有项目文件夹：点输入框上方的「选择项目」选一个目录，再点这里就能看提交记录";
   return "";
 }
 
@@ -5148,8 +5315,8 @@ function renderGitList(data, reset) {
   // 只靠分支名分不清是哪个仓库（都在 main 上时尤其明显）。
   const scope = $("git-scope");
   const wsPath = $("ws-pick") ? $("ws-pick").title : "";
-  scope.textContent = data.ok && wsPath ? `📁 ${wsPath}` : "";
-  scope.title = scope.textContent;
+  scope.innerHTML = data.ok && wsPath ? icoText("folder", wsPath) : "";
+  scope.title = data.ok ? wsPath : "";
   setGitChipBranch(data.ok ? data.branch : "");
   // 底部身份行：告诉用户"我"是按哪个 git 身份判定的
   const id = data.identity || {};
@@ -5407,7 +5574,7 @@ function branchItem(b) {
   if (b.current) {
     const tick = document.createElement("span");
     tick.className = "tick";
-    tick.textContent = "✓";
+    tick.innerHTML = ico("check");
     el.appendChild(tick);
   }
   // 当前分支不可点（切自己无意义）；其余点击即切换。
@@ -5531,7 +5698,9 @@ function initSidebar() {
     if (!collapsed) side.classList.remove("floating", "peek");
     else side.classList.add("floating");
     hover.classList.toggle("hidden", !collapsed);
-    btn.textContent = collapsed ? "⇥" : "⇤";
+    // 图标随状态翻转（icons.js 已挂全局；拿不到时退回旧字符）
+    btn.innerHTML = (typeof Icons !== "undefined" && Icons.svg)
+      ? Icons.svg(collapsed ? "panel-left-open" : "panel-left-close", 16) : (collapsed ? "⇥" : "⇤");
     btn.title = collapsed ? "展开侧栏" : "收起侧栏";
     localStorage.setItem(SIDE_COLLAPSED_KEY, collapsed ? "1" : "0");
   };
@@ -5561,7 +5730,7 @@ function initSidebar() {
     if (isMobileMode()) {
       side.classList.remove("collapsed", "floating", "peek");
       hover.classList.add("hidden");
-      btn.textContent = "✕";
+      btn.innerHTML = ico("x");
       btn.title = "关闭任务列表";
     } else {
       setCollapsed(localStorage.getItem(SIDE_COLLAPSED_KEY) === "1");
@@ -5695,7 +5864,7 @@ function renderTodoChip() {
   const left = sessionTodos.filter((t) => t.status !== "done").length;
   chip.classList.remove("hidden");
   chip.classList.toggle("all-done", left === 0);
-  badge.textContent = left === 0 ? "✅" : String(left);
+  badge.innerHTML = left === 0 ? ico("check", 11) : esc(String(left));
   chip.title = left === 0 ? "任务清单：全部完成" : `任务清单：还剩 ${left} 项未完成`;
 }
 
@@ -5714,7 +5883,7 @@ function renderTodoPop() {
   const total = sessionTodos.length;
   const done = sessionTodos.filter((t) => t.status === "done").length;
   if (title) {
-    title.textContent = done === total ? "📋 任务清单 · 全部完成" : "📋 任务清单";
+    title.textContent = done === total ? "任务清单 · 全部完成" : "任务清单";
   }
   body.innerHTML = "";
   // 条目图标由 CSS 按 status 类绘制（待办空心圈 / 进行中圈 / 完成绿勾），
@@ -5763,7 +5932,7 @@ function renderTodoPop() {
     if (!streaming) state.className += " paused";
   } else if (done === total) {
     state.className = "todo-foot-state alldone";
-    state.textContent = "🎉 全部完成";
+    state.textContent = "全部完成";
   } else if (streaming) {
     state.className = "todo-foot-state running";
     const ico = document.createElement("span");
@@ -5830,13 +5999,13 @@ async function loadAttachments() {
   const countEl = $("attach-count");
   if (!currentSession) {
     attachItems = [];
-    if (countEl) countEl.textContent = "0";
+    if (countEl) countEl.textContent = "0"; countEl.hidden = true;
     return;
   }
   try {
     const data = await api(`/api/sessions/${encodeURIComponent(currentSession)}/attachments`);
     attachItems = data.attachments || [];
-    if (countEl) countEl.textContent = String(attachItems.length);
+    if (countEl) countEl.hidden = false; countEl.textContent = String(attachItems.length);
   } catch (e) { /* 计数是次要信息，失败不打扰用户 */ }
 }
 
@@ -5932,7 +6101,7 @@ function resetAttachPop() {
   attachItems = [];
   attachActive = "";
   const countEl = $("attach-count");
-  if (countEl) countEl.textContent = "0";
+  if (countEl) countEl.textContent = "0"; countEl.hidden = true;
 }
 
 function toggleAttachPop() {
@@ -6062,7 +6231,7 @@ function renderAttachList() {
     if (/\.md$/i.test(it.name || "")) {
       const tocBtn = document.createElement("span");
       tocBtn.className = "attach-toc-btn";
-      tocBtn.textContent = "☰";
+      tocBtn.innerHTML = ico("list-tree");
       tocBtn.title = "查看文档目录";
       tocBtn.addEventListener("click", (e) => {
         e.stopPropagation();  // 别触发 li 的「打开这份附件」
@@ -6084,12 +6253,12 @@ function renderAttachList() {
 function makeDeleteBtn(cls, name, delFn) {
   const btn = document.createElement("span");
   btn.className = cls;
-  btn.textContent = "🗑";
+  btn.innerHTML = ico("trash-2");
   btn.title = "删除";
   let timer = null;
   const disarm = () => {
     btn.classList.remove("confirm");
-    btn.textContent = "🗑";
+    btn.innerHTML = ico("trash-2");
     if (timer) { clearTimeout(timer); timer = null; }
   };
   btn.addEventListener("click", async (e) => {
@@ -6121,7 +6290,7 @@ async function deleteAttachment(name) {
     { method: "DELETE" });
   attachItems = attachItems.filter((a) => a.name !== name);
   const countEl = $("attach-count");
-  if (countEl) countEl.textContent = String(attachItems.length);
+  if (countEl) countEl.hidden = false; countEl.textContent = String(attachItems.length);
   if (attachActive === name) {
     attachActive = null;
     $("attach-view").innerHTML = '<div class="attach-empty">附件已删除。</div>';
@@ -6380,6 +6549,7 @@ function toggleDocsPanel() {
   if (p.classList.contains("hidden")) {
     p.classList.remove("hidden");
     closeBrowserPanel();  // 与浏览器栏互斥（共用 --docs-w）
+    window.SidePane?.close();  // 右侧栏同占右侧，三者互斥
     loadDocsList();
   } else {
     p.classList.add("hidden");
@@ -6403,7 +6573,7 @@ function resetDocsPanel() {
   const view = $("docs-view");
   if (view) view.innerHTML = "";
   const countEl = $("docs-count");
-  if (countEl) countEl.textContent = "0";
+  if (countEl) countEl.textContent = "0"; countEl.hidden = true;
   currentDoc = null;
   syncDocActions();
 }
@@ -6415,14 +6585,14 @@ async function loadDocsList() {
   if (!list) return;
   if (!currentSession) {
     list.innerHTML = "";
-    if (countEl) countEl.textContent = "0";
+    if (countEl) countEl.textContent = "0"; countEl.hidden = true;
     renderDocsEmpty("本会话还没有文档，试试让 agent 生成一份。");
     return;
   }
   try {
     const data = await api(`/api/sessions/${encodeURIComponent(currentSession)}/docs`);
     const docs = data.docs || [];
-    if (countEl) countEl.textContent = String(docs.length);
+    if (countEl) countEl.hidden = false; countEl.textContent = String(docs.length);
     list.innerHTML = "";
     if (!docs.length) {
       renderDocsEmpty("本会话还没有文档，试试让 agent 生成一份。");
@@ -6516,8 +6686,8 @@ async function copyCurrentDoc() {
   }
   setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
   if (btn) {
-    btn.textContent = ok ? "✅" : "❌";
-    setTimeout(() => { btn.textContent = "📋"; }, 1200);
+    btn.innerHTML = ico(ok ? "check" : "x");
+    setTimeout(() => { btn.innerHTML = ico("copy"); }, 1200);
   }
   toast(ok ? "已复制：可粘贴为文件，或粘贴为文本" : "复制失败：浏览器拒绝了剪贴板访问",
     ok ? "success" : "error");
@@ -6589,6 +6759,7 @@ function toggleBrowserPanel() {
   if(panel.classList.contains("hidden")) {
     panel.classList.remove("hidden");
     closeDocsPanel();
+    window.SidePane?.close();  // 右侧栏同占右侧，三者互斥
     void refreshBrowserState();
   } else {
     panel.classList.add("hidden");
@@ -6721,10 +6892,11 @@ async function renderArchiveList() {
       const head = document.createElement("li");
       head.className = "group-head";
       const collapsed = archCollapsedGroups.has(key);
-      const icon = key === "__other__" ? "💬" : "📁";
       const text = document.createElement("span");
       text.className = "gh-label";
-      text.textContent = `${collapsed ? "▸" : "▾"} ${icon} ${g.label}（${g.items.length}）`;
+      text.innerHTML = ico(collapsed ? "chevron-right" : "chevron-down") +
+        ico(key === "__other__" ? "messages-square" : "folder") +
+        "<span>" + esc(`${g.label}（${g.items.length}）`) + "</span>";
       text.addEventListener("click", (e) => {
         // 阻止冒泡到 document 的"点浮窗外关闭"监听：重建后 e.target 已脱离
         // 浮窗树，会被误判为外部点击而关掉浮窗
@@ -6789,7 +6961,7 @@ function archiveRow(s) {
   title.textContent = s.title || "新任务";
   const un = document.createElement("button");
   un.className = "arch-btn";
-  un.textContent = "↩ 恢复";
+  un.innerHTML = ico("undo-2", 13) + "恢复";
   un.title = "恢复到任务列表";
   un.addEventListener("click", async (e) => {
     e.stopPropagation();
@@ -6805,7 +6977,7 @@ function archiveRow(s) {
   });
   const del = document.createElement("button");
   del.className = "arch-btn del";
-  del.textContent = "🗑";
+  del.innerHTML = ico("trash-2");
   del.title = "删除任务（不可恢复）";
   del.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -7085,8 +7257,8 @@ function renderMemoryList() {
     meta.className = "mp-row-meta";
     const bits = [];
     if (m.type) bits.push(m.type);
-    if (m.deprecated) bits.push("⛔ 已作废（不注入）");
-    if (m.sensitive) bits.push("🔒 含敏感信息（不注入）");
+    if (m.deprecated) bits.push("已作废（不注入）");
+    if (m.sensitive) bits.push("含敏感信息（不注入）");
     if (m.when) bits.push(m.when);
     meta.textContent = bits.join(" · ");
     main.appendChild(meta);

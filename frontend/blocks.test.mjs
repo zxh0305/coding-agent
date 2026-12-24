@@ -328,7 +328,7 @@ test("嵌套：实时 subagent 事件按 parent 归并进 spawn 工具块", () =
                    ["round", "tool", "round", "note"]);
   const subTool = st.items.find((i) => i.kind === "tool");
   assert.equal(subTool.status, "ok"); // 卡内配对成功，不是孤儿
-  assert.equal(st.items[st.items.length - 1].text, "✅ 完成 · 2 轮");
+  assert.equal(st.items[st.items.length - 1].text, "完成 · 2 轮");
   // 不计步数、不进平铺：父回合步数仍是 1
   assert.equal(proc.steps, 1);
   assert.deepEqual(proc.items.filter((i) => i.kind === "tool").map((i) => i.name),
@@ -405,8 +405,8 @@ test("嵌套：多任务并行各归各卡", () => {
   const st = proc.items.find((i) => i.name === "spawn_subagent").subtasks;
   assert.equal(st.length, 2);
   assert.deepEqual(st.map((s) => s.index), [0, 1]);
-  assert.equal(st[0].items.at(-1).text, "✅ 完成 · 1 轮");
-  assert.equal(st[1].items.at(-1).text, "❌ boom");
+  assert.equal(st[0].items.at(-1).text, "完成 · 1 轮");
+  assert.equal(st[1].items.at(-1).text, "boom");
 });
 
 test("从历史消息提取技能保留完整正文并排除附件说明", () => {
