@@ -1131,7 +1131,16 @@ async function loadHistoryPage() {
     hideWelcome();
     recordCompletedHistory(data.messages);
     for (const m of data.messages) {
-      if (m.mid) historyMids.add(m.mid);  // 事件流补发去重的比对基准
+      if (m.mid) {
+        historyMids.add(m.mid);  // 事件流补发去重的比对基准
+        // 避免切会话/新任务竞态下重复追加已在 #chat 中的同一条用户消息与过程卡
+        if (initialLoad && chatEl.querySelector(`[data-mid="${CSS.escape(m.mid)}"]`)) {
+          continue;
+        }
+      }
+      if (m._runningTrace && m.mid && chatEl.querySelector(`[data-turn-mid="${CSS.escape(m.mid)}"], [data-livetrace="${CSS.escape(m.mid)}"]`)) {
+        delete m._runningTrace;
+      }
       // 逐条隔离：单条消息渲染异常（脏数据）不应连累其后整批消息不渲染——
       // 过去的写法是一条抛异常就中断整个循环，用户看到「一片空白 + 红条」，
       // 其余本来完好的消息全部丢失。
@@ -4238,6 +4247,14 @@ function applyEvent(evt, seq) {
       const st = liveTracker.state();
       traceEl.querySelector("summary").textContent =
         `已工作 ${fmtElapsed(evt.elapsed_s)} · ${st ? st.steps : 0} 步`;
+    }
+    // 兜底：同回合若因竞态残留了带 .running 的快照卡，一并收尾摘掉 running，防止秒数空跑
+    if (activeTurnMid) {
+      const escTurn = CSS.escape(activeTurnMid);
+      for (const d of chatEl.querySelectorAll(`details.trace.running[data-turn-mid="${escTurn}"], details.trace.running[data-livetrace="${escTurn}"]`)) {
+        d.classList.remove("running");
+        d.open = false;
+      }
     }
     scrollBottom();  // 回答完成：贴底用户直接看到答案，上滑用户不受打扰
     loadSessions();  // 任务时间/排序刷新
