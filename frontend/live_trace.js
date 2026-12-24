@@ -129,7 +129,12 @@ function createLiveTrace(deps) {
     const summary = document.createElement("summary");
     summary.textContent = "已思考 0 秒";
     traceEl.appendChild(summary);
-    chatEl.appendChild(traceEl);
+    // 过程卡固定在本回合提问气泡之后（回合开头），而不是追加到聊天流末尾：
+    // 否则晚到的 ensureTrace 会把卡顶到答案后面，结束后看着像"过程卡跑到了结尾"。
+    const anchor = g("activeTurnMid")
+      ? chatEl.querySelector(`[data-role="user"][data-mid="${CSS.escape(g("activeTurnMid"))}"]`)
+      : [...chatEl.querySelectorAll('[data-role="user"]')].pop();
+    if (anchor) anchor.after(traceEl); else chatEl.appendChild(traceEl);
     watchUserToggle(traceEl);
     markTraceTurn();  // 打回合归属（上面两条接管分支的卡早已带标记）
   }
