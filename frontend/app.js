@@ -3291,11 +3291,24 @@ function applyTurnSnapshotInner(rawSnap, isCurrentView) {
     const block = window.CodingAgentBlocks.runningTraceBlock({
       _runningTrace: snap.trace, _runningStartedAt: snap.startedAt, role: "user", mid: snap.userMid,
     });
-    // 已有同回合的过程卡（补发先到一步）就不画第二张
-    const dup = chatEl.querySelector(`[data-turn-mid="${CSS.escape(snap.userMid)}"]`);
-    if (block && !dup) liveEl = blocksRenderer.renderBlock(block);
+    // 已有同回合的过程卡（补发或历史 running_trace 先到一步）就不画第二张
+    const escMid = CSS.escape(snap.userMid);
+    const dup = chatEl.querySelector(
+      `[data-turn-mid="${escMid}"], [data-livetrace="${escMid}"], details.trace.running`
+    );
+    if (block && !dup) {
+      liveEl = blocksRenderer.renderBlock(block);
+      if (liveEl) {
+        liveEl.dataset.livetrace = snap.userMid;
+        liveEl.dataset.turnMid = snap.userMid;
+      }
+    }
   }
-  if (liveEl) chatEl.appendChild(liveEl);
+  if (liveEl) {
+    const rawUser = chatEl.querySelector(`[data-role="user"][data-mid="${CSS.escape(snap.userMid)}"]`);
+    const anchor = rawUser?.closest?.(".msg-group") || rawUser;
+    if (anchor) anchor.after(liveEl); else chatEl.appendChild(liveEl);
+  }
   // 启动 L1 现场：停在权限确认 / 正常跑都进入"生成中"（停止按钮 + 计时），
   // 计时起点用服务端给的回合真起点，避免刷新后从 0 重数。
   activeTurnMid = snap.userMid;

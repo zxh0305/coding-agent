@@ -111,14 +111,18 @@ function createLiveTrace(deps) {
     // 认领本 tab 的乐观占位卡（performSend 在 POST 前画的"正在思考…"卡）：
     // turn_start 复位过 traceEl=null，不认领就会另建一张——页面上出现两张
     // 过程卡，占位那张永远停在"已思考 0.0 秒 · 0 步"（用户截图抓到过）。
-    const ph = chatEl.querySelector("details.trace.running");
+    const ph = (g("activeTurnMid")
+      ? chatEl.querySelector(`details.trace.running[data-turn-mid="${CSS.escape(g("activeTurnMid"))}"]`)
+      : null) || chatEl.querySelector("details.trace.running");
     if (ph) {
+      ph.removeAttribute("data-livetrace");
       traceEl = ph;
       thinkBox = ph.querySelector(".proc-line, .think-line");
       procBox = thinkBox;
       if (procBox && procBox.classList.contains("proc-line")) ProcGroups.flatten(procBox);
       noteBox = ph.querySelector(".note-box");
       watchUserToggle(ph);
+      markTraceTurn();
       return;
     }
     traceEl = document.createElement("details");
