@@ -289,7 +289,14 @@ class TestTerminalComplete(SidePaneBase):
         self.assertIn("echo", sidepane._terminal_complete(str(self.ws), "ec"))
 
     def test_complete_path_prefix(self):
-        self.assertIn("README.md", sidepane._terminal_complete(str(self.ws), "cd RE"))
+        self.assertIn("README.md", sidepane._terminal_complete(str(self.ws), "cat RE"))
+
+    def test_complete_cd_only_returns_dirs(self):
+        self.assertNotIn("README.md", sidepane._terminal_complete(str(self.ws), "cd RE"))
+        self.assertIn("src/", sidepane._terminal_complete(str(self.ws), "cd sr"))
+
+    def test_complete_leading_spaces_still_completes_command(self):
+        self.assertIn("python3", sidepane._terminal_complete(str(self.ws), "  py"))
 
     def test_complete_subdir_path(self):
         self.assertIn("src/main.py", sidepane._terminal_complete(str(self.ws), "ls src/ma"))

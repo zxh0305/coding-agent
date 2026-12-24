@@ -300,15 +300,21 @@
     const baseName = () => { const parts = cwd.replace(/\\/g, "/").split("/").filter(Boolean); return parts.length ? parts[parts.length - 1] : "/"; };
     const promptText = () => `${user}@${host} ${baseName()} %`;
 
-    // 提示符行：真实 input 负责输入（文字透明、光标透明），旁边的镜像负责显示文字和块状光标
+    // 提示符行：真实 input 负责输入（文字透明、光标透明），旁边的镜像负责显示文字和随光标移动的块状光标
     const promptRow = node("div", "spane-term-prompt");
-    promptRow.innerHTML = `<span class="spane-term-ps" aria-hidden="true"></span><span class="spane-term-edit"><span class="spane-term-mirror"></span><span class="spane-term-caret" aria-hidden="true"></span><input type="text" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" aria-label="终端命令"></span>`;
-    const psEl = promptRow.querySelector(".spane-term-ps"), mirror = promptRow.querySelector(".spane-term-mirror");
-    const edit = promptRow.querySelector(".spane-term-edit"), input = promptRow.querySelector("input");
+    promptRow.innerHTML = `<span class="spane-term-ps" aria-hidden="true"></span><span class="spane-term-edit"><span class="spane-term-before"></span><span class="spane-term-caret" aria-hidden="true"></span><span class="spane-term-after"></span><input type="text" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" aria-label="终端命令"></span>`;
+    const psEl = promptRow.querySelector(".spane-term-ps");
+    const beforeEl = promptRow.querySelector(".spane-term-before"), afterEl = promptRow.querySelector(".spane-term-after");
+    const input = promptRow.querySelector("input");
     function renderPrompt() { psEl.textContent = promptText(); }
-    function renderMirror() { mirror.textContent = input.value; }
-    input.addEventListener("input", renderMirror);
-    input.addEventListener("focus", () => root.classList.add("spane-term-focused"));
+    function renderMirror() {
+      const val = input.value;
+      const pos = typeof input.selectionStart === "number" ? input.selectionStart : val.length;
+      beforeEl.textContent = val.slice(0, pos);
+      afterEl.textContent = val.slice(pos);
+    }
+    for (const ev of ["input", "keyup", "click", "select"]) input.addEventListener(ev, renderMirror);
+    input.addEventListener("focus", () => { root.classList.add("spane-term-focused"); renderMirror(); });
     input.addEventListener("blur", () => root.classList.remove("spane-term-focused"));
     const scrollEnd = () => { log.scrollTop = log.scrollHeight; };
     // 所有输出都插在提示符行前面：提示符永远是最末一行
@@ -451,6 +457,7 @@
     tab.focus = () => input.focus();
     return {
       root,
+      focus: () => input.focus(),
       mount() {
         cwd = HINT() || cwd; renderPrompt();
         // 用户名 / 主机名 / 真实目录来自后端：提示符和系统终端保持一致

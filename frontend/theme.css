@@ -760,7 +760,8 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
 .chip.ws-unset { border-style: solid; color: var(--accent); background: var(--accent-soft); }
 .chip.ws-unset:hover { background: var(--accent-soft); color: var(--accent); }
 #perm-chip.perm-chip-warn, .perm-chip-warn { color: var(--warning); }
-#model-chip { margin-left: auto; max-width: 260px; color: var(--fg-2); }
+.toolbar-meta { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; flex: 0 0 auto; flex-wrap: nowrap; min-width: 0; }
+#model-chip { max-width: 240px; color: var(--fg-2); flex: 0 1 auto; }
 #model-chip .ico { color: var(--fg-4); }
 #attach-btn, #folder-btn { width: 30px; padding: 0; justify-content: center; }
 #docs-count, #skills-count, #archive-count { font-variant-numeric: tabular-nums; }
@@ -825,11 +826,16 @@ button.send-btn.stop, button.send-btn.stop:hover { background: var(--primary); }
 }
 .skill-favorites button { border-radius: var(--r-full); }
 
-/* 状态条（输入框下方三段） */
-.stat-bar { margin: 0 0 0 2px; padding: 0; font-size: var(--fs-11); color: var(--fg-4); gap: 2px; flex: 0 0 auto; flex-wrap: nowrap; }
-.stat-seg { padding: 3px 8px; border-radius: var(--r-full); gap: 5px; }
+/* 状态条：只保留上下文占用，无外框紧贴模型按钮左侧 */
+.stat-bar {
+  display: inline-flex; align-items: center; gap: 0;
+  margin: 0; padding: 0; border: 0;
+  font-size: var(--fs-11); color: var(--fg-4);
+  flex: 0 0 auto; flex-wrap: nowrap;
+}
+.stat-seg { padding: 3px 6px; border-radius: var(--r-full); gap: 4px; white-space: nowrap; }
 .stat-seg:hover { background: var(--fill-hover); color: var(--fg-2); }
-.stat-seg .stat-ico { display: inline-flex; opacity: .9; }
+.stat-seg .stat-ico { display: inline-flex; opacity: .8; }
 
 /* ---------- 8. 浮层通用 ---------- */
 .ctx-pop, .model-pop, .user-pop, .git-pop, .attach-pop, .todo-pop, .archive-pop, .memory-pop,
@@ -1483,10 +1489,11 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 .spane-term-line.sys { color: var(--fg-4); }
 .spane-term-prompt { display: flex; align-items: flex-start; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .spane-term-ps { flex: none; color: var(--fg-3); }
-.spane-term-edit { position: relative; display: inline-flex; align-items: flex-start; flex: 1; min-width: 0; }
-.spane-term-mirror { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }
-.spane-term-caret { width: 8px; height: 1.15em; margin-left: 1px; background: var(--fg); animation: spane-term-blink 1.1s steps(1) infinite; }
-.spane-term-prompt:not(.spane-term-focused) .spane-term-caret { animation: none; opacity: .35; }
+.spane-term-prompt .spane-term-ps { margin-right: 1ch; }
+.spane-term-edit { position: relative; display: block; flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.spane-term-before, .spane-term-after { white-space: pre-wrap; overflow-wrap: anywhere; }
+.spane-term-caret { display: inline-block; vertical-align: text-bottom; width: 7px; height: 1.15em; margin: 0 -1px 0 0; background: var(--fg); animation: spane-term-blink 1.1s steps(1) infinite; }
+.spane-view-term:not(.spane-term-focused) .spane-term-caret { animation: none; opacity: .35; }
 @keyframes spane-term-blink { 50% { opacity: 0; } }
 .spane-term-edit input, .spane-term-edit input:focus { position: absolute; inset: 0; width: 100%; border: 0; outline: 0; box-shadow: none; padding: 0; margin: 0; background: transparent; color: transparent; caret-color: transparent; font: inherit; }
 .spane-term-running .spane-term-prompt { visibility: hidden; }

@@ -61,8 +61,9 @@ function chat(...nodes) {
 // 兄弟遍历才发生在 chatEl 层（内层气泡被组边界困住就走不出去了）。
 function userTurnNode(root, userMid) {
   const inner = root.children.find(n => n.dataset.role === "user" && n.dataset.mid === userMid)
-    || root.querySelector?.(`[data-role="user"]`);
-  return inner?.closest?.(".msg-group") || inner;
+    || root.children.find(n => n.className?.split(/\s+/).includes("msg-group")
+      && n.querySelector?.(`[data-role="user"]`)?.dataset?.mid === userMid);
+  return inner?.closest?.(".msg-group") || inner || null;
 }
 // 读一个兄弟节点的回合归属：组本身不一定带 role/mid（锚点打在内层气泡上），下钻取。
 function probeTurnNode(n) {

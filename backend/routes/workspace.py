@@ -5,6 +5,7 @@
 """
 
 import os
+from collections import deque
 from pathlib import Path
 
 import db
@@ -130,10 +131,12 @@ class WorkspaceRoutes:
             return self._json({"candidates": cands[:_RESOLVE_CAP], "best": best})
 
         # 没绑工作区：主目录浅层兜底，按来源分层 + 子项指纹打分。
+        # 遍历阶段使用更宽的扫描上限（_RESOLVE_SCAN_CAP），避免同名目录过多时
+        # 还没扫到 Desktop/Documents/Downloads 就被返回上限截断。
         home = _home()
         scored: list[tuple[int, int, int, int, str]] = []
         seen: set[str] = set()
-        for p in _find_dir_by_name(home, name, 2, _RESOLVE_CAP):
+        for p in _find_dir_by_name(home, name, 2, _RESOLVE_SCAN_CAP):
             rp = str(p.resolve())
             if rp in seen:
                 continue
@@ -147,8 +150,9 @@ class WorkspaceRoutes:
         self._json({"candidates": cands, "best": _pick_best(scored, wanted)})
 
 
-# 拖拽名字解析：候选数量上限（防止超大目录树拖慢响应）。
+# 拖拽名字解析：候选返回数量上限，以及主目录兜底遍历时的扫描上限。
 _RESOLVE_CAP = 20
+_RESOLVE_SCAN_CAP = 200
 
 # 用户通常把文件夹拖进来的常见来源目录（主目录下的一级目录名）。
 _DROP_DIRS = {"Desktop", "Downloads", "Documents"}
@@ -236,9 +240,11 @@ def _find_dir_by_name(root: Path, name: str, max_depth: int, cap: int):
             yield root
     except OSError:
         return
-    stack = [(root, 0)]
-    while stack and cap > 0:
-        cur, depth = stack.pop()
+    # 广度优先遍历：浅层与常见顶层目录（Desktop/Downloads/Documents）先被发现，
+    # 避免深层或反序目录先占满配额；同时跳过软链，防止循环与越界。
+    queue = deque([(root, 0)])
+    while queue and cap > 0:
+        cur, depth = queue.popleft()
         if depth >= max_depth:
             continue
         try:
@@ -246,11 +252,11 @@ def _find_dir_by_name(root: Path, name: str, max_depth: int, cap: int):
         except OSError:
             continue
         for e in children:
-            if not e.is_dir() or e.name in _RESOLVE_SKIP_DIRS:
+            if e.is_symlink() or not e.is_dir() or e.name in _RESOLVE_SKIP_DIRS:
                 continue
             if e.name == name:
                 yield e
                 cap -= 1
                 if cap <= 0:
                     return
-            stack.append((e, depth + 1))
+            queue.append((e, depth + 1))

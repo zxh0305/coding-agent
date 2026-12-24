@@ -509,13 +509,15 @@ _TERM_BUILTINS = {
 
 def _terminal_complete(cwd, command):
     """Tab 补全：首段补命令名，其余补文件/目录路径。返回候选项字符串列表。"""
-    if not command.strip():
+    stripped = command.lstrip()
+    if not stripped:
         return []
-    has_space = " " in command
-    last = command.rsplit(" ", 1)[-1].strip("'\"")
+    has_space = " " in stripped
     if not has_space:
-        return _complete_command(last)
-    return _complete_path(cwd, last)
+        return _complete_command(stripped.strip("'\""))
+    cmd_name = stripped.split(" ", 1)[0]
+    last = stripped.rsplit(" ", 1)[-1].strip("'\"")
+    return _complete_path(cwd, last, dirs_only=(cmd_name == "cd"))
 
 
 def _complete_command(prefix):
@@ -533,9 +535,14 @@ def _complete_command(prefix):
     return sorted(x for x in out if x.startswith(prefix))[:64]
 
 
-def _complete_path(cwd, last):
+def _complete_path(cwd, last, dirs_only=False):
     dirpart, base = os.path.split(last)
-    base_dir = os.path.join(cwd, dirpart) if dirpart else cwd
+    if dirpart == "~" or dirpart.startswith("~/"):
+        base_dir = os.path.expanduser(dirpart)
+    elif dirpart:
+        base_dir = os.path.join(cwd, dirpart)
+    else:
+        base_dir = cwd
     try:
         entries = os.listdir(base_dir)
     except OSError:
@@ -544,6 +551,9 @@ def _complete_path(cwd, last):
     for e in entries:
         if not e.startswith(base):
             continue
+        is_dir = os.path.isdir(os.path.join(base_dir, e))
+        if dirs_only and not is_dir:
+            continue
         full = os.path.join(dirpart, e) if dirpart else e
-        out.append(full + "/" if os.path.isdir(os.path.join(base_dir, e)) else full)
+        out.append(full + "/" if is_dir else full)
     return sorted(out)[:64]

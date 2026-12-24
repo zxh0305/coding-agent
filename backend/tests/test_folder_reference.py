@@ -259,6 +259,27 @@ class TestHomeResolveRanking(ResolveTestBase):
         empty = str((fake_home / "Doubao" / "skills").resolve())
         self.assertLess(cands.index(desktop), cands.index(empty))
 
+    def test_many_other_matches_do_not_crowd_out_desktop(self):
+        """主目录下有超过 20 个同名目录时，Desktop 目标不能被遍历上限提前截断。"""
+        fake_home = self._fake_home()
+        for i in range(25):
+            d = fake_home / f"zzz_{i:02d}" / "skills"
+            d.mkdir(parents=True)
+        h = FakeHandler({"name": ["skills"], "session_id": ["s9"],
+                          "children": ["geo-x,mai-y"]})
+        h._handle_fs_resolve_folder()
+        self.assertEqual(h.out["best"], str((fake_home / "Desktop" / "skills").resolve()))
+
+    def test_find_dir_by_name_skips_symlinks(self):
+        """符号链接目录不参与命中，避免循环或越界。"""
+        target = Path(self.tmp) / "outside_skills"
+        target.mkdir()
+        link = self.ws / "linked"
+        link.mkdir()
+        (link / "skills").symlink_to(target)
+        got = [str(p.resolve()) for p in _find_dir_by_name(self.ws, "skills", 4, 20)]
+        self.assertNotIn(str(target.resolve()), got)
+
 
 if __name__ == "__main__":
     unittest.main()

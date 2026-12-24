@@ -3424,7 +3424,7 @@ function updateStatBar() {
   if (!u && !t) { bar.classList.add("hidden"); return; }
   bar.classList.remove("hidden");
 
-  // 段1：轮数 · 步数 · tok/s
+  // 段1：轮数 · 步数 · tok/s（入口已精简，仅在元素存在时更新）
   const rounds = (u && u.round) || (t && t.rounds) || 0;
   const steps = liveTracker.state() ? liveTracker.state().steps : 0;
   const tps = (t && t.tps) || null;
@@ -3432,30 +3432,32 @@ function updateStatBar() {
   if (rounds) p1.push(`${rounds} 轮`);
   if (steps) p1.push(`${steps} 步`);
   if (tps) p1.push(`${Math.round(tps)} tok/s`);
-  $("stat-run-label").textContent = p1.length ? p1.join(" · ") : "—";
+  const runLabel = $("stat-run-label");
+  if (runLabel) runLabel.textContent = p1.length ? p1.join(" · ") : "—";
 
-  // 段2：本回合累计消耗（只用真实 turn 数据：prompt/completion_tokens）。
-  // 上下文容量（ctx_tokens）绝不参与——那是段3 的口径，混进来会误报消耗量。
+  // 段2：本回合累计消耗（入口已精简，仅在元素存在时更新）
   const turns = u ? (u.prompt_tokens || 0) + (u.completion_tokens || 0) : 0;
   const rate = t ? t.cache_hit_rate : (u && u.cache_hit_rate);
   const p2 = [];
   if (turns) p2.push(fmtWan(turns) + " tok");
   if (rate != null) p2.push(`缓存命中 ${rate}%`);
-  $("stat-tok-label").textContent = p2.length ? p2.join(" · ") : "—";
+  const tokLabel = $("stat-tok-label");
+  if (tokLabel) tokLabel.textContent = p2.length ? p2.join(" · ") : "—";
 
   // 段3：上下文占用 %（优先 ctx_tokens = /api/context 的上下文容量；
   // 回落到 _stats.usage 里的 context_tokens）
   const ctxTok = (u && (u.ctx_tokens || u.context_tokens)) || 0;
-  $("stat-ctx-label").textContent = ctxTok
-    ? `${Math.min(100, (ctxTok / (contextWindow || 1)) * 100).toFixed(0)}%` : "—";
+  const ctxLabel = $("stat-ctx-label");
+  if (ctxLabel) {
+    ctxLabel.textContent = ctxTok
+      ? `${Math.min(100, (ctxTok / (contextWindow || 1)) * 100).toFixed(0)}%` : "—";
+  }
 
-  // 没数据的段直接藏起来，不留一个孤零零的"—"占位（回放旧会话常常只有
-  // 段3 有值：段1/段2 的"："只是噪音，还会把上下文那一段挤到看不见）。
-  $("stat-seg-run").classList.toggle("seg-empty", !p1.length);
-  $("stat-seg-tok").classList.toggle("seg-empty", !p2.length);
-  $("stat-seg-ctx").classList.toggle("seg-empty", !ctxTok);
-  // 三段全空：整个状态条也藏起来（有 u/t 但全是空壳数据时，别渲染空条）
-  if (!p1.length && !p2.length && !ctxTok) { bar.classList.add("hidden"); return; }
+  // 没数据的段直接藏起来；目前工具栏只常驻上下文段，没有上下文数据就整条收起
+  $("stat-seg-run")?.classList.toggle("seg-empty", !p1.length);
+  $("stat-seg-tok")?.classList.toggle("seg-empty", !p2.length);
+  $("stat-seg-ctx")?.classList.toggle("seg-empty", !ctxTok);
+  if (!ctxTok) { bar.classList.add("hidden"); return; }
 
   renderStatPop();
   renderTokPop();
@@ -3749,7 +3751,6 @@ function userTurnNode(userMid) {
 // 下钻到内层用户气泡/答案组去取。
 function probeTurnNode(n) {
   const innerUser = n.querySelector?.('[data-role="user"]');
-  const user = n.dataset?.role === "user" ? n : innerUser;
   return {
     role: n.dataset?.role || innerUser?.dataset?.role,
     mid: n.dataset?.mid || innerUser?.dataset?.mid,
@@ -5182,8 +5183,6 @@ bind("m-up", "click", () => mParent && navTo(mParent));
 bind("m-home", "click", () => navTo(mHome || undefined));
 bind("m-choose", "click", chooseWorkspace);
 // harness 状态条：点段弹对应详情卡（互斥，点另一段切走）
-bind("stat-seg-run", "click", () => showStatPop("stat-pop", "stat-seg-run"));
-bind("stat-seg-tok", "click", () => showStatPop("tok-pop", "stat-seg-tok"));
 bind("stat-seg-ctx", "click", () => showCtxPop($("stat-seg-ctx")));
 bind("perm-chip", "click", togglePermPop);
 bind("user-btn", "click", toggleUserPop);
@@ -5769,11 +5768,15 @@ function boot() {  // 登录成功（或刷新后 token 仍有效）后的页面
   welcome();
   loadConfig();
   loadWorkspace();
-  // 列表拉回来后，若上次打开的会话仍在，就切回它；不在（已删/归档出列）则留在新任务。
+  // 列表拉回来后，若用户还没自己切换或新建任务，且上次打开的会话仍在，就切回它；
+  // 不在（已删/归档出列）则留在新任务。
+  const bootVer = sessionViewVersion;
   loadSessions().then(() => {
+    if (currentSession || sessionViewVersion !== bootVer) return;
     const sid = localStorage.getItem(LAST_SESSION_KEY);
-    if (sid && sessionList?.cache.some(s => s.id === sid)) switchSession(sid);
+    if (sid && sessionList?.cache.some(s => String(s.id) === sid)) switchSession(sid);
   });
+  loadArchiveCount();   // 登录后才查归档计数，避免未登录首屏触发 401
   restoreQueue(null);
   sessionList?.startPolling();  // 列表状态徽标的低频刷新（见 session_list.js）
   restoreDocsWidth();       // 恢复上次的文档栏宽度
@@ -7283,7 +7286,7 @@ document.addEventListener("click", (e) => {
   if (pop.contains(e.target) || e.target.closest("#archive-btn")) return;
   pop.classList.add("hidden");
 });
-loadArchiveCount();
+// 归档计数在 boot() 登录后触发（避免未登录首屏出现 401）
 
 // ---------- 记忆面板（个人层 / 项目层） ----------
 // 记忆 v2 之前用户看不到也改不了记忆；这个面板是第一个给人用的入口。
