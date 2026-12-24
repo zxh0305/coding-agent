@@ -1195,7 +1195,7 @@ dialog header p { font-size: var(--fs-12); color: var(--fg-3); }
 /* 它也是用户说的话，只是晚于首条提问：沿用用户气泡的形状（右上缺口）但更轻，
    标签行「补充 · 状态」用小字压在前面；展开后只留全文，不再重复一遍预览。 */
 .turn-input-list {
-  width: auto; max-width: min(82%, 620px); align-self: flex-end;
+  width: fit-content; max-width: 100%; align-self: flex-end;
   margin-top: 6px; gap: 6px; font-size: var(--fs-14); color: var(--fg-2); text-align: left;
 }
 .turn-input-list .supplement-item {
@@ -1223,15 +1223,15 @@ dialog header p { font-size: var(--fs-12); color: var(--fg-3); }
 }
 .turn-input-list .st-accepted .supp-state { background: var(--accent-soft); color: var(--accent); }
 .turn-input-list .st-applied .supp-state { background: var(--success-soft); color: var(--success); }
-.turn-input-list .supp-text { color: var(--fg); font-size: var(--fs-14); }
+.turn-input-list .supp-text { flex: 0 1 auto; min-width: 0; color: var(--fg); font-size: var(--fs-14); }
 .turn-input-list .supplement-item[open] .supp-text { display: none; }   /* 展开后看全文，不重复预览 */
-.turn-input-list p { margin: 0 14px 10px; font-size: var(--fs-14); line-height: 1.7; color: var(--fg-2); }
+.turn-input-list p { margin: 0 14px 8px; font-size: var(--fs-14); line-height: 1.7; color: var(--fg-2); }
 .turn-input-list details > button {
-  display: flex; align-items: center; gap: 5px; height: 26px; margin: 0 12px 10px auto; padding: 0 9px;
-  border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel-c); color: var(--fg-2);
+  display: flex; align-items: center; gap: 4px; height: 24px; margin: 0 10px 8px auto; padding: 0 8px;
+  border: 1px solid transparent; border-radius: var(--r-sm); background: transparent; color: var(--fg-3);
   font-size: var(--fs-11); font-weight: 500;
 }
-.turn-input-list details > button:hover { background: var(--fill-hover); color: var(--fg); border-color: var(--line-2); }
+.turn-input-list details > button:hover { background: var(--fill-hover); color: var(--fg); border-color: var(--line); }
 .turn-input-list details > .ub-reference { margin: 0 12px 10px 14px; }
 @media (max-width: 480px) { .turn-input-list { max-width: 100%; } }
 
