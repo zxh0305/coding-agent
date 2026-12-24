@@ -8,7 +8,7 @@
   const icoText = (name, text, size) => ico(name, size) + '<span>' + esc(text) + '</span>';
   let catalog = [], selected = [], favorites = [], editing = null, dirty = false;
   let owner = who, epoch = 0, detailId = null, completion = null, activeIndex = -1;
-  let context = null, request = 0, editVersion = null;
+  let context = null, request = 0, editVersion = null, detailScope = 'once';
   let defaultIds = [], draftProject = '', defaultsReady = true;
   const tabDraftKey = () => 'skill_project_draft_' + who;
   function rememberProjectDraft() {
@@ -111,7 +111,7 @@
     if (picker.matches(':popover-open')) renderPicker();
   }
   function renderFavorites() {
-    const box = el('skill-favorites'); box.replaceChildren();
+    const box = el('skill-favorites'); if (!box) return; box.replaceChildren();
     const items = favorites.map(id => catalog.find(s => s.id === id)).filter(Boolean);
     if (!items.length) { box.classList.add('hidden'); box.dataset.expanded = ''; return; }
     box.classList.remove('hidden');
@@ -163,9 +163,9 @@
     favorites = favorites.includes(id) ? favorites.filter(x => x !== id) : [...favorites, id];
     persist(favoriteKey(), favorites); renderFavorites(); renderPicker(); renderList();
   }
-  function choose(skill) {
+  function choose(skill, scope = 'once') {
     if (!selected.some(s => s.id === skill.id) && selected.length >= 6) { note('每条消息最多选择6个技能'); toast('每条消息最多选择6个技能', 'error'); return false; }
-    setSelection(selected.some(s => s.id === skill.id) ? state.update(selected, skill) : [...selected, {...skill, scope:'once'}]);
+    setSelection(selected.some(s => s.id === skill.id) ? state.update(selected, skill) : [...selected, {...skill, scope}]);
     return true;
   }
   function toggle(skill) {
@@ -201,7 +201,8 @@
   }
   function renderPicker() {
     const list = el('sp-list'), detail = el('sp-detail');
-    picker.querySelector('header strong').textContent = detailId ? '技能设置' : '选择技能';
+    picker.querySelector('header strong').textContent = detailId ? '技能详情' : '选择技能';
+    picker.classList.toggle('detail-mode', !!detailId);
     list.replaceChildren(); detail.replaceChildren(); detail.hidden = !detailId; list.hidden = !!detailId;
     el('sp-search').hidden = !!detailId;
     if (detailId) { renderDetail(); return; }
@@ -251,49 +252,101 @@
     const box = el('sp-detail');
     const chosen = selected.find(s => s.id === detailId), fresh = catalog.find(s => s.id === detailId), s = chosen || fresh;
     if (!s) { detailId = null; renderPicker(); return; }
+    const scopeText = () => (chosen ? chosen.scope : detailScope) === 'session' ? 'session' : 'once';
+    const hintFor = sc => sc === 'session' ? '本会话后续消息持续使用，直到取消选择。' : '仅用于下一条消息，发送后自动清空。';
+
+    // 顶部返回行：左返回，右“已选择”状态胶囊
+    const top = document.createElement('div'); top.className = 'spd-top';
     const back = button('', () => { detailId = null; renderPicker(); el('sp-search').focus(); });
     back.innerHTML = icoText('arrow-left', '全部技能', 14);
-    back.className = 'sp-back'; box.append(back);
-    const title = document.createElement('h3'); title.textContent = s.name || s.id; box.append(title);
-    const field = document.createElement('fieldset'), legend = document.createElement('legend'); legend.textContent = '作用范围'; field.append(legend);
-    for (const [scope, text] of [['once','仅下一条消息'], ['session','当前会话']]) {
-      const label = document.createElement('label'), radio = document.createElement('input');
-      radio.type = 'radio'; radio.name = 'skill-scope'; radio.value = scope; radio.checked = (chosen?.scope || 'once') === scope;
-      radio.onchange = () => withBody(s, full => {
-        if (!chosen && !choose(full)) return;
-        setSelection(selected.map(x => x.id === s.id ? {...x, scope, fromDefault:false} : x));
-      });
-      label.append(radio, document.createTextNode(text)); field.append(label);
+    back.className = 'sp-back'; top.append(back);
+    if (chosen) { const badge = document.createElement('span'); badge.className = 'spd-badge'; badge.textContent = '已选择'; top.append(badge); }
+    box.append(top);
+
+    // 标题与简介
+    const head = document.createElement('div'); head.className = 'spd-head';
+    const title = document.createElement('h3'); title.textContent = s.name || s.id; head.append(title);
+    if (s.description && s.description !== s.name) {
+      const desc = document.createElement('p'); desc.className = 'spd-desc'; desc.textContent = s.description; head.append(desc);
     }
-    box.append(field);
+    box.append(head);
+
+    // 生效范围：分段选择器（未选择时先选范围、再点“选择此技能”一次生效）
+    if (fresh) {
+      const sec = document.createElement('section'); sec.className = 'spd-section';
+      const lab = document.createElement('div'); lab.className = 'spd-label'; lab.textContent = '生效范围';
+      const seg = document.createElement('div'); seg.className = 'spd-seg'; seg.setAttribute('role', 'radiogroup'); seg.setAttribute('aria-label', '生效范围');
+      const help = document.createElement('p'); help.className = 'spd-hint';
+      const paintSeg = sc => {
+        help.textContent = hintFor(sc);
+        for (const b of seg.querySelectorAll('button')) b.setAttribute('aria-checked', String(b.dataset.scope === sc));
+      };
+      for (const [scope, text] of [['once','仅下一条消息'], ['session','当前会话']]) {
+        const b = button(text, () => {
+          detailScope = scope;
+          if (!chosen) { paintSeg(scope); return; }
+          withBody(s, full => {
+            setSelection(selected.map(x => x.id === s.id ? {...x, scope, fromDefault:false} : x));
+            box.querySelector(`.spd-seg-btn[data-scope="${scope}"]`)?.focus();
+          });
+        });
+        b.className = 'spd-seg-btn'; b.dataset.scope = scope; b.setAttribute('role', 'radio');
+        seg.append(b);
+      }
+      paintSeg(scopeText());
+      sec.append(lab, seg, help); box.append(sec);
+    }
+
+    // 项目默认：独占一行，不与主按钮挤在一起
     if (fresh && projectPath()) {
-      const label = document.createElement('label'), check = document.createElement('input');
-      check.type = 'checkbox'; check.checked = defaultIds.includes(s.id);
+      const label = document.createElement('label'); label.className = 'spd-check';
+      const check = document.createElement('input'); check.type = 'checkbox'; check.checked = defaultIds.includes(s.id);
       check.onchange = () => changeDefault(s.id, check.checked, check);
-      label.append(check, document.createTextNode(' 在此项目的新任务中默认使用'));
-      box.append(label);
+      const txt = document.createElement('span'); txt.textContent = '在此项目的新任务中默认使用';
+      label.append(check, txt); box.append(label);
     }
-    if (!chosen) box.append(button('选择此技能', () => withBody(s, choose)));
-    const notice = document.createElement('p'); notice.className = 'sk-muted sp-scope-help';
-    if (!fresh) notice.textContent = '技能已删除，请取消选择或重新创建。';
-    else if (chosen && chosen.version !== fresh.version) {
-      notice.textContent = '技能库有新版本。当前选择仍保留旧版本，发送前请应用新版。';
-      box.append(button('应用新版本', () => { withBody(fresh, full => { setSelection(state.update(selected, full)); note('已应用新版本'); }); }));
-    } else notice.textContent = chosen?.scope === 'session' ? '本会话后续消息持续使用，直到取消选择。' : '仅用于下一条消息，发送后自动清空。';
-    box.append(notice);
+
+    // 版本更新提示 / 删除提示
+    let updateNotice = '';
+    if (!fresh) updateNotice = '技能已删除，可取消选择或重新创建。';
+    else if (chosen && chosen.version !== fresh.version) updateNotice = '技能库有新版本，当前选择仍保留旧版本。';
+
+    // 技能指令卡片
     const content = document.createElement('section'); content.className = 'sp-instruction';
     const heading = document.createElement('div'); heading.className = 'sp-instruction-heading';
     const label = document.createElement('strong'); label.textContent = '技能指令';
     const source = document.createElement('span'); source.textContent = chosen ? '当前选择的版本' : '技能库版本'; heading.append(label, source);
     const pre = document.createElement('pre'); pre.tabIndex = 0; pre.setAttribute('aria-label', '技能指令');
     pre.textContent = s.body || '请在管理技能中查看指令。'; content.append(heading, pre); box.append(content);
-    const actions = document.createElement('div'); actions.className = 'sp-detail-actions';
-    if (fresh) actions.append(button('编辑技能', () => openManager(fresh.id)), button('复制技能', () => withBody(fresh, full => openManager(null, {...full, id:'', name:full.name + ' 副本'}))));
-    if (chosen) actions.append(button('取消选择', () => { setSelection(selected.filter(x => x.id !== s.id)); closePicker(); }));
-    box.append(actions); positionPicker();
+
+    // 主操作区：选择 / 取消选择（管理类按钮放下面次级行）
+    if (fresh || chosen) {
+      const primary = document.createElement('div'); primary.className = 'spd-primary';
+      if (updateNotice) { const n = document.createElement('p'); n.className = 'spd-update-note'; n.textContent = updateNotice; primary.append(n); }
+      if (updateNotice && chosen && fresh && chosen.version !== fresh.version) {
+        const upd = button('应用新版本', () => { withBody(fresh, full => { setSelection(state.update(selected, full)); note('已应用新版本'); }); });
+        upd.className = 'spd-btn spd-btn-primary'; primary.append(upd);
+      }
+      if (chosen) {
+        const cancel = button('取消选择', () => { detailScope = chosen.scope || 'once'; setSelection(selected.filter(x => x.id !== s.id)); });
+        cancel.className = 'spd-btn spd-btn-outline'; primary.append(cancel);
+      } else if (fresh) {
+        const pick = button('选择此技能', () => withBody(s, full => choose(full, detailScope)));
+        pick.className = 'spd-btn spd-btn-primary'; primary.append(pick);
+      }
+      box.append(primary);
+    }
+
+    if (fresh) {
+      const actions = document.createElement('div'); actions.className = 'sp-detail-actions';
+      actions.append(button('编辑技能', () => openManager(fresh.id)), button('复制技能', () => withBody(fresh, full => openManager(null, {...full, id:'', name:full.name + ' 副本'}))));
+      box.append(actions);
+    }
+    positionPicker();
   }
   async function openDetail(id) {
     completion = null; detailId = id; note(''); positionPicker();
+    detailScope = selected.find(s => s.id === id)?.scope || 'once';
     if (!picker.matches(':popover-open')) picker.showPopover();
     renderPicker();
     await refresh();

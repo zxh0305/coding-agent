@@ -160,8 +160,10 @@ function liveTraceGet(name) {
   // （Map/Set 的 get/set 在原型上），也不能要求同时有 set（只读访问器如
   // subagentCards 没有 set——缺这一条会让 turn_start 分支在 subagentCards.clear()
   // 处中断，metaTimer/setStreaming/qStart 全部不执行，摘要永远停在"0 秒"）。
+  // 还要看 get 的形参个数：访问器的 get() 无参；ProcGroups 这类带 get(box, kind)
+  // 方法的对象会被误当访问器，reasoning_delta 时 ProcGroups.sync 直接炸在 get() 里。
   const isAccessor = api && typeof api === "object" &&
-    Object.prototype.hasOwnProperty.call(api, "get");
+    Object.prototype.hasOwnProperty.call(api, "get") && api.get.length === 0;
   return isAccessor ? api.get() : api;
 }
 function liveTraceSet(name, v) {
@@ -1068,7 +1070,7 @@ async function doSwitchSession(id, forceReload) {
 function closeGitPop() {
   const pop = $("git-pop");
   if (!pop) return;
-  pop.classList.add("hidden");
+  if (!pop.classList.contains("hosted")) pop.classList.add("hidden");
   $("git-branch-pop").classList.add("hidden");  // 分支面板随之收起
   $("git-body").innerHTML = "";
   $("git-branch").textContent = "";
@@ -1460,18 +1462,23 @@ function renderAttachTray() {
   tray.classList.remove("hidden");
   tray.innerHTML = "";
   attachments.forEach((a, i) => {
+    const isImg = a.kind === "image" && a.preview;
     const card = document.createElement("div");
-    card.className = "att-card";
-    card.title = a.kind === "folder" ? `文件夹引用：${a.path}` : a.name;
-    if (a.kind === "image" && a.preview) {
+    card.className = isImg ? "att-card" : "att-card att-card-pill";
+    card.title = a.kind === "folder" ? `文件夹引用：${a.path}` : (a.path || a.name);
+    if (isImg) {
       const img = msgImage(a.preview);  // 与消息里的图片同构：可点放大/复制
       img.alt = a.name;
       card.appendChild(img);
     } else {
-      const icon = document.createElement("div");
-      icon.className = "att-file";
-      icon.innerHTML = icoText(a.kind === "folder" ? "folder" : "file-text", summarize(a.name, 14));
-      card.appendChild(icon);
+      // 文件夹/文本附件用横向胶囊：图标 + 完整名称（超长省略号，悬停看全路径），不再塞进 56px 方框竖排断字
+      const icoWrap = document.createElement("span");
+      icoWrap.className = "att-pill-ico";
+      icoWrap.innerHTML = ico(a.kind === "folder" ? "folder" : "file-text", 14);
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "att-pill-name";
+      nameSpan.textContent = a.name;
+      card.append(icoWrap, nameSpan);
       // 分块上传进度：未完成时叠一层进度条，用户能看到大文件传了多少。
       if (a.pending && !a.uploaded) {
         card.classList.add("uploading");
@@ -2096,12 +2103,25 @@ async function loadModelPop() {
   }
 }
 
+// 浮窗横向定位：以触发按钮左缘为基准，先量出浮窗实际宽度再夹进视口（两侧各留边距）。
+// 此前只写 left = rect.left，窗口窄时浮窗整个伸出右边界被裁掉（真实复现：模型浮窗）。
+function placePopLeft(pop, anchorRect, edge = 8) {
+  // 先临时显示以便量宽（display:none 时 offsetWidth 为 0），定位完成前不可见
+  const wasHidden = pop.classList.contains("hidden");
+  pop.style.visibility = "hidden";
+  pop.classList.remove("hidden");
+  const w = pop.offsetWidth || 240;
+  pop.style.left = Math.max(edge, Math.min(anchorRect.left, innerWidth - w - edge)) + "px";
+  pop.style.visibility = "";
+  if (wasHidden) pop.classList.add("hidden");
+}
+
 function toggleModelPop() {
   const pop = $("model-pop");
   if (!pop.classList.contains("hidden")) { pop.classList.add("hidden"); return; }
   loadModelPop().then(() => {
     const rect = $("model-chip").getBoundingClientRect();
-    pop.style.left = Math.max(8, rect.left) + "px";
+    placePopLeft(pop, rect);
     pop.style.bottom = (innerHeight - rect.top + 8) + "px";
     pop.classList.remove("hidden");
   }).catch((e) => toast(e.message));
@@ -2591,11 +2611,13 @@ async function navTo(path) {
   mCwd = info.path;
   mParent = info.parent;
   mHome = info.home;
-  $("m-path").textContent = info.path;
+  renderCrumbs(info.path);
+  renderPickerTarget();
   const ul = $("m-list");
   ul.innerHTML = "";
   for (const name of info.dirs) {
     const li = document.createElement("li");
+    li.title = `进入 ${name}`;
     const icon = document.createElement("span");
     icon.className = "m-dir-icon";
     icon.innerHTML = ico("folder");
@@ -2612,10 +2634,56 @@ async function navTo(path) {
   if (!info.dirs.length) {
     const li = document.createElement("li");
     li.className = "empty";
-    li.textContent = "这里没有子目录了";
+    li.textContent = "这里没有子目录了，可直接选当前文件夹";
     ul.appendChild(li);
   }
   $("m-up").disabled = !info.parent;
+}
+
+// 位置栏面包屑：每一级都能点回去（比反复按「上级」快，也一眼看出自己在哪）。
+// 路径可能是 POSIX（/a/b）或 Windows（C:\\a\\b），统一按分隔符拆。
+function renderCrumbs(path) {
+  const box = $("m-crumbs");
+  if (!box) return;
+  box.innerHTML = "";
+  const raw = String(path || "");
+  const parts = raw.split(/[\\/]+/).filter(Boolean);
+  if (!parts.length) {
+    const cur = document.createElement("span");
+    cur.className = "m-crumb current"; cur.textContent = "/";
+    box.appendChild(cur); return;
+  }
+  const rootLabel = /^[A-Za-z]:$/.test(parts[0]) ? parts[0] + "\\" : "/";
+  const mk = (label) => { const b = document.createElement("button"); b.type = "button"; b.className = "m-crumb"; b.textContent = label; return b; };
+  const root = mk(rootLabel); root.dataset.path = rootLabel; box.appendChild(root);
+  let acc = rootLabel.endsWith("\\") || rootLabel.endsWith("/") ? rootLabel : rootLabel + "/";
+  parts.forEach((seg, i) => {
+    const last = i === parts.length - 1;
+    const sep = document.createElement("span"); sep.className = "m-crumb-sep"; sep.textContent = "›"; box.appendChild(sep);
+    if (/^[A-Za-z]:$/.test(seg)) { acc = seg + "\\"; }
+    else { acc += seg + (last ? "" : "/"); }
+    if (last) {
+      const cur = document.createElement("span");
+      cur.className = "m-crumb current"; cur.textContent = seg; cur.title = raw; cur.setAttribute("aria-current", "location");
+      box.appendChild(cur);
+    } else {
+      const b = mk(seg); b.title = `回到 ${acc}`; b.dataset.path = acc; box.appendChild(b);
+    }
+  });
+  box.scrollLeft = box.scrollWidth;   // 长路径时把最深一级滚进视野
+}
+
+// 底部：把"确认的是哪个文件夹"写清楚，按钮文案带上文件夹名，避免「此」指代不明。
+function renderPickerTarget() {
+  const base = (mCwd || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || mCwd || "当前目录";
+  const choose = $("m-choose"), target = $("m-target");
+  if (pickerMode === "folder") {
+    if (choose) { choose.textContent = `附带 ${base}`; choose.title = `附带文件夹 ${mCwd}`; }
+    if (target) { target.hidden = false; target.textContent = `将附带：${mCwd}`; target.title = mCwd; }
+  } else {
+    if (choose) { choose.textContent = "选择此目录"; choose.title = `把工作区绑定到 ${mCwd}`; }
+    if (target) target.hidden = true;
+  }
 }
 
 async function openPicker() {
@@ -2687,7 +2755,7 @@ async function chooseWorkspace() {
     bubble("note", `（本任务已绑定项目 ${w.path}，之后我的文件操作和命令都在这个目录里进行；其他任务不受影响）`);
   } catch (e) {
     if (!isCurrent()) return;
-    $("m-path").textContent = "切换失败：" + e.message;
+    toast("切换失败：" + e.message, "error");
     await loadWorkspace();
   } finally {
     $("m-choose").disabled = false;
@@ -2734,7 +2802,7 @@ function togglePermPop() {
     };
   }
   const rect = $("perm-chip").getBoundingClientRect();
-  pop.style.left = Math.max(8, rect.left) + "px";
+  placePopLeft(pop, rect);
   pop.style.bottom = (innerHeight - rect.top + 8) + "px";
   pop.classList.remove("hidden");
 }
@@ -2797,7 +2865,7 @@ function showCtxPop(anchor) {
   renderCtxPop();
   const el = anchor || $("ctx-chip") || $("stat-seg-ctx");
   const rect = el.getBoundingClientRect();
-  pop.style.left = Math.max(8, rect.left) + "px";
+  placePopLeft(pop, rect);
   pop.style.bottom = (innerHeight - rect.top + 8) + "px";
   pop.classList.remove("hidden");
   // 与另两张卡互斥
@@ -3198,7 +3266,7 @@ function applyTurnSnapshotInner(rawSnap, isCurrentView) {
   setStreaming(true);
   clearInterval(metaTimer);
   metaTimer = setInterval(() => {
-    if (metaEl && streaming) metaEl.textContent = metaText(((Date.now() - traceStart()) / 1000).toFixed(1), usageNow);
+    if (metaEl && streaming) metaEl.textContent = metaText((Date.now() - traceStart()) / 1000, usageNow);
     if (traceEl && streaming) traceTick();
   }, 100);
   // 快照应用期间用户若已切走：上面挂的计时器属于旧视图，立刻撤掉。
@@ -3440,7 +3508,7 @@ function showStatPop(popId, segId) {
   const pop = $(popId), seg = $(segId);
   if (!pop || !seg) return;
   const rect = seg.getBoundingClientRect();
-  pop.style.left = Math.max(8, rect.left) + "px";
+  placePopLeft(pop, rect);
   pop.style.bottom = (innerHeight - rect.top + 8) + "px";
   pop.classList.remove("hidden");
   const other = popId === "stat-pop" ? "tok-pop" : "stat-pop";
@@ -3448,7 +3516,8 @@ function showStatPop(popId, segId) {
 }
 
 function metaText(elapsed, u) {
-  let t = `${elapsed}s`;
+  // 耗时只到秒，不显示 3.2s / 142.2s 这种小数
+  let t = `${Math.max(0, Math.round(Number(elapsed) || 0))}s`;
   if (u && u.total_tokens) {
     // 万位缩写：原始 5 位数直接怼在统计行里读起来费劲（33359 → 3.3万）
     t += ` · 累计 ↑${fmtWan(u.prompt_tokens)} ↓${fmtWan(u.completion_tokens)}`;
@@ -3491,7 +3560,7 @@ function ensureLiveMsg(mid) {
       metaEl = document.createElement("div");
       metaEl.className = "meta";
     }
-    metaEl.textContent = metaText(((Date.now() - traceStart()) / 1000).toFixed(1), usageNow);
+    metaEl.textContent = metaText((Date.now() - traceStart()) / 1000, usageNow);
     chatEl.appendChild(metaEl);  // 统计行留在正文区末尾，跟随最终答案
     // 【插进正文区即贴底】统计行是直接挂进 chatEl 的（不在任何自作贴底的框里），
     // 它插入这一下就把页面撑高了；而增量补偿（pinBoxBottomAtView）挂在
@@ -3931,7 +4000,7 @@ function applyEvent(evt, seq) {
     qStart = turnStartFromEvent(evt);
     clearInterval(metaTimer);
     metaTimer = setInterval(() => {
-      if (metaEl && streaming) metaEl.textContent = metaText(((Date.now() - traceStart()) / 1000).toFixed(1), usageNow);
+      if (metaEl && streaming) metaEl.textContent = metaText((Date.now() - traceStart()) / 1000, usageNow);
       if (traceEl && streaming) traceTick();  // 折叠条秒数实时跳动
     }, 100);
     setStreaming(true);
@@ -4267,7 +4336,7 @@ function setStreaming(on) {
     // 只在「还有未完成项」时自动展开：清单已全部完成的，后续回合不再打扰
     // （用户反馈：完成后每发一条消息都重新弹出是骚扰；想看就点 chip 手动打开）
     if (left > 0 && sessionTodos.length && $("todo-pop").classList.contains("hidden")
-        && !$("todo-pop").dataset.userClosed) {
+        && !$("todo-pop").dataset.userClosed && !$("todo-pop").classList.contains("hosted")) {
       positionTodoPop();
       $("todo-pop").classList.remove("hidden");
     }
@@ -4300,7 +4369,7 @@ function resetStreamState() {
   // 切会话清掉它的话，SSE 补发 todo_update（此时 caught_up 置 streaming=true）
   // 会重新满足自动展开条件 → 每次切进有清单的会话浮窗都自己弹开（真实 bug）。
   // 意愿周期 = 一个回合：新回合发送时在 send() 里重置。
-  $("todo-pop").classList.add("hidden");
+  if (!$("todo-pop").classList.contains("hosted")) $("todo-pop").classList.add("hidden");
   clearTimeout(ownTurnGraceTimer); ownTurnGraceTimer = null;
   setStreaming(false);
   myNonce = null;
@@ -4993,6 +5062,7 @@ bind("ws-pick", "click", openPicker);
 bind("docs-chip", "click", toggleDocsPanel);
 // 记忆面板：打开一个就关掉其它浮层，避免两层浮窗叠在一起
 bind("memory-chip", "click", () => {
+  if (window.SidePane && SidePane.hostedKind("memory-pop")) { SidePane.toggleHosted("memory"); return; }
   for (const id of ["attach-pop", "perm-pop", "model-pop", "git-pop", "todo-pop", "user-pop"]) {
     const el = $(id);
     if (el) el.classList.add("hidden");
@@ -5052,6 +5122,7 @@ bind("m-skip", "click", () => {
   wsCustom = false;
   renderWsChip();
 });
+bind("m-crumbs", "click", (e) => { const b = e.target.closest(".m-crumb"); if (b && b.dataset.path) void navTo(b.dataset.path); });
 bind("m-up", "click", () => mParent && navTo(mParent));
 bind("m-home", "click", () => navTo(mHome || undefined));
 bind("m-choose", "click", chooseWorkspace);
@@ -5121,6 +5192,7 @@ document.addEventListener("click", (e) => {
   // 点弹窗外空白处关闭浮动层
   for (const [pop, btn] of [["ctx-pop", "stat-seg-ctx"], ["stat-pop", "stat-seg-run"], ["tok-pop", "stat-seg-tok"], ["model-pop", "model-chip"], ["user-pop", "user-btn"], ["git-pop", "git-chip"], ["attach-pop", "attach-chip"], ["perm-pop", "perm-chip"], ["todo-pop", "todo-chip"], ["memory-pop", "memory-chip"]]) {
     const el = $(pop);
+    if (!el || el.classList.contains("hosted")) continue;   // 已收编进侧栏：不随点外部关闭
     // git 的分支二级面板挂在外层（不在 git-pop 内）：点它不算点空白，否则
     // git 浮窗被关掉而分支面板还留着（真实踩过的坑）
     const inner = pop === "git-pop" ? e.target.closest?.("#git-branch-pop") : null;
@@ -5269,6 +5341,8 @@ function toggleGitPop() {
 // 浮窗贴在触发按钮下方；右侧留 16px 边距，避免贴边
 function positionGitPop() {
   const pop = $("git-pop"), btn = $("git-chip");
+  if (!pop || !btn) return;
+  if (pop.classList.contains("hosted")) return;   // 已收编进侧栏：不做按钮锚定
   const rect = btn.getBoundingClientRect();
   const w = Math.min(720, innerWidth - 32);
   pop.style.width = w + "px";
@@ -5542,7 +5616,7 @@ function toggleBranchPop() {
 function positionBranchPop() {
   const pop = $("git-branch-pop"), btn = $("git-branch");
   const rect = btn.getBoundingClientRect();
-  pop.style.left = Math.max(8, rect.left) + "px";
+  placePopLeft(pop, rect);
   pop.style.top = (rect.bottom + 6) + "px";
 }
 
@@ -5826,7 +5900,7 @@ function setSessionTodos(todos) {
   // 弹开且不是用户手动关掉的，主动展开——满足"任务过程中展开常驻"。
   const pop = $("todo-pop");
   if (pop && streaming && sessionTodos.length && pop.classList.contains("hidden")
-      && !pop.dataset.userClosed) {
+      && !pop.dataset.userClosed && !pop.classList.contains("hosted")) {
     // 全部完成 → 不自动弹（只亮 ✅ 徽标，想看用户自己点开）
     const left = sessionTodos.filter((t) => t.status !== "done").length;
     if (left > 0) {
@@ -5837,6 +5911,7 @@ function setSessionTodos(todos) {
   // 「最后一项完成」的边沿：生成过程中恰好全部做完 → 弹出展示一次"全部完成"，
   // 4 秒后自动收起。之后本回合的任何事件都不再触发（todoDoneAnnounced 挡住）。
   const allDone = streaming && sessionTodos.length > 0 && !pop.dataset.userClosed
+    && !pop?.classList.contains("hosted")
     && sessionTodos.every((t) => t.status === "done");
   if (allDone && !todoDoneAnnounced) {
     todoDoneAnnounced = true;
@@ -5844,7 +5919,8 @@ function setSessionTodos(todos) {
     pop.classList.remove("hidden");
     clearTimeout(todoDoneTimer);
     todoDoneTimer = setTimeout(() => {
-      $("todo-pop").classList.add("hidden");
+      const p = $("todo-pop");
+      if (p && !p.classList.contains("hosted")) p.classList.add("hidden");
     }, 4000);
   }
 }
@@ -5958,6 +6034,7 @@ async function loadTodos() {
 function positionTodoPop() {
   const pop = $("todo-pop"), btn = $("todo-chip");
   if (!pop || !btn) return;
+  if (pop.classList.contains("hosted")) return;
   const rect = btn.getBoundingClientRect();
   const w = Math.min(380, innerWidth - 32);
   pop.style.width = w + "px";
@@ -5966,6 +6043,7 @@ function positionTodoPop() {
 }
 
 function toggleTodoPop() {
+  if (window.SidePane && SidePane.hostedKind("todo-pop")) return void SidePane.toggleHosted("todo");
   const pop = $("todo-pop");
   if (!pop) return;
   if (!pop.classList.contains("hidden")) {
@@ -6120,6 +6198,7 @@ function clampAttachH(h) { return Math.max(ATTACH_H_MIN, Math.min(innerHeight - 
 function positionAttachPop() {
   const pop = $("attach-pop"), btn = $("attach-chip");
   if (!pop || !btn) return;
+  if (pop.classList.contains("hosted")) return;
   const rect = btn.getBoundingClientRect();
   const savedW = parseInt(localStorage.getItem(ATTACH_W_KEY) || "", 10);
   const savedH = parseInt(localStorage.getItem(ATTACH_H_KEY) || "", 10);
@@ -6594,6 +6673,7 @@ async function loadDocsList() {
     const docs = data.docs || [];
     if (countEl) countEl.hidden = false; countEl.textContent = String(docs.length);
     list.innerHTML = "";
+    $("docs-panel")?.classList.remove("docs-empty-state");
     if (!docs.length) {
       renderDocsEmpty("本会话还没有文档，试试让 agent 生成一份。");
       return;
@@ -6631,13 +6711,17 @@ async function deleteDoc(name) {
 function renderDocsEmpty(msg) {
   const view = $("docs-view");
   const list = $("docs-list");
-  if (list) {
-    const li = document.createElement("li");
-    li.className = "docs-empty";
-    li.textContent = msg;
-    list.appendChild(li);
+  // 空态占满阅读区并隐藏目录列：否则提示会被挤在 176px 的目录栏里，右边留一大片空白。
+  const panel = $("docs-panel");
+  if (panel) panel.classList.add("docs-empty-state");
+  if (list) list.innerHTML = "";
+  if (view) {
+    view.innerHTML = "";
+    const d = document.createElement("div");
+    d.className = "docs-empty";
+    d.textContent = msg;
+    view.appendChild(d);
   }
-  if (view) view.innerHTML = "";
 }
 
 function fmtDocTime(t) {
@@ -6765,9 +6849,11 @@ function toggleBrowserPanel() {
   }
 }
 function renderBrowserState(state) {
-  $("browser-url").textContent=state.url || "—";
+  $("browser-url").textContent=state.url || "";
   $("browser-url").title=state.url || "";
   $("browser-note").textContent=state.open ? "真实窗口" : "";
+  // 没有 URL 也没有备注时整行藏起来：单独一个「—」占位在头部像一根悬空的横线
+  document.querySelector(".browser-meta")?.classList.toggle("hidden", !state.url && !state.open);
   $("browser-status").textContent=state.open ? (state.manual ? "你正在操作 · Agent 的浏览器操作等待中" : "Agent 可操作 · 可随时手动接管") : "尚未打开浏览器";
   for(const button of document.querySelectorAll("[data-browser-action]")) {
     const action=button.dataset.browserAction;

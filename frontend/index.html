@@ -7,19 +7,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>豆沙包coding</title>
   <!-- 空 data: 图标：不给站点图标时浏览器会来要 /favicon.ico，控制台刷 404 噪音 -->
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%229%22%20fill%3D%22%23F3A98C%22/%3E%3Cpath%20d%3D%22M16%206.6c5.7%200%209.3%203.8%209.3%209%200%205.5-3.9%209.8-9.3%209.8s-9.3-4.3-9.3-9.8c0-5.2%203.6-9%209.3-9Z%22%20fill%3D%22%23C4674F%22/%3E%3Cpath%20d%3D%22M16%207.4c-1.5%201.3-2.4%202.8-2.6%204.7M16%207.4c1.5%201.3%202.4%202.8%202.6%204.7M9.3%2012.8c1.6.4%202.9%201.3%203.8%202.7M22.7%2012.8c-1.6.4-2.9%201.3-3.8%202.7%22%20stroke%3D%22%23FCE4D8%22%20stroke-width%3D%221.5%22%20stroke-linecap%3D%22round%22%20fill%3D%22none%22/%3E%3C/svg%3E">
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg?v=20261224-bf">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/icon-32.png?v=20261224-bf">
+  <link rel="icon" type="image/png" sizes="64x64" href="assets/icon-64.png?v=20261224-bf">
+  <link rel="apple-touch-icon" href="assets/icon-180.png?v=20261224-bf">
 
   <!-- 设备模式判定：同步加载且排在样式表之前，首帧就带上 html[data-mode] -->
-  <script src="mode.js?v=20261224-ab"></script>
+  <script src="mode.js?v=20261224-bg"></script>
   <!-- 主题（浅色 / 深色 / 跟随系统）：同样同步加载且先于样式表生效，避免首帧闪色 -->
   <meta name="color-scheme" content="light dark">
-  <script src="theme.js?v=20261224-ab"></script>
+  <script src="theme.js?v=20261224-bg"></script>
   <!-- 图标雪碧图（Lucide 子集）：必须早于首帧渲染挂到文档里，静态 <use href="#i-*"> 才有引用目标 -->
-  <script src="icons.js?v=20261224-ab"></script>
+  <script src="icons.js?v=20261224-bg"></script>
   <script>Icons.mount();</script>
-  <link rel="stylesheet" href="style.css?v=20261224-ab">
+  <link rel="stylesheet" href="style.css?v=20261224-bg">
   <!-- 设计系统（2026-12 前端重做）：令牌层 + 组件视觉，必须加载在 style.css 之后 -->
-  <link rel="stylesheet" href="theme.css?v=20261224-ab">
+  <link rel="stylesheet" href="theme.css?v=20261224-bg">
   <!-- highlight.js 主题（代码块高亮配色，配合 .md-pre 的深色底）。
        marked / DOMPurify / hljs 三个库 vendor 在 vendor/，任一缺失时
        app.js 自动降级为纯文本渲染（MD_READY 探测），页面不白屏。 -->
@@ -30,7 +33,7 @@
   <!-- 登录页：未登录时的唯一界面，登录/注册成功才进入对话页 -->
   <div id="login-page" class="login-page hidden">
     <div class="login-card">
-      <div class="login-brand"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#F3A98C"/><path d="M16 6.6c5.7 0 9.3 3.8 9.3 9 0 5.5-3.9 9.8-9.3 9.8s-9.3-4.3-9.3-9.8c0-5.2 3.6-9 9.3-9Z" fill="#C4674F"/><path d="M16 7.4c-1.5 1.3-2.4 2.8-2.6 4.7M16 7.4c1.5 1.3 2.4 2.8 2.6 4.7M9.3 12.8c1.6.4 2.9 1.3 3.8 2.7M22.7 12.8c-1.6.4-2.9 1.3-3.8 2.7" stroke="#FCE4D8" stroke-width="1.5" stroke-linecap="round" fill="none"/></svg><span>豆沙包coding</span></div>
+      <div class="login-brand"><svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="bm-bg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#412B20"/><stop offset="1" stop-color="#170E0A"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#bm-bg2)"/><path d="M19.8 16.2 L37.2 32 L19.8 47.8" fill="none" stroke="#FBF0DE" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><rect x="38.6" y="40.2" width="10.9" height="5.2" rx="2.6" fill="#F0B46E"/></svg><span>豆沙包coding</span></div>
       <p class="login-sub" id="login-tip">登录后开始使用；所有用户共用服务端配置的模型。</p>
       <label class="field">用户名
         <input id="login-user" autocomplete="username" placeholder="1-24 位字母/数字/中文">
@@ -53,7 +56,7 @@
     <!-- 左侧：任务列表 + 配置 -->
     <aside class="sidebar">
       <div class="side-head">
-        <span class="brand"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#F3A98C"/><path d="M16 6.6c5.7 0 9.3 3.8 9.3 9 0 5.5-3.9 9.8-9.3 9.8s-9.3-4.3-9.3-9.8c0-5.2 3.6-9 9.3-9Z" fill="#C4674F"/><path d="M16 7.4c-1.5 1.3-2.4 2.8-2.6 4.7M16 7.4c1.5 1.3 2.4 2.8 2.6 4.7M9.3 12.8c1.6.4 2.9 1.3 3.8 2.7M22.7 12.8c-1.6.4-2.9 1.3-3.8 2.7" stroke="#FCE4D8" stroke-width="1.5" stroke-linecap="round" fill="none"/></svg><span>豆沙包coding</span></span>
+        <span class="brand"><svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="bm-bg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#412B20"/><stop offset="1" stop-color="#170E0A"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#bm-bg2)"/><path d="M19.8 16.2 L37.2 32 L19.8 47.8" fill="none" stroke="#FBF0DE" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><rect x="38.6" y="40.2" width="10.9" height="5.2" rx="2.6" fill="#F0B46E"/></svg><span>豆沙包coding</span></span>
         <button id="new-task" class="new-task" type="button" title="新建任务"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg><span>新任务</span></button>
         <button id="side-collapse" class="side-collapse" type="button" title="收起侧栏" aria-label="收起侧栏"><svg class="ico" aria-hidden="true"><use href="#i-panel-left"/></svg></button>
       </div>
@@ -66,6 +69,7 @@
       <!-- 会话过滤：纯客户端按标题过滤，⌘K/Ctrl+K 聚焦、Esc 清空。
            逻辑在 session_list.js（过滤生效期间禁用拖动，见那里的说明） -->
       <div class="task-filter">
+        <svg class="task-filter-ico" width="14" height="14" aria-hidden="true"><use href="#i-search"/></svg>
         <input id="task-filter" type="search" placeholder="搜索任务" autocomplete="off"
                title="按标题过滤会话（⌘K 聚焦 · Esc 清空）">
       </div>
@@ -95,8 +99,6 @@
         <button id="nav-toggle" class="nav-toggle" title="任务列表" aria-label="任务列表"><svg class="ico" width="18" height="18" aria-hidden="true"><use href="#i-panel-left"/></svg></button>
         <div class="conversation-heading"><div class="conversation-title-row"><span id="conversation-title">新任务</span><button id="copy-session-id" class="copy-session-id" type="button" title="复制会话 ID" aria-label="复制会话 ID" disabled>会话 ID</button></div><span id="conversation-status" class="conversation-status" role="status" aria-live="polite">准备就绪</span></div>
         <button id="exp-open-mobile" class="chip" type="button">实验</button>
-        <!-- 右侧栏入口：标签页 + 启动器（文件 / 终端 / 审查，以及其余界面的统一入口） -->
-        <button id="side-toggle" class="git-chip" type="button" title="打开侧栏" aria-label="打开侧栏" aria-controls="side-pane" aria-expanded="false"><span class="git-chip-icon"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-panel-right"/></svg></span></button>
         <button id="git-chip" class="git-chip" title="查看当前项目文件夹的 Git 提交记录">
           <span class="git-chip-icon"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-git-branch"/></svg></span>
           <span id="git-chip-branch" class="git-chip-branch mono">Git</span>
@@ -115,6 +117,8 @@
           <span class="git-chip-icon"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-list-checks"/></svg></span>
           <span id="todo-badge" class="todo-badge mono">0</span>
         </button>
+        <!-- 右侧栏开关：固定在顶栏最右端；侧栏打开时隐藏它，只留侧栏标签栏右上角的收起按钮 -->
+        <button id="side-toggle" class="git-chip" type="button" title="打开侧栏" aria-label="打开侧栏" aria-controls="side-pane" aria-expanded="false"><span class="git-chip-icon"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-panel-right"/></svg></span></button>
       </div>
       <div id="chat" class="chat" aria-label="对话消息" aria-busy="false"></div>
       <!-- 会话缩略导航条（minimap）：只画用户提问与助手回答两类主消息，点击定位 -->
@@ -134,7 +138,6 @@
         <!-- 排队消息条：生成期间的后续消息挂在这里（不进会话流），回合结束自动派发 -->
         <div id="queue-bar" class="queue-bar hidden"></div>
         <textarea id="input" rows="2" placeholder="输入问题或任务，Enter 发送（Shift+Enter 换行）"></textarea>
-        <div id="skill-favorites" class="skill-favorites hidden" aria-label="收藏的技能"></div>
         <div class="toolbar">
           <div class="toolbar-tools" aria-label="对话工具">
           <button id="attach-btn" class="chip" type="button" title="添加图片或文本文件" aria-label="添加附件"><svg class="ico" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
@@ -154,17 +157,17 @@
                notify_desktop=1 的人照旧收到通知），只是不再占按钮栏。 -->
           <button id="bell-chip" class="chip" hidden title="桌面通知"><svg class="ico" aria-hidden="true"><use href="#i-bell"/></svg></button>
           <button id="model-chip" class="chip" type="button" title="切换模型 / 管理模型"><svg class="ico" aria-hidden="true"><use href="#i-cpu"/></svg><span id="model-label">模型</span></button>
+          <!-- harness 式状态条：并入上层工具栏（模型右侧），不再单独占底部一行。
+               三段可点，各自弹出详情卡；数据源 = usage / done 事件。 -->
+          <div id="stat-bar" class="stat-bar hidden">
+            <button class="stat-seg" id="stat-seg-run" title="查看会话统计"><span class="stat-ico"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-timer"/></svg></span><span id="stat-run-label">—</span></button>
+            <button class="stat-seg" id="stat-seg-tok" title="查看 Token 用量"><span class="stat-ico"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-coins"/></svg></span><span id="stat-tok-label">—</span></button>
+            <button class="stat-seg" id="stat-seg-ctx" title="查看上下文容量"><span class="stat-ico"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-circle-dashed"/></svg></span><span id="stat-ctx-label">—</span></button>
+          </div>
           </div>
           <button id="send" class="primary send-btn">发送</button>
         </div>
 
-        <!-- harness 式状态条：进行中显示，空闲/无数据隐藏。
-             三段可点，各自弹出详情卡；数据源 = usage / done 事件。 -->
-        <div id="stat-bar" class="stat-bar hidden">
-          <button class="stat-seg" id="stat-seg-run" title="查看会话统计"><span class="stat-ico"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-timer"/></svg></span><span id="stat-run-label">—</span></button>
-          <button class="stat-seg" id="stat-seg-tok" title="查看 Token 用量"><span class="stat-ico"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-coins"/></svg></span><span id="stat-tok-label">—</span></button>
-          <button class="stat-seg" id="stat-seg-ctx" title="查看上下文容量"><span class="stat-ico"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-circle-dashed"/></svg></span><span id="stat-ctx-label">—</span></button>
-        </div>
       </div>
     </main>
 
@@ -356,19 +359,19 @@
 
       <div class="m-cwd">
         <span class="m-cwd-icon" aria-hidden="true"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-map-pin"/></svg></span>
-        <span class="m-cwd-label">当前位置</span>
-        <span id="m-path" class="m-path mono"></span>
+        <nav id="m-crumbs" class="m-crumbs mono" aria-label="当前位置"></nav>
+        <div class="m-nav">
+          <button id="m-up" class="m-nav-btn" title="上一级" aria-label="上一级"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-corner-left-up"/></svg></button>
+          <button id="m-home" class="m-nav-btn" title="主目录" aria-label="主目录"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-house"/></svg></button>
+        </div>
       </div>
 
       <ul id="m-list" class="m-list"></ul>
 
       <div class="m-actions">
         <button id="m-skip" class="m-skip" title="不绑定具体项目，新任务放进「其他」分组">不绑定项目（放进其他）</button>
+        <span id="m-target" class="m-target" hidden></span>
         <span class="grow"></span>
-        <div class="m-nav">
-          <button id="m-up" class="m-btn"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-corner-left-up"/></svg> 上级</button>
-          <button id="m-home" class="m-btn"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-house"/></svg> 主目录</button>
-        </div>
         <div class="m-decide">
           <button id="m-cancel" class="m-btn">取消</button>
           <button id="m-choose" class="primary choose-btn">选择此目录</button>
@@ -617,46 +620,46 @@
   <script src="vendor/marked.min.js"></script>
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/highlight.min.js"></script>
-  <script src="md.js?v=20261224-ab"></script>
+  <script src="md.js?v=20261224-bg"></script>
   <!-- 卡住自证：静默超阈值时把状态条换成「仍在等待 N 秒」（纯展示，有单测） -->
-  <script src="stall_watch.js?v=20261224-ab"></script>
+  <script src="stall_watch.js?v=20261224-bg"></script>
   <!-- R2 拆文件（第 1 步）：从 app.js 搬出的四个模块。都导出 create* 工厂，
        app.js 在 DOMContentLoaded 时调用它们并把结果挂回同名全局。
        这里用**经典脚本**（不是 type="module"）：模块里没有 import/export，
        且 app.js 目前仍是经典脚本，混用两种脚本类型会引入时序差异。 -->
-  <script src="auth.js?v=20261224-ab"></script>
-  <script src="sidebar_prefs.js?v=20261224-ab"></script>
-  <script src="session_list_model.js?v=20261224-ab"></script>
-  <script src="session_list.js?v=20261224-ab"></script>
-  <script src="turn_snapshot.js?v=20261224-ab"></script>
-  <script src="trace_status.js?v=20261224-ab"></script>
-  <script src="stream_buffer.js?v=20261224-ab"></script>
-  <script src="live_trace.js?v=20261224-ab"></script>
-  <script src="stall_runtime.js?v=20261224-ab"></script>
-  <script src="device_mode.js?v=20261224-ab"></script>
-  <script src="drafts.js?v=20261224-ab"></script>
-  <script src="bubble_actions.js?v=20261224-ab"></script>
-  <script src="blocks.js?v=20261224-ab"></script>
-  <script src="render_blocks.js?v=20261224-ab"></script>
+  <script src="auth.js?v=20261224-bg"></script>
+  <script src="sidebar_prefs.js?v=20261224-bg"></script>
+  <script src="session_list_model.js?v=20261224-bg"></script>
+  <script src="session_list.js?v=20261224-bg"></script>
+  <script src="turn_snapshot.js?v=20261224-bg"></script>
+  <script src="trace_status.js?v=20261224-bg"></script>
+  <script src="stream_buffer.js?v=20261224-bg"></script>
+  <script src="live_trace.js?v=20261224-bg"></script>
+  <script src="stall_runtime.js?v=20261224-bg"></script>
+  <script src="device_mode.js?v=20261224-bg"></script>
+  <script src="drafts.js?v=20261224-bg"></script>
+  <script src="bubble_actions.js?v=20261224-bg"></script>
+  <script src="blocks.js?v=20261224-bg"></script>
+  <script src="render_blocks.js?v=20261224-bg"></script>
   <!-- 回合状态机与排队队列的纯逻辑（有单测：queue_state.test.mjs）。
        与 blocks.js / render_blocks.js 同属"纯模块 + 单测"三层：数据→结构、
        结构→DOM、状态→动作。必须排在 app.js 之前。 -->
-  <script src="outbox.js?v=20261224-ab"></script>
-  <script src="queue_state.js?v=20261224-ab"></script>
-  <script src="memory_view.js?v=20261224-ab"></script>
-  <script src="turn_checks.js?v=20261224-ab"></script>
-  <script src="image_editor.js?v=20261224-ab"></script>
-  <script src="server_queue.js?v=20261224-ab"></script>
-  <script src="conversation_inputs.js?v=20261224-ab"></script>
-  <script src="app.js?v=20261224-ab"></script>
-  <script src="skills_state.js?v=20261224-ab"></script>
-  <script src="skills_view.js?v=20261224-ab"></script>
-  <script src="project_context_view.js?v=20261224-ab"></script>
-  <script src="experiments_view.js?v=20261224-ab"></script>
-  <script src="experiments.js?v=20261224-ab"></script>
-<script src="sql_completion.js?v=20261224-ab"></script>
-<script src="sql_completion_ui.js?v=20261224-ab"></script>
-<script src="databases.js?v=20261224-ab"></script>
-<script src="side_pane.js?v=20261224-ab"></script>
+  <script src="outbox.js?v=20261224-bg"></script>
+  <script src="queue_state.js?v=20261224-bg"></script>
+  <script src="memory_view.js?v=20261224-bg"></script>
+  <script src="turn_checks.js?v=20261224-bg"></script>
+  <script src="image_editor.js?v=20261224-bg"></script>
+  <script src="server_queue.js?v=20261224-bg"></script>
+  <script src="conversation_inputs.js?v=20261224-bg"></script>
+  <script src="app.js?v=20261224-bg"></script>
+  <script src="skills_state.js?v=20261224-bg"></script>
+  <script src="skills_view.js?v=20261224-bg"></script>
+  <script src="project_context_view.js?v=20261224-bg"></script>
+  <script src="experiments_view.js?v=20261224-bg"></script>
+  <script src="experiments.js?v=20261224-bg"></script>
+<script src="sql_completion.js?v=20261224-bg"></script>
+<script src="sql_completion_ui.js?v=20261224-bg"></script>
+<script src="databases.js?v=20261224-bg"></script>
+<script src="side_pane.js?v=20261224-bg"></script>
 </body>
 </html>

@@ -15,14 +15,15 @@ const require = createRequire(import.meta.url);
 const { TraceStatus: T } = require("./trace_status.js");
 
 // ---------------- 时长 ----------------
-test("fmtElapsed: 10 秒内一位小数，10~60 秒取整，满 60 换分", () => {
-  assert.equal(T.fmtElapsed(0), "0.0 秒");
-  assert.equal(T.fmtElapsed(3.14), "3.1 秒");
-  assert.equal(T.fmtElapsed(9.99), "10.0 秒");
+test("fmtElapsed: 一律取整到秒（无小数），满 60 换分", () => {
+  assert.equal(T.fmtElapsed(0), "0 秒");
+  assert.equal(T.fmtElapsed(3.14), "3 秒");
+  assert.equal(T.fmtElapsed(9.99), "10 秒");
   assert.equal(T.fmtElapsed(42.6), "43 秒");
+  assert.equal(T.fmtElapsed(59.6), "1 分 0 秒", "59.6 秒四舍五入进位到 1 分 0 秒，不出现 60 秒");
   assert.equal(T.fmtElapsed(60), "1 分 0 秒");
   assert.equal(T.fmtElapsed(125.4), "2 分 5 秒");
-  assert.equal(T.fmtElapsed(undefined), "0.0 秒", "缺值当 0，不能显示 NaN 秒");
+  assert.equal(T.fmtElapsed(undefined), "0 秒", "缺值当 0，不能显示 NaN 秒");
 });
 
 // ---------------- 状态选择 / 防闪 ----------------
@@ -59,8 +60,8 @@ test("pickDoing: 没有任何状态时为 undefined（摘要行不带前缀）",
 // ---------------- 摘要整句 ----------------
 test("summaryLine: 有工具步显示'已工作'，纯思考显示'已思考'", () => {
   assert.equal(T.summaryLine({ doing: "run_bash", elapsedSec: 12.3, steps: 3 }), "run_bash · 已工作 12 秒 · 3 步");
-  assert.equal(T.summaryLine({ doing: "深度思考中…", elapsedSec: 4.21, steps: 0 }), "深度思考中… · 已思考 4.2 秒 · 0 步");
-  assert.equal(T.summaryLine({ doing: "", elapsedSec: 0, steps: 0 }), "已思考 0.0 秒 · 0 步");
+  assert.equal(T.summaryLine({ doing: "深度思考中…", elapsedSec: 4.21, steps: 0 }), "深度思考中… · 已思考 4 秒 · 0 步");
+  assert.equal(T.summaryLine({ doing: "", elapsedSec: 0, steps: 0 }), "已思考 0 秒 · 0 步");
 });
 
 // ---------------- 计时起点 ----------------

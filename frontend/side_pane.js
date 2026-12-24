@@ -24,10 +24,10 @@
     { key: "docs", native: true, title: "文档", icon: "file-text", desc: "本任务生成的文档" },
     { key: "browser", native: true, title: "浏览器", icon: "globe", desc: "Agent 内置浏览器的画面" },
     { key: "database", title: "数据库", icon: "database", desc: "数据库工作台：表结构、数据、SQL", open: () => el("database-chip")?.click() },
-    { key: "memory", title: "记忆", icon: "brain", desc: "个人 / 项目两层记忆", open: () => el("memory-chip")?.click() },
-    { key: "attach", title: "附件", icon: "paperclip", desc: "本任务上传过的附件", open: () => el("attach-chip")?.click() },
-    { key: "git", title: "提交记录", icon: "git-branch", desc: "项目的 Git 提交历史", open: () => el("git-chip")?.click() },
-    { key: "todo", title: "任务清单", icon: "list-checks", desc: "本任务进行中的任务清单", open: () => el("todo-chip")?.click() },
+    { key: "memory", native: true, title: "记忆", icon: "brain", desc: "个人 / 项目两层记忆" },
+    { key: "attach", title: "附件", icon: "paperclip", desc: "本任务上传过的附件（浮窗）", open: () => { if (typeof toggleAttachPop === "function" && el("attach-pop")?.classList.contains("hidden")) toggleAttachPop(); } },
+    { key: "git", title: "提交记录", icon: "git-branch", desc: "项目的 Git 提交历史（浮窗）", open: () => { if (typeof toggleGitPop === "function" && el("git-pop")?.classList.contains("hidden")) toggleGitPop(); } },
+    { key: "todo", native: true, title: "任务清单", icon: "list-checks", desc: "本任务进行中的任务清单" },
     { key: "exp", title: "实验", icon: "flask-conical", desc: "实验与运行记录", open: () => el("exp-open")?.click() },
   ];
   const metaOf = key => key === "launcher" ? { title: "新标签页", icon: "layout-grid" }
@@ -132,7 +132,7 @@
       for (const seg of rel.split("/").filter(Boolean)) {
         acc = `${acc}/${seg}`;
         const b = node("button", "spane-crumb", seg);
-        b.type = "button"; b.dataset.path = acc;
+        b.type = "button"; b.dataset.path = acc; b.title = acc;
         nav.append(node("span", "spane-crumb-sep", "/"), b);
       }
     }
@@ -286,21 +286,38 @@
     out += emit(text.slice(last));
     return out;
   }
+  // 终端：做成和系统终端一个样子——整块是输出区，最后一行是提示符
+  // user@host 目录 % + 行内输入（块状光标），回车后命令回显、输出跟在下面、提示符再出现。
+  // 工具按钮（清屏 / 停止）收到右上角的悬浮条：平时几乎透明，悬停或运行中才显眼。
   function terminalView(tab) {
     const root = node("div", "spane-view spane-view-term");
-    root.innerHTML = `<div class="spane-toolbar"><span class="spane-term-cwd mono"></span><span class="spane-flex"></span><button type="button" class="spane-btn" data-act="clear">清屏</button><button type="button" class="spane-btn" data-act="kill" disabled>停止</button></div><div class="spane-term-log" aria-live="polite" aria-label="终端输出"></div><div class="spane-term-input"><span class="spane-term-ps" aria-hidden="true">$</span><input type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="输入命令，Enter 执行（cd、变量会保留）" aria-label="终端命令"></div>`;
-    const log = root.querySelector(".spane-term-log"), input = root.querySelector("input");
-    const killBtn = root.querySelector('[data-act="kill"]'), cwdEl = root.querySelector(".spane-term-cwd");
+    root.innerHTML = `<div class="spane-term-log" tabindex="0" aria-label="终端输出"></div>
+      <div class="spane-term-float"><button type="button" class="spane-term-tool" data-act="clear" title="清屏（Ctrl+L）">${ico("eraser", 14)}</button><button type="button" class="spane-term-tool danger" data-act="kill" title="停止当前命令（Ctrl+C）" disabled>${ico("circle-stop", 14)}</button></div>`;
+    const log = root.querySelector(".spane-term-log");
+    const killBtn = root.querySelector('[data-act="kill"]');
     const history = []; let index = 0, running = false, request = 0;
+    let cwd = HINT() || "", user = (typeof authUsername === "string" && authUsername) || localStorage.getItem("auth_username") || "user", host = "localhost";
+    const baseName = () => { const parts = cwd.replace(/\\/g, "/").split("/").filter(Boolean); return parts.length ? parts[parts.length - 1] : "/"; };
+    const promptText = () => `${user}@${host} ${baseName()} %`;
+
+    // 提示符行：真实 input 负责输入（文字透明、光标透明），旁边的镜像负责显示文字和块状光标
+    const promptRow = node("div", "spane-term-prompt");
+    promptRow.innerHTML = `<span class="spane-term-ps" aria-hidden="true"></span><span class="spane-term-edit"><span class="spane-term-mirror"></span><span class="spane-term-caret" aria-hidden="true"></span><input type="text" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" aria-label="终端命令"></span>`;
+    const psEl = promptRow.querySelector(".spane-term-ps"), mirror = promptRow.querySelector(".spane-term-mirror");
+    const edit = promptRow.querySelector(".spane-term-edit"), input = promptRow.querySelector("input");
+    function renderPrompt() { psEl.textContent = promptText(); }
+    function renderMirror() { mirror.textContent = input.value; }
+    input.addEventListener("input", renderMirror);
+    input.addEventListener("focus", () => root.classList.add("spane-term-focused"));
+    input.addEventListener("blur", () => root.classList.remove("spane-term-focused"));
     const scrollEnd = () => { log.scrollTop = log.scrollHeight; };
+    // 所有输出都插在提示符行前面：提示符永远是最末一行
     function line(cls, text) {
       const pre = node("pre", "spane-term-line" + (cls ? " " + cls : ""), text);
-      log.append(pre); scrollEnd();
+      log.insertBefore(pre, promptRow); scrollEnd();
       while (log.children.length > 800) log.firstChild.remove();
       return pre;
     }
-    // 流式执行：POST /api/terminal {stream:true} 返回 SSE，边收 chunk 边刷新当前输出块；
-    // 结束时拿到 done（exit_code / cwd / killed）。失败或 401 与普通 api() 同款处理。
     async function runStream(command, outEl) {
       const payload = { command, stream: true };
       if (typeof currentSession !== "undefined" && currentSession) payload.session_id = currentSession;
@@ -362,50 +379,87 @@
     async function run(command) {
       if (running || !command.trim()) return;
       const my = ++request;
-      running = true; killBtn.disabled = false;
+      running = true; killBtn.disabled = false; input.disabled = true; root.classList.add("spane-term-running");
       history.push(command); index = history.length;
-      line("cmd", `$ ${command}`);
-      input.value = "";
-      const outEl = node("pre", "spane-term-line");
-      log.append(outEl);
+      // 回显行：提示符前缀弱化，命令文字与待输入一致（同色同字重，不加粗），长命令换行
+      const echoEl = node("pre", "spane-term-line cmd");
+      echoEl.append(node("span", "spane-term-ps", promptText()), node("span", "spane-term-cmd-text", " " + command));
+      log.insertBefore(echoEl, promptRow); scrollEnd();
+      input.value = ""; renderMirror();
+      const outEl = node("pre", "spane-term-line out");
+      log.insertBefore(outEl, promptRow);
       try {
         const data = await runStream(command, outEl);
         if (my !== request) return;
         if (data.killed) line("sys", "［命令已终止（超过 25 秒或被手动停止）；输出可能不完整］");
-        else {
-          if (data.exit_code) line("sys", `［退出码 ${data.exit_code}］`);
-          if (data.cwd) { cwdEl.textContent = data.cwd; cwdEl.title = data.cwd; }
-        }
+        if (data.cwd) cwd = data.cwd;
       } catch (e) {
         if (my !== request) return;
         if (!outEl.textContent) outEl.remove();
         line("sys", `［${e.message}］`);
       } finally {
-        if (my === request) { running = false; killBtn.disabled = true; }
+        if (my === request) { running = false; killBtn.disabled = true; input.disabled = false; root.classList.remove("spane-term-running"); renderPrompt(); scrollEnd(); input.focus(); }
       }
+    }
+    // Tab 补全：单匹配直接补全，多匹配补公共前缀并把候选列到输出区
+    async function complete() {
+      if (running) return;
+      const text = input.value;
+      if (!text) return;
+      const sp = text.lastIndexOf(" ");
+      const head = sp >= 0 ? text.slice(0, sp + 1) : "";
+      try {
+        const info = await post("/api/terminal", { action: "complete", command: text });
+        const cand = Array.isArray(info && info.candidates) ? info.candidates : [];
+        if (!cand.length) return;
+        if (cand.length === 1) {
+          let c = cand[0];
+          if (!c.endsWith("/")) c += " ";
+          input.value = head + c;
+        } else {
+          let p = cand[0];
+          for (const s of cand.slice(1)) { while (p && !s.startsWith(p)) p = p.slice(0, -1); if (!p) break; }
+          if (p.length > text.slice(head.length).length) input.value = head + p;
+          line("completion", cand.join("   "));
+        }
+        renderMirror();
+        input.setSelectionRange(input.value.length, input.value.length);
+      } catch { /* 补全失败不打断输入 */ }
     }
     input.addEventListener("keydown", e => {
       if (e.key === "Enter") { e.preventDefault(); void run(input.value); }
-      else if (e.key === "ArrowUp") { e.preventDefault(); if (index > 0) input.value = history[--index] || ""; }
-      else if (e.key === "ArrowDown") { e.preventDefault(); input.value = history[++index] || ""; if (index > history.length) index = history.length; }
-      else if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C") && running) { e.preventDefault(); kill(); }
+      else if (e.key === "Tab") { e.preventDefault(); void complete(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); if (index > 0) { input.value = history[--index] || ""; renderMirror(); } }
+      else if (e.key === "ArrowDown") { e.preventDefault(); if (index < history.length) { input.value = history[++index] || ""; renderMirror(); } }
+      else if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C") && running) { e.preventDefault(); void kill(); }
+      else if ((e.ctrlKey || e.metaKey) && (e.key === "l" || e.key === "L")) { e.preventDefault(); clear(); }
     });
     async function kill() {
       try { await post("/api/terminal", { action: "kill" }); } catch { /* 没有在跑的 shell 时服务端直接返回 ok */ }
     }
+    function clear() { for (const el of [...log.children]) if (el !== promptRow) el.remove(); }
     root.addEventListener("click", e => {
       const act = e.target.closest("[data-act]")?.dataset.act;
-      if (act === "clear") { log.replaceChildren(); }
+      if (act === "clear") { clear(); input.focus(); }
       if (act === "kill") { void kill(); }
     });
-    line("sys", "终端在当前项目目录里执行命令，一条跑完才能跑下一条。");
+    // 点输出区空白处 = 把焦点交给输入框（和真终端一样，随时能打字）；
+    // 但拖动选中文字时不抢焦点——否则输出里的内容没法复制。
+    log.addEventListener("mouseup", () => { if (!String(window.getSelection?.() || "")) input.focus(); });
+    log.append(promptRow);
+    renderPrompt();
     tab.focus = () => input.focus();
-    return { root, mount() { cwdEl.textContent = HINT() || "项目目录"; } };
+    return {
+      root,
+      mount() {
+        cwd = HINT() || cwd; renderPrompt();
+        // 用户名 / 主机名 / 真实目录来自后端：提示符和系统终端保持一致
+        const payload = typeof currentSession !== "undefined" && currentSession ? { session_id: currentSession, action: "info" } : { action: "info", ...(HINT() ? { workspace: HINT() } : {}) };
+        post("/api/terminal", payload).then(info => { if (info && info.ok) { if (info.user) user = info.user; if (info.host) host = info.host; if (info.cwd) cwd = info.cwd; renderPrompt(); } }).catch(() => {});
+        requestAnimationFrame(() => { renderMirror(); input.focus(); });
+      },
+    };
   }
-
-  // =====================================================================
-  // 视图：审查（未提交改动 + 单文件 diff）
-  // =====================================================================
   function reviewView(tab) {
     const root = node("div", "spane-view");
     root.innerHTML = `<div class="spane-toolbar"><span class="spane-title spane-review-branch"></span><span class="spane-flex"></span><button type="button" class="spane-ibtn" data-act="refresh" title="刷新">${ico("refresh-cw", 15)}</button></div><div class="spane-scroll"></div>`;
@@ -515,11 +569,13 @@
       }
       scroll.append(chips);
     }
-    scroll.append(node("p", "spane-launch-tip", "文件、终端、审查直接作用于当前项目目录；其余条目打开各自的界面。"));
+    scroll.append(node("p", "spane-launch-tip", "文件、终端、审查、文档、浏览器等在侧栏标签中打开；提交记录与附件沿用顶栏浮窗。"));
     root.append(scroll);
     root.addEventListener("click", e => {
       const card = e.target.closest("[data-key]");
       if (!card) return;
+      // 阻止冒泡到全局「点浮窗外关闭」监听：否则刚打开的提交记录/附件浮窗会被同一次点击立刻关掉
+      e.stopPropagation();
       const item = metaOf(card.dataset.key);
       // 最近打开：原生与非原生入口都记（数据库/记忆等下次一眼能找回）
       state.recent = [card.dataset.key, ...state.recent.filter(k => k !== card.dataset.key)];
@@ -536,13 +592,24 @@
   // =====================================================================
   // 收编标签：文档栏 / 浏览器栏的 DOM 原样搬进侧栏标签体。所有既有逻辑
   // （列表加载、截图轮询、resizer 绑定）都挂在元素 id 上，跟着元素走，零改动。
-  const HOSTED = { docs: "docs-panel", browser: "browser-panel" };
+  const HOSTED = {
+    docs: "docs-panel", browser: "browser-panel",
+    memory: "memory-pop", todo: "todo-pop",
+  };
+  const HOST_KIND = Object.fromEntries(Object.entries(HOSTED).map(([k, id]) => [id, k]));
   const HOST_IDS = Object.values(HOSTED);
+  // 收编面板挂载到侧栏后，按各自既有逻辑刷新数据（函数声明在 app.js 顶层，全局可调）。
+  const HOSTED_REFRESH = {
+    memory: () => { if (typeof loadMemory === "function") loadMemory("personal"); },
+    todo: () => { if (typeof renderTodoPop === "function") renderTodoPop(); },
+  };
+  // 各收编面板头部的 ✕：在侧栏内时直接关标签，行为与文档/浏览器标签一致
+  const HOST_CLOSE_BTN = { memory: "memory-close", todo: "todo-close" };
   const PANELS = {};   // 收编面板 DOM 引用：切到别的标签时也留在侧栏体里（hidden），app.js 的 $("docs-…") / $("browser-…") 才拿得到
   const HOME = {};
   function hostView(tab) {
     const panel = PANELS[tab.kind] || el(HOSTED[tab.kind]);
-    if (!tab.home) tab.home = HOME[tab.kind] || panel?.parentElement || null;  // 关标签时送回这个位置
+    if (!tab.home) tab.home = HOME[tab.kind] || panel?.parentElement || null;  // 兼容保留；托管面板常驻 .spane-body
     return {
       root: panel, hosted: true, kind: tab.kind,
       mount() {
@@ -550,17 +617,23 @@
         panel.dataset.hostedMounted = "1";
         panel.classList.add("hosted");
         panel.classList.remove("hidden");
+        if (bodyEl && panel.parentNode !== bodyEl) bodyEl.appendChild(panel);   // 兜底：必须先回 .spane-body，绝不能留在 #layout 当独立列
+        // 清掉旧 fixed 定位留下的内联坐标，避免在侧栏内被旧宽高/坐标压住
+        for (const k of ["left", "top", "right", "bottom", "width", "height"]) panel.style.removeProperty(k);
+        const refresh = HOSTED_REFRESH[tab.kind];
+        if (refresh) { try { refresh(); } catch { /* 数据刷新失败不影响面板显示 */ } }
       },
     };
   }
-  // 把当前视图摆进侧栏体：收编面板一旦挂载就常驻（非激活的加 hidden），
-  // 非收编视图独占可见区，避免两套 DOM 互相把对方 replaceChildren 掉。
+  // 把当前视图摆进侧栏体：所有托管面板常驻 .spane-body（非激活的加 hidden），
+  // 绝不留在 #layout 里充当第三列挤压主区；非托管视图独占可见区。
   function place(view) {
     if (!bodyEl) return;
     for (const kind of Object.keys(HOSTED)) {
       const p = PANELS[kind];
-      if (!p || p.dataset.hostedMounted !== "1") continue;
+      if (!p) continue;
       if (p.parentNode !== bodyEl) bodyEl.appendChild(p);
+      p.dataset.hostedMounted = "1";
       p.classList.toggle("hidden", !(view.hosted && view.kind === kind));
     }
     if (view.hosted) {
@@ -570,7 +643,7 @@
       for (const c of Array.from(bodyEl.children)) if (!HOST_IDS.includes(c.id) && c !== view.root) c.remove();
     }
   }
-  const FACTORY = { files: filesView, terminal: terminalView, review: reviewView, docs: hostView, browser: hostView };
+  const FACTORY = { files: filesView, terminal: terminalView, review: reviewView, docs: hostView, browser: hostView, memory: hostView, todo: hostView };
   function persist() {
     try {
       localStorage.setItem(STORE, JSON.stringify({
@@ -579,12 +652,23 @@
       }));
     } catch { /* 隐私模式写不进：仅本次生效 */ }
   }
+  // 侧栏宽度夹紧：下限 260px；上限按视口减去左侧任务栏和主对话区最小宽（220px）动态算，
+  // 不写死 760px，允许拖到接近满宽。恢复持久化宽度和拖拽共用同一套口径。
+  const PANE_MIN = 260, MAIN_MIN = 220;
+  const sidebarW = () => document.querySelector(".sidebar")?.getBoundingClientRect().width || 0;
+  const clampPaneW = raw => {
+    const max = Math.max(PANE_MIN, window.innerWidth - sidebarW() - MAIN_MIN);
+    return Math.max(PANE_MIN, Math.min(max, Math.round(raw)));
+  };
   function restore() {
     try {
       const saved = JSON.parse(localStorage.getItem(STORE) || "null");
       if (!saved || !Array.isArray(saved.tabs)) return;
       state.recent = Array.isArray(saved.recent) ? saved.recent : [];
-      if (Number.isFinite(saved.w)) { state.w = saved.w; document.documentElement.style.setProperty("--pane-w", saved.w + "px"); }
+      if (Number.isFinite(saved.w)) {
+        const w = clampPaneW(saved.w);
+        state.w = w; document.documentElement.style.setProperty("--pane-w", w + "px");
+      }
       for (const kind of saved.tabs) if (FACTORY[kind] && !state.tabs.some(t => t.kind === kind)) addTab(kind, false);
       state.active = saved.active && state.tabs.some(t => t.id === saved.active) ? saved.active : state.tabs[0]?.id || null;
       if (saved.open && state.tabs.length) render(), show(true);
@@ -694,10 +778,18 @@
       place(tab.view);
       if (tab.refresh) void tab.refresh();   // 审查：切回来时看最新改动
     }
+    tab.view?.focus?.();
     pane.classList.remove("hidden");
     state.open = true;
-    el("side-toggle")?.classList.add("active");
+    syncSideToggle(true);
     persist();
+  }
+  function syncSideToggle(openState) {
+    const b = el("side-toggle");
+    if (!b) return;
+    b.classList.toggle("active", openState);
+    b.hidden = !!openState;   // 侧栏打开时只显示侧栏标签栏右上角的收起按钮，避免两处开关并存
+    b.setAttribute("aria-expanded", String(!!openState));
   }
   function open(kind) {
     let tab = state.tabs.find(t => t.kind === kind);
@@ -714,13 +806,13 @@
     mount(tab);
     pane.classList.remove("hidden");
     state.open = true;
-    el("side-toggle")?.classList.add("active");
+    syncSideToggle(true);
     render(); persist();
   }
   function close() {
     pane.classList.add("hidden");
     state.open = false;
-    el("side-toggle")?.classList.remove("active");
+    syncSideToggle(false);
     persist();
   }
   function closeTab(id) {
@@ -728,14 +820,12 @@
     if (i < 0) return;
     const tab = state.tabs[i];
     const wasActive = tab.id === state.active;
-    // 收编的面板（文档 / 浏览器）先送回主区右侧的旧位置，恢复成独立面板待命
-    if (HOSTED[tab.kind] && tab.home) {
+    // 收编面板常驻 .spane-body：关标签只隐藏并解绑当前 tab 引用，不搬回 #layout 充当并列栏
+    if (HOSTED[tab.kind]) {
       const panel = PANELS[tab.kind] || el(HOSTED[tab.kind]);
       if (panel) {
-        tab.home.appendChild(panel);
-        delete panel.dataset.hostedMounted;
-        panel.classList.remove("hosted");
-        panel.classList.add("hidden");
+        if (bodyEl && panel.parentNode !== bodyEl) bodyEl.appendChild(panel);
+        panel.classList.add("hosted", "hidden");
       }
     } else {
       tab.view?.root.remove();
@@ -745,21 +835,40 @@
     if (!state.tabs.length) return openLauncher();
     show();
   }
+  function closeHosted(kind) {
+    const tab = state.tabs.find(t => t.kind === kind);
+    if (!tab) return false;
+    closeTab(tab.id); return true;
+  }
   function ensureDom() {
     if (pane) return;
     pane = node("aside", "side-pane hidden");
     pane.id = "side-pane"; pane.setAttribute("aria-label", "侧栏");
     pane.innerHTML = `<div class="spane-resizer" title="拖动调整宽度"></div><div class="spane-tabs" role="tablist" aria-label="侧栏标签页"></div><div class="spane-body"></div>`;
+    tabsEl = pane.querySelector(".spane-tabs"); bodyEl = pane.querySelector(".spane-body");
     const anchor = document.querySelector(".docs-panel");   // 与文档栏同级：主区右侧的一列
     for (const [kind, id] of Object.entries(HOSTED)) { PANELS[kind] = el(id); HOME[kind] = PANELS[kind]?.parentElement || null; }
+    for (const [kind, btnId] of Object.entries(HOST_CLOSE_BTN)) {
+      el(btnId)?.addEventListener("click", () => {
+        if (PANELS[kind]?.classList.contains("hosted")) closeHosted(kind);
+      });
+    }
     if (anchor) anchor.before(pane); else document.body.append(pane);
-    // 左缘拖宽：320–760px 夹紧，写回 --pane-w 并持久化
+    // 托管面板初始化即收进 .spane-body 常驻，#layout 里只保留主区与侧栏两列
+    for (const kind of Object.keys(HOSTED)) {
+      const p = PANELS[kind];
+      if (!p) continue;
+      p.classList.add("hosted", "hidden");
+      p.dataset.hostedMounted = "1";
+      bodyEl.appendChild(p);
+    }
+    // 左缘拖宽：复用上面的 clampPaneW，允许拖到接近满宽；写回 --pane-w 并持久化。
     pane.querySelector(".spane-resizer").addEventListener("pointerdown", e => {
       e.preventDefault();
       const startX = e.clientX, startW = pane.getBoundingClientRect().width;
       document.body.classList.add("spane-resizing");
       const move = ev => {
-        const w = Math.round(Math.min(760, Math.max(320, startW + (startX - ev.clientX))));
+        const w = Math.round(clampPaneW(startW + (startX - ev.clientX)));
         document.documentElement.style.setProperty("--pane-w", w + "px");
         state.w = w;
       };
@@ -772,7 +881,13 @@
       document.addEventListener("pointermove", move);
       document.addEventListener("pointerup", up);
     });
-    tabsEl = pane.querySelector(".spane-tabs"); bodyEl = pane.querySelector(".spane-body");
+    window.addEventListener("resize", () => {
+      if (!state.open) return;
+      const cur = Math.round(pane.getBoundingClientRect().width);
+      if (cur > clampPaneW(cur)) {
+        document.documentElement.style.setProperty("--pane-w", clampPaneW(cur) + "px");
+      }
+    });
     tabsEl.addEventListener("click", e => {
       const act = e.target.closest("[data-act]")?.dataset.act;
       if (act === "new") return openLauncher();
@@ -808,16 +923,14 @@
     toggleHosted(kind) {
       ensureDom();
       const tab = state.tabs.find(t => t.kind === kind);
-      if (tab && state.open && tab.id === state.active) { close(); return true; }
+      if (tab && state.open && tab.id === state.active) { closeTab(tab.id); return true; }
       open(kind); return true;
     },
     closeHosted(kind) {
-      ensureDom();
-      const tab = state.tabs.find(t => t.kind === kind);
-      if (!tab) return false;
-      closeTab(tab.id); return true;
+      return closeHosted(kind);
     },
     hasTab: kind => state.tabs.some(t => t.kind === kind),
+    hostedKind: id => HOST_KIND[id] || null,
     isActive: kind => {
       const t = state.tabs.find(x => x.kind === kind);
       return !!t && state.open && t.id === state.active;

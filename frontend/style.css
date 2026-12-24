@@ -295,16 +295,7 @@ body.side-resizing .sidebar { transition: none; }
   color: #fff; background: var(--danger, #d33); border-color: var(--danger, #d33);
 }
 .task-list { flex: 1; overflow-y: auto; list-style: none; padding: 0 8px; }
-/* 会话过滤框：压在「任务」标签与列表之间，样式贴列表行的圆角语言 */
-.task-filter { padding: 0 8px 6px; }
-#task-filter {
-  width: 100%; box-sizing: border-box; padding: 6px 9px;
-  font: inherit; font-size: 12px; color: var(--text);
-  border: 1px solid var(--border); border-radius: 8px; background: transparent;
-}
-#task-filter::placeholder { color: var(--text-3); }
-#task-filter:focus { outline: none; border-color: var(--accent-weak-border); background: var(--accent-weak); }
-/* 过滤生效期间禁拖：DOM 已不与真实顺序对应（session_list.js render 里的说明） */
+/* 会话过滤框样式在 theme.css（任务搜索框）；过滤生效期间禁拖：见 session_list.js render 里的说明 */
 .task-list.filtering .t-grip, .task-list.filtering .gh-grip { display: none; }
 .task {
   display: flex; align-items: center; gap: 6px;
@@ -582,7 +573,7 @@ body.side-resizing .sidebar { transition: none; }
   border-radius: 8px;
   /* 用户要求：两个过程框统一 100px */
   height: auto; max-height: 100px; overflow-y: auto;
-  scrollbar-width: thin; overscroll-behavior: contain;
+  scrollbar-width: thin; overscroll-behavior: auto; /* 内框滚到底后接力滚外层消息区，不卡住 */
 }
 
 /* 【过程监视窗】.proc-line：思考流 + 工具行 + 子代理卡共居的【一个】内滚框。
@@ -599,7 +590,7 @@ body.side-resizing .sidebar { transition: none; }
      较宽松的上限兜底（防长回合撑满整页），实际高度随内容收缩到 max-content。
      真正需要"固定小窗"的是每个分组体，见 .pg-body 的内滚与高度上限。 */
   height: auto; max-height: min(46vh, max-content); overflow: hidden;
-  scrollbar-width: thin; overscroll-behavior: contain;
+  scrollbar-width: thin; overscroll-behavior: auto; /* 内框滚到底后接力滚外层消息区，不卡住 */
 }
 
 /* 【过程区两个可折叠分组】思考过程（.pg-think）/ 工具调用（.pg-call）：
@@ -622,7 +613,7 @@ body.side-resizing .sidebar { transition: none; }
 .pg-body {
   display: flex; flex-direction: column;
   padding-top: 2px;
-  max-height: 120px; overflow-y: auto; overscroll-behavior: contain;
+  max-height: 120px; overflow-y: auto; overscroll-behavior: auto; /* 内框滚到底后接力滚外层消息区，不卡住 */
   scrollbar-width: thin;
 }
 .pg-body::-webkit-scrollbar { width: 6px; }
@@ -710,7 +701,7 @@ body.side-resizing .sidebar { transition: none; }
   border-left: 3px solid var(--edit-accent, #e0a800);
   border-radius: 8px;
   /* 用户要求：两个过程框统一 100px */
-  max-height: 100px; overflow-y: auto; overscroll-behavior: contain;
+  max-height: 100px; overflow-y: auto; overscroll-behavior: auto; /* 内框滚到底后接力滚外层消息区，不卡住 */
   scrollbar-width: thin;
   display: flex; flex-direction: column; gap: 4px;
 }
@@ -746,7 +737,7 @@ body.side-resizing .sidebar { transition: none; }
      "刷屏"。结论：本卡实际承载的是【过程性内容】，必须限高内滚，让它只在
      框内滚动；真正给用户读的最终汇报由 finalizeAnswer 升级为正文卡移出。
      保留阅读型排版（14px/1.8/段间虚线），滚动只是防止撑长页面。 */
-  max-height: 260px; overflow-y: auto; overscroll-behavior: contain;
+  max-height: 260px; overflow-y: auto; overscroll-behavior: auto; /* 内框滚到底后接力滚外层消息区，不卡住 */
   scrollbar-width: thin;
 }
 .note-box::-webkit-scrollbar { width: 6px; }
@@ -2676,14 +2667,7 @@ body.docs-resizing .docs-panel { transition: none; }
 
 
 
-/* Fast selection stays near the composer; editing remains in the full manager. */
-.skill-favorites {display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:0 0 8px;font-size:11px;color:var(--text-3);}
-/* 收起态（只剩「常用 ▸」一个按钮）：不占行高，紧贴 textarea 底部 */
-.skill-favorites[data-expanded=""] {margin:-2px 0 2px;}
-.skill-favorites[data-expanded=""] button {border-color:transparent;color:var(--text-3);padding:2px 6px;font-size:11px;}
-.skill-favorites[data-expanded=""] button:hover {border-color:var(--border);color:var(--text-2);}
-.skill-favorites button {border:1px solid var(--border);border-radius:15px;background:transparent;color:var(--text-2);padding:5px 10px;font-size:11px;cursor:pointer;}
-.skill-favorites button[aria-pressed="true"] {background:var(--accent-weak);border-color:var(--accent);color:var(--text);}
+/* 常用技能并入「技能」弹窗置顶展示，不再在输入框上方单独占一行。 */
 .skill-picker {position:fixed;inset:auto;margin:0;box-sizing:border-box;padding:14px;border:1px solid var(--border);border-radius:14px;background:var(--panel);color:var(--text);box-shadow:var(--shadow-md);overflow:auto;font-size:13px;}
 .skill-picker::backdrop {background:transparent;}
 .skill-picker header,.skill-picker footer {display:flex;align-items:center;justify-content:space-between;gap:10px;}
@@ -2695,9 +2679,6 @@ body.docs-resizing .docs-panel { transition: none; }
 .sp-row {display:flex;align-items:center;gap:3px;margin-bottom:4px;}.sp-pick {flex:1;min-width:0;text-align:left;}
 .sp-pick strong,.sp-pick span {display:block;overflow-wrap:anywhere;}.sp-pick span {font-size:11px;color:var(--text-3);margin:5px 0 0;line-height:1.5;}
 .sp-pick[aria-pressed="true"] {background:var(--accent-weak);}.sp-star[aria-pressed="true"] {color:var(--accent);}
-#sp-detail h3 {font-size:15px;margin:12px 0;}#sp-detail fieldset {border:1px solid var(--border);border-radius:8px;margin:12px 0;padding:10px;}
-#sp-detail label {display:inline-flex;align-items:center;margin:5px 9px 3px 0;gap:5px;font-size:12px;}#sp-detail details {margin:12px 0;}
-#sp-detail pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto;font:inherit;font-size:12px;line-height:1.7;}
 #sp-status:empty {display:none;}#sp-status {font-size:12px;line-height:1.6;color:var(--text-3);}
 .sk-manage-row { display: flex; align-items: flex-start; gap: 0; border-radius: 8px; margin-bottom: 3px; }
 .sk-manage-row:hover { background: var(--hover-soft); }
@@ -2714,7 +2695,7 @@ body.docs-resizing .docs-panel { transition: none; }
 [data-mode="mobile"] .skills-dialog .sk-favorite, [data-mode="mobile"] .skill-picker .sk-favorite { width: 34px; height: 34px; flex-basis: 34px; }
 
 #sk-advanced {font-size:12px;color:var(--text-3);margin:0 0 14px;}#sk-advanced summary {cursor:pointer;margin-bottom:8px;}
-@media(max-width:640px){.skill-picker{font-size:14px;}#sp-list{max-height:220px;}.skill-picker button{min-height:36px;}.skill-favorites button{padding:7px 10px;}}
+@media(max-width:640px){.skill-picker{font-size:14px;}#sp-list{max-height:220px;}.skill-picker button{min-height:36px;}}
 
 /* Personal-use layout: quieter surfaces, bounded reading width, stable controls. */
 body, .layout { height: 100dvh; }
@@ -2767,7 +2748,7 @@ kbd { font: inherit; font-size: 10px; border: 1px solid var(--border); border-ra
 button:disabled { cursor: not-allowed; }
 .toolbar #send:disabled { opacity: .45; }
 button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.stat-bar { margin-top: 8px; }
+/* stat-bar 已并入 .toolbar 工具栏内，不再单独占底部一行 */
 .skill-favorites { padding-bottom: 6px; margin-bottom: 6px; }
 /* 收起态覆盖：后面这条 margin 会盖掉前面的紧凑间距，这里重新收紧一次 */
 .skill-favorites[data-expanded=""] { padding-bottom: 0; margin-bottom: 2px; }
@@ -2870,18 +2851,10 @@ button.ub-skill:focus-visible { outline: 2px solid var(--accent); outline-offset
 [data-mode="mobile"] .message-skill-popover button { min-height: 34px; }
 
 /* Skill settings: scope, bounded instruction card, then explicit actions. */
-#sp-detail .sp-back { padding: 4px 0; font-size: 11px; color: var(--text-3); }
-#sp-detail h3 { margin: 10px 0 14px; font-size: 16px; line-height: 1.5; }
-#sp-detail fieldset { margin: 0; padding: 9px 12px 10px; background: var(--panel-soft); }
-#sp-detail legend { padding: 0 4px; color: var(--text-2); font-size: 11px; }
-#sp-detail fieldset label { margin: 3px 12px 0 0; gap: 6px; line-height: 1.7; }
-#sp-detail input[type="radio"] { accent-color: var(--accent); }
-#sp-detail .sp-scope-help { margin: 8px 0 14px; font-size: 11px; line-height: 1.7; }
 .sp-instruction { margin: 12px 0 14px; }
 .sp-instruction-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }
 .sp-instruction-heading strong { font-size: 12px; font-weight: 500; }
 .sp-instruction-heading span { font-size: 10px; color: var(--text-3); }
-#sp-detail .sp-instruction pre { margin: 0; padding: 11px 12px; max-height: 180px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-soft); font-size: 12px; line-height: 1.8; overscroll-behavior: contain; }
 #sp-detail .sp-instruction pre:focus-visible { outline: 2px solid var(--accent-weak-border); outline-offset: 1px; }
 .sp-detail-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 12px; border-top: 1px solid var(--border); }
 #sp-detail .sp-detail-actions button { flex: 1; min-width: 76px; border: 1px solid var(--border); padding: 7px 8px; font-size: 11px; background: var(--panel); }

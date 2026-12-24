@@ -9,6 +9,7 @@ import db
 import permissions
 
 from routes import busref
+from services.workspace import effective_workspace_key
 
 
 class ChatRoutes:
@@ -54,7 +55,7 @@ class ChatRoutes:
         同一项目文件夹的新任务沿用上次选择的模式（与用户规则的隔离粒度一致）；
         无工作区的会话落在空 key 下（等于全局默认）。闸门每次判定经 mode_loader
         现读，切换后下一轮工具调用立即生效，无需重建会话。"""
-        ws = db.get_session_workspace(sid) or ""
+        ws = effective_workspace_key(sid)   # 与闸门同一口径（见 services/workspace.py）
         if self.command == "POST":
             mode = str(self._body().get("mode") or "").strip()
             if mode not in permissions.MODES:

@@ -414,10 +414,10 @@ function createSessionList(deps) {
         saveCollapsedGroups();
         render();
       });
-      // 拖动文件夹：行首的 ⠿ 抓手是拖动源（整行可拖会让"点一下折叠"变成误拖）。
+      // 拖动文件夹：整行按住即可拖（不再显示 ⠿ 抓手；点一下折叠仍是点击，不移动不会起拖）。
       // 拖动中按指针在目标文件夹的上/下半区插到它之前/之后，松手后落盘顺序。
       // "其他"是兜底分组，不是项目，不参与排序。过滤生效期间不挂抓手（同任务行）。
-      head.title = key === UNGROUPED_KEY ? "没有归属项目的任务" : "点名称展开/折叠；拖动左侧把手调整文件夹顺序";
+      head.title = key === UNGROUPED_KEY ? "没有归属项目的任务" : "点名称展开/折叠；按住整行拖动可调整文件夹顺序";
       head.dataset.gkey = key;
       const grip = document.createElement("span");
       grip.className = "gh-grip";
@@ -425,9 +425,9 @@ function createSessionList(deps) {
       grip.setAttribute("aria-hidden", "true");
       if (key !== UNGROUPED_KEY && !kw) {
         head.classList.add("draggable");
-        grip.title = "拖动调整文件夹顺序";
-        grip.draggable = true;
-        grip.addEventListener("dragstart", (e) => {
+        head.draggable = true;   // 整行是拖动源（抓手不显示，按住文件夹行即可拖）
+        head.addEventListener("dragstart", (e) => {
+          if (e.target.closest(".gh-add")) { e.preventDefault(); return; }   // 从「＋」上起拖没意义
           if (taskDragId !== null) { e.preventDefault(); return; }   // 两条拖动通道互斥
           groupDragId = key;
           groupDragMoved = false;

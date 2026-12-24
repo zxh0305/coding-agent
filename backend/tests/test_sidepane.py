@@ -284,5 +284,27 @@ class TestTerminalRoute(SidePaneBase):
         self.assertEqual(sidepane._shells.get(key), None)
 
 
+class TestTerminalComplete(SidePaneBase):
+    def test_complete_command_name(self):
+        self.assertIn("echo", sidepane._terminal_complete(str(self.ws), "ec"))
+
+    def test_complete_path_prefix(self):
+        self.assertIn("README.md", sidepane._terminal_complete(str(self.ws), "cd RE"))
+
+    def test_complete_subdir_path(self):
+        self.assertIn("src/main.py", sidepane._terminal_complete(str(self.ws), "ls src/ma"))
+
+    def test_complete_dir_gets_trailing_slash(self):
+        self.assertIn("src/", sidepane._terminal_complete(str(self.ws), "cd sr"))
+
+    def test_empty_input_returns_nothing(self):
+        self.assertEqual(sidepane._terminal_complete(str(self.ws), ""), [])
+
+    def test_trailing_space_completes_path(self):
+        cand = sidepane._terminal_complete(str(self.ws), "ls ")
+        self.assertIn("README.md", cand)
+        self.assertIn("src/", cand)
+
+
 if __name__ == "__main__":
     unittest.main()

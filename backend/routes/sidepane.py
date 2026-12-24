@@ -150,7 +150,9 @@ class SidePaneRoutes:
         # 目录在前、隐藏项靠后，其余按名字（大小写不敏感）
         entries.sort(key=lambda e: (not e["dir"], e["name"].startswith("."), e["name"].lower()))
         parent = target.parent
-        self._json({"path": str(target), "workspace": str(ws),
+        # workspace 与 path 同一口径（都 resolve 过）：macOS 上 /tmp 是 /private/tmp 的
+        # 符号链接，若一个解析一个不解析，前端按前缀算相对路径永远算不出来（面包屑只剩项目名）
+        self._json({"path": str(target), "workspace": str(ws.resolve()),
                     "parent": None if parent == target else str(parent),
                     "entries": entries, "truncated": len(names) > _FS_LIST_CAP})
 
@@ -248,9 +250,19 @@ class SidePaneRoutes:
         if failed:
             return
         key = (self.user["id"], str(ws))
+        if body.get("action") == "info":
+            # 终端提示符用：user@host 目录 %（和系统终端一个样子）
+            import getpass, socket
+            return self._json({"ok": True, "cwd": str(ws),
+                               "user": getpass.getuser() or "user",
+                               "host": socket.gethostname().split(".")[0] or "localhost"})
         if body.get("action") == "kill":
             _kill_shell(key)
             return self._json({"ok": True})
+        if body.get("action") == "complete":
+            entry = _get_shell(key, ws)
+            cwd = entry.get("cwd") or str(ws)
+            return self._json({"ok": True, "candidates": _terminal_complete(cwd, str(body.get("command") or ""))})
         command = str(body.get("command") or "")
         if not command.strip():
             return self._json({"ok": True, "output": "", "exit_code": None, "cwd": str(ws), "killed": False})
@@ -473,7 +485,9 @@ def _run_in_shell(key, directory, command, timeout=_TERM_TIMEOUT, on_chunk=None)
         # 没等到结束标记 shell 就断了：用户点了「停止」（进程组被杀）或命令里带了 exit
         killed = not cur["code"]
         code = int(cur["code"]) if cur["code"].lstrip("-").isdigit() else None
-        return _clip("".join(cur["chunks"])), code, cur["cwd"] or str(directory), killed
+        cwd = cur["cwd"] or str(directory)
+        entry["cwd"] = cwd
+        return _clip("".join(cur["chunks"])), code, cwd, killed
 
 
 def _clip(text):
@@ -481,3 +495,55 @@ def _clip(text):
         return text
     half = _TERM_OUTPUT_CAP // 2
     return text[:half] + f"\n… （省略 {len(text) - _TERM_OUTPUT_CAP} 字符）…\n" + text[-half:]
+
+
+# 终端 Tab 补全：常用内建命令（PATH 里扫不到的 shell 关键字兜底）
+_TERM_BUILTINS = {
+    "cd", "ls", "pwd", "echo", "exit", "cat", "grep", "find", "git", "python", "python3",
+    "node", "npm", "mkdir", "touch", "rm", "cp", "mv", "which", "man", "clear", "history",
+    "source", "export", "alias", "uname", "bash", "zsh", "open", "code", "less", "more",
+    "head", "tail", "wc", "chmod", "tar", "unzip", "curl", "tree", "diff", "sort", "ps",
+    "kill", "env", "date", "whoami", "hostname", "du", "ln", "awk", "sed", "make", "vim",
+}
+
+
+def _terminal_complete(cwd, command):
+    """Tab 补全：首段补命令名，其余补文件/目录路径。返回候选项字符串列表。"""
+    if not command.strip():
+        return []
+    has_space = " " in command
+    last = command.rsplit(" ", 1)[-1].strip("'\"")
+    if not has_space:
+        return _complete_command(last)
+    return _complete_path(cwd, last)
+
+
+def _complete_command(prefix):
+    out = set(_TERM_BUILTINS)
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not d:
+            continue
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for e in names:
+            if e.startswith(prefix) and os.access(os.path.join(d, e), os.X_OK):
+                out.add(e)
+    return sorted(x for x in out if x.startswith(prefix))[:64]
+
+
+def _complete_path(cwd, last):
+    dirpart, base = os.path.split(last)
+    base_dir = os.path.join(cwd, dirpart) if dirpart else cwd
+    try:
+        entries = os.listdir(base_dir)
+    except OSError:
+        return []
+    out = []
+    for e in entries:
+        if not e.startswith(base):
+            continue
+        full = os.path.join(dirpart, e) if dirpart else e
+        out.append(full + "/" if os.path.isdir(os.path.join(base_dir, e)) else full)
+    return sorted(out)[:64]

@@ -2,7 +2,7 @@
 // R2 第 3 批：从 app.js 的 traceTick 里抽出来。这段逻辑原本和 DOM 写在一起，
 // 但它其实只做三件与 DOM 无关的事：
 //
-//   1. 算时长文案      —— 秒级一位小数、满了就换"分 秒"（fmtElapsed）
+//   1. 算时长文案      —— 一律取整到秒、满 60 秒换"分 秒"（fmtElapsed）
 //   2. 选当前状态文案  —— 正在跑的工具 > 阶段文案；"✓ 完成"这类定格态要延续
 //   3. 防闪            —— 刚渲染不满 2 秒的状态不被下一个取代（git 秒回命令下
 //                         "深度思考→命令→深度思考"每秒切好几次，视觉就是闪烁）
@@ -15,11 +15,10 @@ const TraceStatus = (() => {
   /** 防闪窗口：刚显示的状态至少停留这么久（ms）才允许被"非实时"状态取代。 */
   const MIN_STATE_MS = 2000;
 
-  /** 时长文案：<60s 显示一位小数（<10s）或整数；>=60s 显示"N 分 M 秒"。 */
+  /** 时长文案：取整到秒（不显示小数）；<60 秒显示"N 秒"，>=60 秒显示"N 分 M 秒"。 */
   function fmtElapsed(sec) {
-    const n = Number(sec) || 0;
-    return n < 60 ? `${n.toFixed(n < 10 ? 1 : 0)} 秒`
-      : `${Math.floor(n / 60)} 分 ${Math.round(n % 60)} 秒`;
+    const n = Math.max(0, Math.round(Number(sec) || 0));
+    return n < 60 ? `${n} 秒` : `${Math.floor(n / 60)} 分 ${n % 60} 秒`;
   }
 
   /**
