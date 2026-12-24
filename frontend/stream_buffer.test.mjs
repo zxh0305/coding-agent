@@ -53,6 +53,24 @@ test("flush: 空缓冲返回 null（调用方不必写 DOM）", () => {
   assert.equal(buf.flush(), null, "空字符串不算内容");
 });
 
+test("onFlush: 排帧回调会调用宿主传入的刷 DOM 函数（防止空调 flush 吞掉所有流式文本）", () => {
+  const s = manualScheduler();
+  let calls = 0;
+  const got = [];
+  const buf = createStreamBuffer({
+    schedule: s.schedule,
+    onFlush: () => {
+      calls++;
+      buf.flush((mid, text) => got.push([mid, text]));
+    },
+  });
+  buf.push("answer", "m1", "流式");
+  buf.push("answer", "m1", "输出");
+  s.runAll();
+  assert.equal(calls, 1);
+  assert.deepEqual(got, [["m1", "流式输出"]]);
+});
+
 test("discard: 丢弃后晚到的帧回调什么都不写（防旧增量追加到权威回答后面）", () => {
   const s = manualScheduler();
   const buf = createStreamBuffer({ schedule: s.schedule });

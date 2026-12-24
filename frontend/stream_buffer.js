@@ -14,6 +14,7 @@
 
 function createStreamBuffer(deps = {}) {
   const schedule = deps.schedule || ((fn) => requestAnimationFrame(fn));
+  const onFlush = deps.onFlush || (() => flush());
   // 回答按 mid 分桶（同一时刻可能有多段回答在流），推理/说明走单桶。
   let answers = new Map();      // mid -> 待刷文本
   let thinking = "";            // 推理增量
@@ -26,7 +27,7 @@ function createStreamBuffer(deps = {}) {
     else thinking += text;
     if (scheduled) return;
     scheduled = true;
-    schedule(() => { scheduled = false; flush(); });
+    schedule(() => { scheduled = false; onFlush(); });
   }
 
   /**

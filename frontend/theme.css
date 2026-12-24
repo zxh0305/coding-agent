@@ -472,7 +472,7 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
 .chat { padding: 24px max(24px, calc((100% - var(--col-w)) / 2)); gap: 12px; }
 .bubble { font-size: var(--fs-15); line-height: 1.8; letter-spacing: .004em; max-width: 100%; }
 .bubble.user {
-  align-self: flex-end; max-width: min(82%, 620px);
+  align-self: flex-end; width: fit-content; max-width: min(82%, 620px);
   padding: 10px 14px;
   background: var(--fill-active); color: var(--fg);
   border: 1px solid var(--line);
@@ -487,7 +487,8 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
 .bubble.error { background: var(--danger-soft); border: 1px solid var(--danger-line); color: var(--danger); border-radius: var(--r-lg); font-size: var(--fs-14); }
 .bubble.note { max-width: 100%; background: transparent; border: 0; padding: 2px 0; color: var(--fg-4); font-size: var(--fs-12); }
 .bubble.artifact { border: 1px dashed var(--line-2); border-radius: var(--r-md); padding: 8px 12px; background: transparent; color: var(--fg-2); font-size: var(--fs-13); }
-.msg-group.is-user { max-width: 100%; }
+.msg-group.is-user { max-width: min(82%, 620px); }
+.msg-group.is-user > .bubble.user { max-width: 100%; }
 
 /* Markdown 排版：去彩色左边框，靠字重与字号分段 */
 .bubble.md .md-p { margin: 0 0 10px; line-height: 1.85; }
