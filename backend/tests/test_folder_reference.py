@@ -199,5 +199,66 @@ class TestFolderMessageInjection(ResolveTestBase):
         self.assertEqual(db.list_attachments("s1")[0]["name"], "note.txt")
 
 
+class TestHomeResolveRanking(ResolveTestBase):
+    """没绑工作区时，主目录兜底的分层排序与子项指纹消歧。"""
+
+    def _fake_home(self):
+        import routes.workspace as rw
+        fake_home = Path(self.tmp) / "fakehome"
+        # 常见拖拽来源：桌面/下载各一个 skills
+        (fake_home / "Desktop" / "skills").mkdir(parents=True)
+        (fake_home / "Desktop" / "skills" / "geo-x").mkdir()
+        (fake_home / "Desktop" / "skills" / "mai-y").mkdir()
+        (fake_home / "Downloads" / "skills").mkdir(parents=True)
+        # 非隐藏但空的占位目录
+        (fake_home / "Doubao" / "skills").mkdir(parents=True)
+        # 隐藏配置目录里的同名 skills（旧逻辑会被排到前面）
+        (fake_home / ".agents" / "skills").mkdir(parents=True)
+        (fake_home / ".agents" / "skills" / "orca-cli").mkdir()
+        orig = rw._home
+        rw._home = lambda: fake_home
+        self.addCleanup(lambda: setattr(rw, "_home", orig))
+        db.create_session("s9", 1)
+        return fake_home
+
+    def test_prefer_drop_dir_over_hidden_config(self):
+        """无指纹：桌面/下载等可见目录排在隐藏配置目录前面，best 为空（多候选不直接附带）。"""
+        fake_home = self._fake_home()
+        h = FakeHandler({"name": ["skills"], "session_id": ["s9"]})
+        h._handle_fs_resolve_folder()
+        cands = h.out["candidates"]
+        self.assertEqual(cands[0], str((fake_home / "Desktop" / "skills").resolve()))
+        self.assertIn(str((fake_home / "Downloads" / "skills").resolve()), cands)
+        # 隐藏配置目录排到最后
+        self.assertEqual(cands[-1], str((fake_home / ".agents" / "skills").resolve()))
+        self.assertIsNone(h.out["best"])
+
+    def test_fingerprint_picks_desktop_target(self):
+        """带上拖入目录子项指纹：命中最多的桌面目录被选为可信唯一命中。"""
+        fake_home = self._fake_home()
+        h = FakeHandler({"name": ["skills"], "session_id": ["s9"],
+                          "children": ["geo-x,mai-y"]})
+        h._handle_fs_resolve_folder()
+        self.assertEqual(h.out["best"], str((fake_home / "Desktop" / "skills").resolve()))
+
+    def test_fingerprint_no_match_is_not_best(self):
+        """指纹在所有候选里都没命中 → 不直接附带，退回弹窗确认。"""
+        self._fake_home()
+        h = FakeHandler({"name": ["skills"], "session_id": ["s9"],
+                         "children": ["zz-no-such-child"]})
+        h._handle_fs_resolve_folder()
+        self.assertIsNone(h.out["best"])
+
+    def test_empty_dir_deprioritized_among_visible(self):
+        """同属可见目录时，空目录排在有内容的目录后面。"""
+        fake_home = self._fake_home()
+        h = FakeHandler({"name": ["skills"], "session_id": ["s9"]})
+        h._handle_fs_resolve_folder()
+        cands = h.out["candidates"]
+        desktop = str((fake_home / "Desktop" / "skills").resolve())
+        empty = str((fake_home / "Doubao" / "skills").resolve())
+        self.assertLess(cands.index(desktop), cands.index(empty))
+
+
 if __name__ == "__main__":
     unittest.main()

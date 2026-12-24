@@ -1476,8 +1476,8 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 .spane-term-log { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px 14px; font: var(--fs-13)/1.6 var(--font-mono); color: var(--fg); cursor: text; }
 .spane-term-line { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .spane-term-line.cmd { color: var(--fg); }
-.spane-term-cmd-text { color: var(--fg); font-weight: 400; }
-.spane-term-line.out { color: var(--fg-2); }
+.spane-term-cmd-text { color: var(--fg); font-weight: 600; }
+.spane-term-line.out { color: var(--fg-3); }
 .spane-term-line.completion { color: var(--fg-4); }
 .spane-term-line.sys { color: var(--fg-4); }
 .spane-term-prompt { display: flex; align-items: flex-start; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

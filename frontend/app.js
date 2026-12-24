@@ -1667,22 +1667,46 @@ function bindDragAndDrop(el) {
     el.addEventListener(ev, (e) => { e.preventDefault(); el.classList.add("dragging"); }));
   ["dragleave", "drop"].forEach(ev =>
     el.addEventListener(ev, (e) => { e.preventDefault(); el.classList.remove("dragging"); }));
-  el.addEventListener("drop", (e) => {
+  el.addEventListener("drop", async (e) => {
     const items = e.dataTransfer?.items;
-    const files = [], dirNames = [];
+    const files = [], dirs = [];
     // 条目必须在事件处理的同步阶段取走：事件返回后 item 就失效了
     if (items?.length && typeof items[0].webkitGetAsEntry === "function") {
       for (const item of items) {
         const en = item.webkitGetAsEntry();
         if (!en) { const f = item.getAsFile(); if (f) files.push(f); }
         else if (en.isFile) { const f = item.getAsFile(); if (f) files.push(f); }
-        else if (en.isDirectory) dirNames.push(en.name);
+        else if (en.isDirectory) dirs.push(en);
       }
     } else {
       for (const f of e.dataTransfer?.files || []) files.push(f);  // 旧浏览器兜底
     }
     for (const f of files) addFileToAttachments(f);
-    for (const n of dirNames) attachDroppedFolder(n);
+    for (const en of dirs) {
+      const children = await readDroppedEntryChildren(en);
+      attachDroppedFolder(en.name, children);
+    }
+  });
+}
+
+// 读取拖入目录的直接子项名（文件/目录都算），作为子项指纹发给后端消歧；
+// 读取失败或目录为空时返回空数组，后端退化为只按名字匹配。
+function readDroppedEntryChildren(entry) {
+  return new Promise((resolve) => {
+    if (!entry || !entry.isDirectory || typeof entry.createReader !== "function") return resolve([]);
+    let reader;
+    try { reader = entry.createReader(); } catch { return resolve([]); }
+    const all = [];
+    const readBatch = () => {
+      try {
+        reader.readEntries((batch) => {
+          if (!batch.length) return resolve(all);
+          for (const e of batch) all.push(e.name);
+          readBatch();
+        }, () => resolve(all));
+      } catch { resolve(all); }
+    };
+    readBatch();
   });
 }
 
@@ -1697,14 +1721,18 @@ function addFolderRef(path, name) {
   renderAttachTray();
 }
 
-async function attachDroppedFolder(name) {
+async function attachDroppedFolder(name, children) {
   let r;
+  const kids = Array.isArray(children) && children.length
+    ? `&children=${encodeURIComponent(children.join(","))}` : "";
   const sidQ = currentSession ? `&session_id=${encodeURIComponent(currentSession)}` : "";
   try {
-    r = await api(`/api/fs/resolve_folder?name=${encodeURIComponent(name)}${sidQ}`);
+    r = await api(`/api/fs/resolve_folder?name=${encodeURIComponent(name)}${kids}${sidQ}`);
   } catch (e) { toast("无法解析文件夹位置：" + e.message, "error"); return; }
   const cands = r.candidates || [];
-  if (cands.length === 1) { addFolderRef(cands[0], name); return; }
+  // 后端给出可信唯一命中（best）时直接附带；否则唯一候选也直接附带，其余弹窗确认。
+  const direct = r.best || (cands.length === 1 ? cands[0] : null);
+  if (direct) { addFolderRef(direct, name); return; }
   // 命中多个或没有：打开目录浏览器让用户确认。有候选时预导航到第一个候选
   // 的父目录，兄弟目录就在眼前，点一下就完。
   if (cands.length > 1) toast(`找到 ${cands.length} 个同名文件夹，请在弹窗中确认要附带哪个`);
