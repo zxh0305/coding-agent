@@ -90,3 +90,21 @@ class FinalAnswerRecoveryTests(WrapupTestBase):
         self.assertEqual(len(agent.llm.requests),2)
         self.assertIn('两个项目的分析结论',events[-1][1]['answer']);self.assertIn('未执行跨项目自动验收',events[-1][1]['answer'])
         self.assertEqual(policy.assessment,'blocked')
+
+    def test_final_round_streams_incrementally_without_tools(self):
+        """tools=None 的最终收尾轮应逐段实时 yield answer_delta，而不是等流结束才一起吐出。"""
+        emitted=[]
+        class StreamingModel:
+            def chat_stream(self,messages,tools=None,cancel=None):
+                yield 'delta','先看'
+                emitted.append('after_first')
+                yield 'delta','结论。'
+                yield 'message',asst('先看结论。')
+        agent=self.make_agent(StreamingModel())
+        agent._round_timings=[]
+        gen=agent._consume_stream([{'role':'user','content':'hi'}],tools=None,usage_total={},metrics={'start':0,'context_tokens':0,'llm_total_s':0.0},round_no=1)
+        first=next(gen)
+        self.assertEqual(first,('answer_delta',{'delta':'先看'}))
+        self.assertEqual(emitted,[])  # 流还没继续往下走，第一段已实时吐出
+        rest=list(gen)
+        self.assertIn(('answer_delta',{'delta':'结论。'}),rest)

@@ -3571,30 +3571,21 @@ function metaText(elapsed, u) {
   return t;
 }
 
-// 取到（或创建）mid 对应的回答气泡。mid 是回答段落的身份（服务端 round
-// 事件分配）：同一 mid 的 delta 归并进同一气泡——这是"归并事件流中同一 mid
-// 消息的增量"的落点，也是补发重放时能对上已有气泡的键。
+// 取到（或创建）mid 对应的回答气泡。参照 ZCode 交错流式架构：
+// 实时正文直接挂在主对话流 #chat 中按正常正文字号逐 token 流式输出（不再藏进
+// 折叠的过程卡里等 done 才弹出）；若随后又来了 tool_call/round，则由
+// demoteLiveBubbleToTrace() 就地冻结为过程说明，回合正常 done 后统一收入
+// 「已工作 N 秒」折叠历史，最终答案始终留在外面。
 function ensureLiveMsg(mid) {
   mid = mid || curMid || "_";
   let b = liveMsgs.get(mid);
   if (!b) {
-    // 流式期间正文一律按【过程样式】渲染（小字，挂在执行过程面板内）：此刻
-    // 还无法预知这段是过程说明还是最终答案——要等 done 才知道。先小字流出，
-    // 若最终是答案，done 时把它移出面板、升级为正常正文卡（见 finalizeAnswer）。
-    // 这样避免了"先大字流出、再缩成小字"的跳动（旧实现每段都缩一次）。
     ensureTrace();
-    // 【不刷屏】这里原先把面板强制撑开，于是正文/说明文字在展开的面板里逐字
-    // 往下刷，把页面推着滚。改为不主动改变面板开合：正文流仍按过程小字悄悄
-    // 累积在「💬 说明」卡里，折叠条的摘要行（"正在撰写回答… · 已思考 N 秒"）
-    // 负责给用户"它在动"的实时信号；done 时正文被 finalizeAnswer 升级为正文卡。
-    // 新一轮正文进来：说明卡不做 DrainMode——说明是给用户看的内容，整回合
-    // 所有轮次的说明依次累积在卡里（卡不限高、可刷屏），用户随时能回看全文。
-    // 收敛只针对思考（上方固定高滚动窗），不针对说明。
     const el = document.createElement("div");
-    el.className = "process-text streaming";
-    // 流式正文直接住进说明卡：降级后原地留下（所有轮次的说明共居一卡），
-    // 若最终是答案，done 时由 finalizeAnswer 移出面板、升级为正文卡。
-    ensureNoteBox().appendChild(el);
+    el.className = "bubble assistant streaming";
+    el.dataset.liveMid = mid;
+    if (activeTurnMid) el.dataset.answerFor = activeTurnMid;
+    placeAnswerGroup(el, activeTurnMid);
     b = { el, text: "" };
     liveMsgs.set(mid, b);
     if (!metaEl) {
@@ -3602,19 +3593,10 @@ function ensureLiveMsg(mid) {
       metaEl.className = "meta";
     }
     metaEl.textContent = metaText((Date.now() - traceStart()) / 1000, usageNow);
-    chatEl.appendChild(metaEl);  // 统计行留在正文区末尾，跟随最终答案
-    // 【插进正文区即贴底】统计行是直接挂进 chatEl 的（不在任何自作贴底的框里），
-    // 它插入这一下就把页面撑高了；而增量补偿（pinBoxBottomAtView）挂在
-    // answer_delta 分支上，要等下一个 delta 才轮到——中间空出约一帧，用户看到
-    // 内容卡在半空再跳到底（实测离底 21px 持续约 40ms）。谁改布局谁负责对齐，
-    // 这里补一次。
-    if (noteBox) pinBoxBottomAtView(noteBox);
-    else if (stickBottom) chatEl.scrollTop = chatEl.scrollHeight;
+    el.after(metaEl);
+    if (stickBottom) chatEl.scrollTop = chatEl.scrollHeight;
   }
   liveBubble = b.el;  // 兼容既有的"当前气泡"语义（retire/done 收尾用）
-  // 不再 scrollBottom：流式正文住在说明卡里（220px 上限内滚），flushStreamBuffers
-  // 每帧做卡内贴底；页面级滚动只留给最终答案（finalizeAnswer）与确认卡。
-  pinInside(noteBox);  // 统一框内贴底（scrollInside 已铲除并入）
   return b;
 }
 
@@ -3666,32 +3648,36 @@ function retireLiveBubble() {
 }
 
 // 把当前流式正文"定格为过程说明"：下一个 round / tool_call / 权限卡事件一到，
-// 就证明这段不是最终答案——它本来就在执行过程面板里（ensureLiveMsg 挂进去的），
-// 这里只需去掉打字机光标、清掉空块。文字为空（模型只调工具没输出正文）则移除。
-// 最终答案走的是相反方向：finalizeAnswer 把它移出面板、升级为正文卡。
+// 就证明这段不是最终答案。参照 ZCode：回合运行期间原地留在主对话流里、渲染成
+// 安静的 Markdown 说明（不再被藏进折叠面板），等整轮 done 收口时再统一归入
+// 「已工作 N 秒」折叠历史。
 function demoteLiveBubbleToTrace() {
   const el = liveBubble;
   if (!el) return;
   el.classList.remove("streaming");
-  if (!el.textContent.trim()) {
+  const raw = el.dataset.liveText || el.textContent || "";
+  if (!raw.trim()) {
     el.remove();
-    pruneNoteBox();  // 流式段是空的：别留一张空说明卡
+    liveBubble = null;
+    pruneNoteBox();
     return;
   }
-  // 确认是过程说明：原地留在卡里；「💬 说明」chip 打在卡上（整卡一次），
-  // 不再逐段贴标——与历史回放（渲染器归组成 note-box）同一副面孔。
-  el.classList.add("demoted");
-  const nb = ensureNoteBox();
-  nb.classList.add("demoted");
-  // 补发重放会把同一段说明再降级一次（快照卡里已有一份）：文字相同就让位，
-  // 保留快照份、丢弃重放份，卡里不出现重复段落。
-  for (const p of nb.querySelectorAll(".process-text")) {
-    if (p !== el && p.textContent === el.textContent) {
+  el.classList.remove("bubble", "assistant");
+  el.classList.add("assistant-note", "demoted");
+  if (activeTurnMid) el.dataset.noteFor = activeTurnMid;
+  // 去重：补发重放时若同回合已有相同说明，保留先到那份
+  const scope = activeTurnMid
+    ? chatEl.querySelectorAll(`.assistant-note[data-note-for="${CSS.escape(activeTurnMid)}"]`)
+    : [];
+  for (const p of scope) {
+    if (p !== el && (p.dataset.liveText || p.textContent) === raw) {
       el.remove();
-      pruneNoteBox();
+      liveBubble = null;
       return;
     }
   }
+  renderIntoBubble(el, raw);
+  liveBubble = null;
 }
 
 // 最终答案定稿：把流式期间挂在执行过程面板里的那个气泡【移出面板】，插到
@@ -3699,29 +3685,38 @@ function demoteLiveBubbleToTrace() {
 // 这是"先小字流出、完成后升级"的落点——升级只发生一次，且是"小→大"的揭晓，
 // 不像旧实现每段都"大→小"地缩一次。
 function finalizeAnswer(el, text, mid) {
-  // 定稿插到折叠条之后：用户若手动展开过折叠条，答案流可能正挂在面板【内部】，
-  // 此时也用 traceEl.after 把它挪出面板，不能盲信 el.after（会把答案留在框里）。
-  const holder = document.createDocumentFragment();
-  holder.appendChild(el);
-  el.classList.remove("streaming", "process-text", "demoted");  // 去掉过程小字样式与「💬 说明」标记，换成正文卡
+  // 若该段是刚才流式直出在主区里的气泡，原地升级为 Markdown 最终正文并挂复制栏；
+  // 若仍来自旧快照/过程卡内，也会通过 placeAnswerGroup 移回主对话流。
+  el.classList.remove("streaming", "process-text", "assistant-note", "demoted");
   el.classList.add("bubble", "assistant");
+  delete el.dataset.noteFor;
   renderIntoBubble(el, text);
   // 答案下方挂 📋 复制动作条（与用户气泡的 ✏️ 条同一套悬停交互）
   const actions = document.createElement("div");
   actions.className = "msg-actions";
   actions.appendChild(makeCopyBtn?.(text) ?? document.createTextNode(""));
   const group = wrapWithActions ? wrapWithActions(el, actions) : el;
-  // 【归属】这个答案属于当前回合（用户发的那条提问）。session-level-model 之后
-  // 模型跟会话走，这里记的是"哪一问的答案"，用于把答案锚定在本回合之内——
-  // 回合进行中用户还能继续提问（steer 插入），那些气泡直接 append 到 chatEl
-  // 末尾；若答案只按 traceEl.after() 落位，就会被插到后发的提问【上方】，页面
-  // 呈现"问题在下、回答在上"（2026-11-19 用户截图）。
   if (activeTurnMid) group.dataset.answerFor = activeTurnMid;
   placeAnswerGroup(group, activeTurnMid);
   railTag(group, mid, "assistant");  // 锚点落到组内气泡上；导航条只画用户提问
-  pruneNoteBox();  // 正文从说明卡里搬走了：卡若因此空了（首段即答案），整卡摘除
-  // 统计行跟着答案走：它可能早于答案就挂在 chatEl 末尾（ensureLiveMsg 建行时），
-  // 不挪就会被下面这条以"答案之后"为锚的规则误判成别的回合内容。
+  // 正常完成时，把本回合留在主区里的过程说明段（assistant-note）收进「已工作」折叠历史，
+  // 保持终态与 ZCode 一致：默认只展示折叠条 + 最终答案，展开后按顺序查看全部说明与工具。
+  if (activeTurnMid && traceEl) {
+    const notes = [...chatEl.querySelectorAll(`.assistant-note[data-note-for="${CSS.escape(activeTurnMid)}"]`)];
+    if (notes.length) {
+      const nb = ensureNoteBox();
+      nb.classList.add("demoted");
+      for (const n of notes) {
+        const raw = n.dataset.liveText || n.textContent || "";
+        if (!raw.trim()) { n.remove(); continue; }
+        n.classList.remove("assistant-note");
+        n.classList.add("process-text");
+        delete n.dataset.noteFor;
+        nb.appendChild(n);
+      }
+    }
+  }
+  pruneNoteBox();
   if (metaEl && group.parentNode === chatEl && metaEl !== group.nextElementSibling) {
     metaEl.remove();
     group.after(metaEl);
@@ -3799,15 +3794,11 @@ function flushStreamBuffers() {
   if (streamBuffer.flush((mid, text) => {
     const b = ensureLiveMsg(mid);
     b.text += text;
+    b.el.dataset.liveText = b.text;
     b.el.textContent = b.text;
-    // 流式正文不住对话框：它挂在顶部折叠条里，或已升级为底部答案气泡。
   }, (text) => { pendingThinkText = text; })) {
-    // 正文/说明流住在说明卡（.note-box）里：卡限高内滚，页面不被流式文字撑长
-    // （那正是"刷屏"的观感来源；实测模型把逐轮推理都发进这个流）。
-    // 【贴底】卡内走 pinInside、页面走 pinBoxBottomAtView（applyEvent 增量分支）：
-    // 两者都只认全局统一规则——跟随态才贴底，上滑即让位。此处不再直写
-    // scrollBottom：绝对跳底会跳过中间内容，还与基线补偿互抢 scrollTop。
-    pinInside(noteBox);
+    // 实时正文直接住在主对话流 #chat：跟随时贴底，用户上滚看历史不强拽。
+    if (stickBottom) chatEl.scrollTop = chatEl.scrollHeight;
   }
   if (pendingThinkText) {
     if (thinkSeg) {

@@ -528,7 +528,16 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
 .bubble.md .md-table tr:last-child td { border-bottom: 0; }
 .bubble.md a, .md a { color: var(--link); text-decoration: none; border-bottom: 1px solid var(--accent-line); }
 .bubble.md a:hover { border-bottom-color: var(--accent); }
+.bubble.streaming { white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble.streaming::after, .process-text.streaming::after { content: "▍"; color: var(--accent); font-weight: 400; animation: blink .9s steps(2) infinite; }
+/* ZCode 式交错过程说明：与正文同一字号与呼吸感，无重边框卡片，自然穿插在工具胶囊之间 */
+.assistant-note {
+  width: 100%; margin: 4px 0; padding: 2px 0;
+  font-size: var(--fs-14); line-height: 1.75; color: var(--fg-2);
+  background: transparent; border: 0; box-shadow: none;
+}
+.assistant-note > :first-child { margin-top: 0; }
+.assistant-note > :last-child { margin-bottom: 0; }
 .bubble.multi-img { max-width: 360px; gap: 6px; }
 .msg-img { border-radius: var(--r-md); border: 1px solid var(--line); }
 .bubble.multi-img .msg-img { height: 96px; }
@@ -684,13 +693,13 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
 .edit-box .tl { margin: 2px 0; }
 .edit-box::-webkit-scrollbar-thumb { background: var(--line-2); }
 .note-box {
-  order: 3; margin: 8px 0 0; padding: 2px 0 0;
+  order: 3; margin: 10px 0 0; padding: 2px 0 0;
   background: transparent; border: 0; border-radius: 0;
-  font-size: var(--fs-14); line-height: 1.8; color: var(--fg-2); letter-spacing: .002em;
-  max-height: 300px;
+  font-size: var(--fs-14); line-height: 1.75; color: var(--fg-2); letter-spacing: .002em;
+  max-height: none;
 }
 .note-box.demoted::before { content: "说明"; font-size: var(--fs-11); font-weight: 500; letter-spacing: .04em; color: var(--fg-4); background: transparent; padding: 0 0 6px; margin: 0; }
-.note-box .process-text + .process-text { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); margin-left: 0; margin-right: 0; }
+.note-box .process-text + .process-text { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); margin-left: 0; margin-right: 0; }
 .changes {
   align-self: flex-start; max-width: 100%; padding: 2px 10px; margin: 0;
   font-size: var(--fs-12); font-weight: 500; color: var(--fg-3);

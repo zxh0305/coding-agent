@@ -1131,7 +1131,9 @@ class Agent:
         """
         assistant_msg = None
         reasoning_parts: list[str] = []
-        final_deltas = [] if (tools is None or buffer_final) else None
+        # 参照 ZCode：最终无工具收尾轮不再整段缓冲，直接走下方 leading_markup
+        # 前缀守卫逐 token 实时吐出 answer_delta；仅在显式要求 buffer_final 时缓冲。
+        final_deltas = [] if buffer_final else None
         leading_markup = []
         text_started = False
         round_wait = time.monotonic()  # 本轮请求发出到流结束的墙钟（含思考+工具分片）
