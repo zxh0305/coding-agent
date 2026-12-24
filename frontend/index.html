@@ -13,16 +13,16 @@
   <link rel="apple-touch-icon" href="assets/icon-180.png?v=20261224-bf">
 
   <!-- 设备模式判定：同步加载且排在样式表之前，首帧就带上 html[data-mode] -->
-  <script src="mode.js?v=20261224-cm"></script>
+  <script src="mode.js?v=20261224-cn"></script>
   <!-- 主题（浅色 / 深色 / 跟随系统）：同样同步加载且先于样式表生效，避免首帧闪色 -->
   <meta name="color-scheme" content="light dark">
-  <script src="theme.js?v=20261224-cm"></script>
+  <script src="theme.js?v=20261224-cn"></script>
   <!-- 图标雪碧图（Lucide 子集）：必须早于首帧渲染挂到文档里，静态 <use href="#i-*"> 才有引用目标 -->
-  <script src="icons.js?v=20261224-cm"></script>
+  <script src="icons.js?v=20261224-cn"></script>
   <script>Icons.mount();</script>
-  <link rel="stylesheet" href="style.css?v=20261224-cm">
+  <link rel="stylesheet" href="style.css?v=20261224-cn">
   <!-- 设计系统（2026-12 前端重做）：令牌层 + 组件视觉，必须加载在 style.css 之后 -->
-  <link rel="stylesheet" href="theme.css?v=20261224-cm">
+  <link rel="stylesheet" href="theme.css?v=20261224-cn">
   <!-- highlight.js 主题（代码块高亮配色，配合 .md-pre 的深色底）。
        marked / DOMPurify / hljs 三个库 vendor 在 vendor/，任一缺失时
        app.js 自动降级为纯文本渲染（MD_READY 探测），页面不白屏。 -->
@@ -618,46 +618,46 @@
   <script src="vendor/marked.min.js"></script>
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/highlight.min.js"></script>
-  <script src="md.js?v=20261224-cm"></script>
+  <script src="md.js?v=20261224-cn"></script>
   <!-- 卡住自证：静默超阈值时把状态条换成「仍在等待 N 秒」（纯展示，有单测） -->
-  <script src="stall_watch.js?v=20261224-cm"></script>
+  <script src="stall_watch.js?v=20261224-cn"></script>
   <!-- R2 拆文件（第 1 步）：从 app.js 搬出的四个模块。都导出 create* 工厂，
        app.js 在 DOMContentLoaded 时调用它们并把结果挂回同名全局。
        这里用**经典脚本**（不是 type="module"）：模块里没有 import/export，
        且 app.js 目前仍是经典脚本，混用两种脚本类型会引入时序差异。 -->
-  <script src="auth.js?v=20261224-cm"></script>
-  <script src="sidebar_prefs.js?v=20261224-cm"></script>
-  <script src="session_list_model.js?v=20261224-cm"></script>
-  <script src="session_list.js?v=20261224-cm"></script>
-  <script src="turn_snapshot.js?v=20261224-cm"></script>
-  <script src="trace_status.js?v=20261224-cm"></script>
-  <script src="stream_buffer.js?v=20261224-cm"></script>
-  <script src="live_trace.js?v=20261224-cm"></script>
-  <script src="stall_runtime.js?v=20261224-cm"></script>
-  <script src="device_mode.js?v=20261224-cm"></script>
-  <script src="drafts.js?v=20261224-cm"></script>
-  <script src="bubble_actions.js?v=20261224-cm"></script>
-  <script src="blocks.js?v=20261224-cm"></script>
-  <script src="render_blocks.js?v=20261224-cm"></script>
+  <script src="auth.js?v=20261224-cn"></script>
+  <script src="sidebar_prefs.js?v=20261224-cn"></script>
+  <script src="session_list_model.js?v=20261224-cn"></script>
+  <script src="session_list.js?v=20261224-cn"></script>
+  <script src="turn_snapshot.js?v=20261224-cn"></script>
+  <script src="trace_status.js?v=20261224-cn"></script>
+  <script src="stream_buffer.js?v=20261224-cn"></script>
+  <script src="live_trace.js?v=20261224-cn"></script>
+  <script src="stall_runtime.js?v=20261224-cn"></script>
+  <script src="device_mode.js?v=20261224-cn"></script>
+  <script src="drafts.js?v=20261224-cn"></script>
+  <script src="bubble_actions.js?v=20261224-cn"></script>
+  <script src="blocks.js?v=20261224-cn"></script>
+  <script src="render_blocks.js?v=20261224-cn"></script>
   <!-- 回合状态机与排队队列的纯逻辑（有单测：queue_state.test.mjs）。
        与 blocks.js / render_blocks.js 同属"纯模块 + 单测"三层：数据→结构、
        结构→DOM、状态→动作。必须排在 app.js 之前。 -->
-  <script src="outbox.js?v=20261224-cm"></script>
-  <script src="queue_state.js?v=20261224-cm"></script>
-  <script src="memory_view.js?v=20261224-cm"></script>
-  <script src="turn_checks.js?v=20261224-cm"></script>
-  <script src="image_editor.js?v=20261224-cm"></script>
-  <script src="server_queue.js?v=20261224-cm"></script>
-  <script src="conversation_inputs.js?v=20261224-cm"></script>
-  <script src="app.js?v=20261224-cm"></script>
-  <script src="skills_state.js?v=20261224-cm"></script>
-  <script src="skills_view.js?v=20261224-cm"></script>
-  <script src="project_context_view.js?v=20261224-cm"></script>
-  <script src="experiments_view.js?v=20261224-cm"></script>
-  <script src="experiments.js?v=20261224-cm"></script>
-<script src="sql_completion.js?v=20261224-cm"></script>
-<script src="sql_completion_ui.js?v=20261224-cm"></script>
-<script src="databases.js?v=20261224-cm"></script>
-<script src="side_pane.js?v=20261224-cm"></script>
+  <script src="outbox.js?v=20261224-cn"></script>
+  <script src="queue_state.js?v=20261224-cn"></script>
+  <script src="memory_view.js?v=20261224-cn"></script>
+  <script src="turn_checks.js?v=20261224-cn"></script>
+  <script src="image_editor.js?v=20261224-cn"></script>
+  <script src="server_queue.js?v=20261224-cn"></script>
+  <script src="conversation_inputs.js?v=20261224-cn"></script>
+  <script src="app.js?v=20261224-cn"></script>
+  <script src="skills_state.js?v=20261224-cn"></script>
+  <script src="skills_view.js?v=20261224-cn"></script>
+  <script src="project_context_view.js?v=20261224-cn"></script>
+  <script src="experiments_view.js?v=20261224-cn"></script>
+  <script src="experiments.js?v=20261224-cn"></script>
+<script src="sql_completion.js?v=20261224-cn"></script>
+<script src="sql_completion_ui.js?v=20261224-cn"></script>
+<script src="databases.js?v=20261224-cn"></script>
+<script src="side_pane.js?v=20261224-cn"></script>
 </body>
 </html>

@@ -386,6 +386,7 @@
       if (running || !command.trim()) return;
       const my = ++request;
       running = true; killBtn.disabled = false; input.disabled = true; root.classList.add("spane-term-running");
+      log.focus();   // input 禁用后会失焦，把焦点接到输出容器上，Ctrl+C 才能命中终端
       history.push(command); index = history.length;
       // 回显行：提示符前缀弱化，命令文字与待输入一致（同色同字重，不加粗），长命令换行
       const echoEl = node("pre", "spane-term-line cmd");
@@ -432,13 +433,24 @@
         input.setSelectionRange(input.value.length, input.value.length);
       } catch { /* 补全失败不打断输入 */ }
     }
+    // Ctrl+C / Ctrl+L 挂在 root 上：命令运行期间 input 被禁用（无法聚焦也不派发 keydown），
+    // 只有挂在容器上才能在命令输出期间捕获 Ctrl+C 终止进程。
+    root.addEventListener("keydown", e => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === "l" || e.key === "L")) { e.preventDefault(); clear(); return; }
+      if (!running) return;
+      const isCtrlC = e.ctrlKey && !e.metaKey && (e.key === "c" || e.key === "C");
+      const isPlainCmdC = e.metaKey && (e.key === "c" || e.key === "C") && !String(window.getSelection?.() || "");
+      if (isCtrlC || isPlainCmdC) {
+        e.preventDefault();
+        line("sys", "^C");
+        void kill();
+      }
+    });
     input.addEventListener("keydown", e => {
       if (e.key === "Enter") { e.preventDefault(); void run(input.value); }
       else if (e.key === "Tab") { e.preventDefault(); void complete(); }
       else if (e.key === "ArrowUp") { e.preventDefault(); if (index > 0) { input.value = history[--index] || ""; renderMirror(); } }
       else if (e.key === "ArrowDown") { e.preventDefault(); if (index < history.length) { input.value = history[++index] || ""; renderMirror(); } }
-      else if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C") && running) { e.preventDefault(); void kill(); }
-      else if ((e.ctrlKey || e.metaKey) && (e.key === "l" || e.key === "L")) { e.preventDefault(); clear(); }
     });
     async function kill() {
       try { await post("/api/terminal", { action: "kill" }); } catch { /* 没有在跑的 shell 时服务端直接返回 ok */ }
