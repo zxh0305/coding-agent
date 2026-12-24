@@ -5060,15 +5060,7 @@ bind("p-test", "click", testProv);
 bind("p-delete", "click", deleteProv);
 bind("ws-pick", "click", openPicker);
 bind("docs-chip", "click", toggleDocsPanel);
-// 记忆面板：打开一个就关掉其它浮层，避免两层浮窗叠在一起
-bind("memory-chip", "click", () => {
-  if (window.SidePane && SidePane.hostedKind("memory-pop")) { SidePane.toggleHosted("memory"); return; }
-  for (const id of ["attach-pop", "perm-pop", "model-pop", "git-pop", "todo-pop", "user-pop"]) {
-    const el = $(id);
-    if (el) el.classList.add("hidden");
-  }
-  toggleMemoryPanel();
-});
+// 记忆面板已收进右侧栏标签（SidePane.toggleHosted("memory")），工具栏不再重复放入口
 bind("memory-close", "click", closeMemoryPanel);
 bind("mp-new", "click", () => openMemoryEditor(null));
 bind("mp-save", "click", saveMemoryEntry);
@@ -5190,7 +5182,7 @@ document.addEventListener("click", (e) => {
   // 确认按钮与所在行的点击各自 stopPropagation，不会走到这里。
   sessionList?.clearArchiveConfirm();   // 点了别处：收起行内归档确认
   // 点弹窗外空白处关闭浮动层
-  for (const [pop, btn] of [["ctx-pop", "stat-seg-ctx"], ["stat-pop", "stat-seg-run"], ["tok-pop", "stat-seg-tok"], ["model-pop", "model-chip"], ["user-pop", "user-btn"], ["git-pop", "git-chip"], ["attach-pop", "attach-chip"], ["perm-pop", "perm-chip"], ["todo-pop", "todo-chip"], ["memory-pop", "memory-chip"]]) {
+  for (const [pop, btn] of [["ctx-pop", "stat-seg-ctx"], ["stat-pop", "stat-seg-run"], ["tok-pop", "stat-seg-tok"], ["model-pop", "model-chip"], ["user-pop", "user-btn"], ["git-pop", "git-chip"], ["attach-pop", "attach-chip"], ["perm-pop", "perm-chip"], ["todo-pop", "todo-chip"]]) {
     const el = $(pop);
     if (!el || el.classList.contains("hosted")) continue;   // 已收编进侧栏：不随点外部关闭
     // git 的分支二级面板挂在外层（不在 git-pop 内）：点它不算点空白，否则

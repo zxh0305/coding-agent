@@ -1139,8 +1139,7 @@ dialog header p { font-size: var(--fs-12); color: var(--fg-3); }
 /* 文档 / 记忆只留图标（计数与说明走 title 与悬浮），把宽度让给模型名；
    技能在窄容器下也收成图标。模型名是用户最需要一眼看到的信息，最后才收。 */
 #docs-chip { display: none !important; }   /* 文档统一从右侧栏标签打开，输入框工具栏不再显示文档按钮 */
-#memory-chip .chip-label, #browser-chip .chip-label { display: none; }
-#memory-chip { width: 30px; padding: 0; justify-content: center; position: relative; }
+#browser-chip .chip-label { display: none; }
 #docs-count { position: absolute; right: 1px; bottom: 1px; min-width: 14px; height: 14px; padding: 0 4px;
   border-radius: var(--r-full); background: var(--fill-active); color: var(--fg-3); font-size: 10px; line-height: 14px; font-weight: 600; }
 #docs-count:empty, #docs-count[data-zero] { display: none; }
