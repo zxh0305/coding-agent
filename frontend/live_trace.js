@@ -227,8 +227,11 @@ function createLiveTrace(deps) {
       now: Date.now(), minMs: TRACE_MIN_STATE_MS,
     });
     traceLast = picked.last; traceLastAt = picked.lastAt;
-    traceEl.querySelector("summary").textContent =
-      g('TraceStatus').summaryLine({ doing: picked.doing, elapsedSec: (Date.now() - traceStart()) / 1000, steps });
+    const sum = traceEl.querySelector("summary");
+    const next = g('TraceStatus').summaryLine({ doing: picked.doing, elapsedSec: (Date.now() - traceStart()) / 1000, steps });
+    // 只在文案真的变化时才写 DOM：100ms 定时轮询若每次都覆盖 textContent，
+    // 会反复销毁重建文本节点，造成 hover 与文字渲染的轻微闪烁。
+    if (sum && sum.textContent !== next) sum.textContent = next;
   }
 
   // 【过程监视窗】：思考流 + 工具行 + 子代理卡共居的【一个】内滚框。它是整个
@@ -494,6 +497,8 @@ function createLiveTrace(deps) {
     if (!userToggledTrace && liveTracker.state() && liveTracker.state().steps <= 1) traceEl.open = true;
     const d = makeToolCallLine(name, argsStr);
     appendTrace(d);
+    const callBody = d.closest?.(".pg-body");
+    if (callBody && typeof pinInside === "function") pinInside(callBody);
     pendingCalls.push({ name, el: d, t: Date.now() });
     traceCurrent = toolDoingLabel(name, argsStr);  // 摘要行显示"此刻在跑什么"
     traceTick();

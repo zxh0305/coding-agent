@@ -3802,13 +3802,22 @@ function nextTurnStart(fromNode) {
 // 曾让"done 之后 rAF 晚到、把旧增量追加到权威回答后面"这类 bug 只能靠翻日志找。
 const streamBuffer = createStreamBuffer({ onFlush: () => flushStreamBuffers() });
 let pendingThinkText = "";   // 本次帧里取出的推理文本（下面的贴底逻辑用它判断）
+let lastLiveMdAt = 0;        // 流式 Markdown 渲染节流时间戳（ms）
 
 function flushStreamBuffers() {
   if (streamBuffer.flush((mid, text) => {
     const b = ensureLiveMsg(mid);
     b.text += text;
     b.el.dataset.liveText = b.text;
-    b.el.textContent = b.text;
+    // 流式期间节流渲染 Markdown（约 80ms 一次），避免全程裸露 ## / ** / 表格竖线；
+    // done 时仍会用权威正文做最后一次完整定稿渲染。
+    const now = performance.now();
+    if (now - lastLiveMdAt >= 80) {
+      lastLiveMdAt = now;
+      renderIntoBubble(b.el, b.text);
+    } else if (!b.el.querySelector(".md-p, .md-h, .md-pre, .md-table")) {
+      b.el.textContent = b.text;
+    }
   }, (text) => { pendingThinkText = text; })) {
     // 实时正文直接住在主对话流 #chat：跟随时贴底，用户上滚看历史不强拽。
     if (stickBottom) chatEl.scrollTop = chatEl.scrollHeight;
@@ -3818,12 +3827,11 @@ function flushStreamBuffers() {
       thinkSeg.textContent += pendingThinkText;
     }
     pendingThinkText = "";
-    // 【贴底】思考窗同口径：跟随态才钉底，用户上滚即停止跟随、滚回底部自动
-    // 恢复直播贴底。不给 force=true：无条件强拽会压过 boxStick 的"上滚停止
-    // 跟随"，用户上翻看历史时被每帧拉回窗底（2026-10-12 用户反馈）。
-    // 直播口径仍在：无人为上滚时每帧钉底，流式中途不会停在半空。
-    pinInside(thinkBox || procBox);
-    // 页面跟随由 pinBoxBottomAtView（think delta 分支）按同一规则负责，不直写。
+    // 贴底真正滚动的 .pg-body 容器（而非只滚动外层 .proc-line），确保长回合
+    // 思考始终自动跟随最新一轮，不一直停在开头 1~3 轮。
+    const thinkBody = thinkSeg?.closest?.(".pg-body");
+    if (thinkBody) bindBoxScroll(thinkBody);
+    pinInside(thinkBody || thinkBox || procBox);
   }
   // 【召回盲区】页面不在跟随态时，流式增长只改变 scrollHeight、不触发 chatEl
   // 的 scroll 事件——updateBackBottom 不会被调用，按钮状态冻结在旧值。非跟随

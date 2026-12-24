@@ -446,7 +446,7 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
    主区变窄先收起胶囊文字（只留图标 + 数字），再缩短分支名，标题优先保留；
    避免顶栏按钮溢出主区、压到右侧栏的标签条上。
    用容器查询而不是媒体查询：媒体查询看的是窗口宽度，侧栏拖宽时窗口没变但主区已经窄了。 */
-.main { container-type: inline-size; }
+.main { container-type: inline-size; min-width: 0; overflow-x: hidden; }
 @container (max-width: 600px) {
   .top-bar .chip-label { display: none; }
   .top-bar .git-chip { padding: 0 8px; }
@@ -469,7 +469,7 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
 }
 
 /* ---------- 5. 对话区：阅读列 ---------- */
-.chat { padding: 24px max(24px, calc((100% - var(--col-w)) / 2)); gap: 12px; }
+.chat { padding: 24px max(24px, calc((100% - var(--col-w)) / 2)); gap: 12px; min-width: 0; overflow-x: hidden; }
 .bubble { font-size: var(--fs-15); line-height: 1.8; letter-spacing: .004em; max-width: 100%; }
 .bubble.user {
   align-self: flex-end; width: fit-content; max-width: min(82%, 620px);
@@ -520,12 +520,13 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
 }
 .bubble.md .md-pre code { background: none; padding: 0; font-size: var(--fs-13); line-height: 1.65; color: var(--code-fg); }
 .bubble.md .md-lang { top: 8px; right: 12px; font-size: var(--fs-11); color: var(--code-muted); }
-.bubble.md .md-table-wrap { margin: 0 0 10px; border: 1px solid var(--line); border-radius: var(--r-lg); background: transparent; }
+.bubble.md .md-table-wrap { margin: 0 0 10px; border: 1px solid var(--line); border-radius: var(--r-lg); background: transparent; overflow-x: auto; max-width: 100%; }
 .bubble.md .md-table { font-size: var(--fs-13); table-layout: auto; }
 .bubble.md .md-table th, .bubble.md .md-table td {
   border: 0; border-bottom: 1px solid var(--line); padding: 8px 12px;
 }
-.bubble.md .md-table th { background: var(--fill-soft); color: var(--fg-3); font-weight: 550; font-size: var(--fs-12); }
+.bubble.md .md-table th { background: var(--fill-soft); color: var(--fg-3); font-weight: 550; font-size: var(--fs-12); white-space: nowrap; }
+.bubble.md .md-table td code { white-space: nowrap; }
 .bubble.md .md-table tr:last-child td { border-bottom: 0; }
 .bubble.md a, .md a { color: var(--link); text-decoration: none; border-bottom: 1px solid var(--accent-line); }
 .bubble.md a:hover { border-bottom-color: var(--accent); }
@@ -603,7 +604,7 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
 
 /* ---------- 6. 执行过程时间线 ---------- */
 /* 折叠条「已工作 N 秒 · N 步」：安静的一行；展开后内容挂在左侧细轨上 */
-.trace { font-size: var(--fs-13); color: var(--fg-3); padding: 0; }
+.trace { font-size: var(--fs-13); color: var(--fg-3); padding: 0; min-width: 0; max-width: 100%; }
 .trace > summary {
   display: inline-flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%;
   height: 30px; padding: 0 10px 0 6px; margin-left: -6px;
@@ -630,9 +631,9 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
 .pg-head { height: 26px; font-size: var(--fs-12); font-weight: 550; letter-spacing: .01em; color: var(--fg-3); gap: 5px; }
 .pg-head:hover { color: var(--fg); }
 .pg-head::before { font-size: 10px; opacity: .8; }
-.pg-body { max-height: 220px; }
+.pg-body { max-height: 220px; overflow-y: auto; overflow-x: hidden; min-width: 0; max-width: 100%; }
 .think-seg-head { font-size: var(--fs-12); font-weight: 500; color: var(--fg-4); margin: 8px 0 2px; }
-.think-seg-body, .proc-line .think-seg-body { font-family: var(--font-sans); font-size: var(--fs-13); line-height: 1.7; color: var(--fg-3); }
+.think-seg-body, .proc-line .think-seg-body { font-family: var(--font-sans); font-size: var(--fs-13); line-height: 1.7; color: var(--fg-3); overflow-wrap: anywhere; word-break: break-word; }
 .think-line {
   font-family: var(--font-sans); font-size: var(--fs-13); line-height: 1.7; color: var(--fg-3);
   padding: 8px 12px; margin: 6px 0 0; background: var(--fill-soft); border: 0; border-radius: var(--r-md);
