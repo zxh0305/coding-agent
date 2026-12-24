@@ -1276,7 +1276,7 @@ button.primary:hover { background: var(--accent-hover); }
 /* ---------- 提示浮条：顶部居中，下滑入场，带状态图标 ---------- */
 .toast {
   position: fixed; top: 24px; left: 50%; transform: translateX(-50%);
-  z-index: 60;
+  z-index: 400;
   display: flex; align-items: center; gap: 8px;
   background: var(--overlay); color: var(--text-inverse);
   font-size: 13px; padding: 10px 16px 10px 13px; border-radius: 12px;

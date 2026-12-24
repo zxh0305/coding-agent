@@ -932,6 +932,7 @@ dialog header p { font-size: var(--fs-12); color: var(--fg-3); }
 /* Toast */
 .toast {
   top: 20px; padding: 0 14px 0 10px; height: 40px; gap: 8px;
+  z-index: 400;
   background: var(--overlay); color: var(--on-overlay);
   border: 1px solid var(--line); border-radius: 12px;
   font-size: var(--fs-13); font-weight: 500;
