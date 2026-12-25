@@ -318,6 +318,11 @@ def create_app(
             target = default_ws
         await handle_pty_websocket(websocket, target, rows=rows, cols=cols)
 
+    @app.websocket("/ws/browser/{sid}")
+    async def ws_browser(websocket: WebSocket, sid: str, token: str = Query("")):
+        from server.browser_ws import handle_browser_websocket
+        await handle_browser_websocket(websocket, sid, token=token)
+
     # ---- 原生 async SSE（不走 shim）----
     @app.get("/api/sessions/{sid}/events")
     async def session_events(sid: str, request: Request):

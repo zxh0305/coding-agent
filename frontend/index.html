@@ -22,7 +22,7 @@
   <script>Icons.mount();</script>
   <link rel="stylesheet" href="style.css?v=20261225-f">
   <!-- 设计系统（2026-12 前端重做）：令牌层 + 组件视觉，必须加载在 style.css 之后 -->
-  <link rel="stylesheet" href="theme.css?v=20261225-z">
+  <link rel="stylesheet" href="theme.css?v=20261225-za">
   <link rel="stylesheet" href="vendor/xterm/xterm.css">
   <!-- highlight.js 主题（代码块高亮配色，配合 .md-pre 的深色底）。
        marked / DOMPurify / hljs 三个库 vendor 在 vendor/，任一缺失时
@@ -203,29 +203,65 @@
       </div>
     </aside>
 
-    <!-- 右侧浏览器栏：agent 和用户共享的真实浏览器窗口控制。
-         与文档栏同一套「并列面板 + --docs-w 宽度」机制，同一时刻只开一个。 -->
+    <!-- 右侧内置沙箱浏览器栏：Agent 与用户共享的隔离 headless Chromium 实时交互画面 -->
     <aside id="browser-panel" class="docs-panel browser-panel hidden">
       <div id="browser-resizer" class="docs-resizer" title="拖动调整宽度"></div>
-      <div class="docs-head">
-        <b><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-globe"/></svg> 浏览器</b>
-        <button id="browser-close" class="docs-x" title="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button>
-      </div>
-      <div class="browser-meta">
-        <span id="browser-url" class="browser-url">—</span>
-        <span id="browser-note" class="browser-note"></span>
-      </div>
-      <div id="browser-view" class="browser-view">
-        <div class="browser-window-card">
-          <strong>可操作浏览器</strong>
-          <p>页面在运行此服务的电脑上打开，你和 Agent 共用同一个窗口。</p>
-          <form id="browser-navigate"><input id="browser-address" type="url" placeholder="http://localhost:3000" aria-label="浏览器地址"><button type="submit">打开</button></form>
-          <div class="browser-controls">
-            <button data-browser-action="back" title="后退" aria-label="后退"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-arrow-left"/></svg></button><button data-browser-action="forward" title="前进" aria-label="前进"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-arrow-right"/></svg></button><button data-browser-action="reload" title="刷新"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-refresh-cw"/></svg> 刷新</button>
+      <div class="bv-bar">
+        <button id="bv-back" class="bv-ibtn" type="button" title="后退" aria-label="后退"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-arrow-left"/></svg></button>
+        <button id="bv-fwd" class="bv-ibtn" type="button" title="前进" aria-label="前进"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-arrow-right"/></svg></button>
+        <button id="bv-reload" class="bv-ibtn" type="button" title="刷新页面" aria-label="刷新页面"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-refresh-cw"/></svg></button>
+        <form id="browser-navigate" class="bv-url-form">
+          <input id="browser-address" class="bv-url" type="text" placeholder="输入网址后回车（沙箱运行，不碰本机 Chrome）" aria-label="浏览器地址" autocomplete="off" spellcheck="false">
+        </form>
+        <button id="bv-device" class="bv-ibtn" type="button" title="切换桌面 / 手机视口" aria-label="切换桌面 / 手机视口">
+          <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="14" height="11" rx="2"/><path d="M6 19h6"/><rect x="16" y="9" width="6" height="11" rx="1.5"/></svg>
+        </button>
+        <button id="bv-inspect" class="bv-ibtn" type="button" title="拾取页面元素发给 Agent" aria-label="拾取页面元素">
+          <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 7.07 17 2.51-7.39L21 11.07z"/><path d="M13 13l6 6"/></svg>
+        </button>
+        <div class="bv-more-wrap">
+          <button id="bv-more" class="bv-ibtn" type="button" title="更多操作" aria-label="更多操作">
+            <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+          </button>
+          <div id="bv-menu" class="bv-menu hidden" role="menu">
+            <button type="button" class="bv-menu-item" data-bv-act="console">控制台与网络日志</button>
+            <button type="button" class="bv-menu-item" data-bv-act="home">最近访问首页</button>
+            <button type="button" class="bv-menu-item" data-bv-act="shot">把当前页面链接发到对话</button>
+            <div class="bv-menu-sep"></div>
+            <button type="button" class="bv-menu-item danger" data-bv-act="close">结束沙箱浏览器</button>
           </div>
-          <p id="browser-status" role="status">尚未打开浏览器</p>
-          <div class="browser-controls"><button data-browser-action="takeover">打开窗口并接管</button><button data-browser-action="release">交回 Agent</button><button data-browser-action="close">结束浏览器</button></div>
-          <p class="browser-help">接管后，Agent 的浏览器操作等待你交回；已开始的操作先完成。登录和输入可以直接在窗口里完成。</p>
+        </div>
+        <button id="browser-close" class="docs-x bv-close-legacy" title="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <div id="bv-ctrl-bar" class="bv-ctrl-bar hidden">
+        <div class="bv-ctrl-left">
+          <span id="bv-ctrl-dot" class="bv-ctrl-dot"></span>
+          <span id="bv-ctrl-text">沙箱浏览器运行中 · 点击画面直接操作</span>
+        </div>
+        <button id="bv-ctrl-btn" class="bv-ctrl-btn" type="button">接管操作</button>
+      </div>
+      <div id="browser-view" class="browser-view bv-body">
+        <div id="bv-home" class="bv-home">
+          <div class="bv-home-title">最近访问</div>
+          <div id="bv-recent-list" class="bv-recent-list"></div>
+          <div id="bv-home-hint" class="bv-home-hint">沙箱浏览器独立运行（headless），与本机 Chrome 完全隔离；你和 Agent 共享同一画面。</div>
+        </div>
+        <div id="bv-live" class="bv-live hidden">
+          <div id="bv-stage" class="bv-stage">
+            <canvas id="bv-canvas" class="bv-canvas" tabindex="0"></canvas>
+            <div id="bv-inspect-box" class="bv-inspect-box hidden"><span id="bv-inspect-label" class="bv-inspect-label"></span></div>
+          </div>
+          <div id="bv-loading" class="bv-loading hidden">正在启动沙箱浏览器…</div>
+        </div>
+        <div id="bv-console" class="bv-console hidden">
+          <div class="bv-console-head">
+            <span>Console / Network</span>
+            <div class="bv-console-acts">
+              <button id="bv-console-clear" type="button">清空</button>
+              <button id="bv-console-close" type="button">✕</button>
+            </div>
+          </div>
+          <div id="bv-console-lines" class="bv-console-lines"></div>
         </div>
       </div>
     </aside>
@@ -660,7 +696,8 @@
   <script src="image_editor.js?v=20261225-d"></script>
   <script src="server_queue.js?v=20261225-d"></script>
   <script src="conversation_inputs.js?v=20261225-d"></script>
-  <script src="app.js?v=20261225-zb"></script>
+  <script src="app.js?v=20261225-zc"></script>
+  <script src="browser_view.js?v=20261225-a"></script>
   <script src="skills_state.js?v=20261225-d"></script>
   <script src="skills_view.js?v=20261225-d"></script>
   <script src="project_context_view.js?v=20261225-d"></script>

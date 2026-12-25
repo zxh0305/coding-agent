@@ -237,6 +237,7 @@ class BrowserManager:
         self._ctx = None         # 持久化上下文（带 profile）
         self._page = None
         self.last_shot_b64 = None  # 最新截图的 base64（analyze_image 的浏览器回退路径用）
+        self._logs: list[dict] = []  # 沙箱控制台与 HTTP 4xx/5xx 环形日志（最近 40 条）
         self._lock = threading.RLock()  # Playwright sync API 不允许跨线程并发使用
 
     def _call(self, fn, *args):
@@ -277,7 +278,160 @@ class BrowserManager:
         if not live:
             self._manual=False;self._released.set()
         return {"open":live,"url":page.url if live else "", "manual":self._manual,
-                "mode":"window","title":page.title() if live else ""}
+                "mode":"sandbox","title":page.title() if live else ""}
+
+    def is_open(self) -> bool:
+        p = self._page
+        return p is not None and not p.is_closed()
+
+    def _push_log(self, level: str, text: str) -> None:
+        self._logs.append({
+            "ts": round(time.time(), 1),
+            "level": level,
+            "text": str(text or "")[:300],
+        })
+        if len(self._logs) > 40:
+            del self._logs[:-40]
+
+    def _attach_page_listeners(self, page) -> None:
+        if getattr(page, "_sandbox_listeners_bound", False):
+            return
+        try:
+            page._sandbox_listeners_bound = True
+            page.on("console", lambda m: self._push_log(
+                "error" if m.type == "error" else ("warn" if m.type == "warning" else "info"),
+                m.text,
+            ))
+            page.on("pageerror", lambda err: self._push_log("error", f"PageError: {err}"))
+            page.on("response", lambda res: (
+                self._push_log("error", f"[{res.status}] {res.request.method} {res.url}")
+                if res.status >= 400 else None
+            ))
+        except Exception:
+            pass
+
+    def capture_frame(self, quality: int = 72) -> dict:
+        with self._dispatch_lock:
+            if self._worker is None or not self.is_open():
+                return {"open": False, "url": "", "title": "", "manual": False, "logs": list(self._logs[-30:])}
+        return self._call(self._capture_frame, quality)
+
+    def _capture_frame(self, quality: int) -> dict:
+        import base64
+        page = self._page
+        if page is None or page.is_closed():
+            self._manual = False
+            self._released.set()
+            return {"open": False, "url": "", "title": "", "manual": False, "logs": list(self._logs[-30:])}
+        try:
+            jpg = page.screenshot(type="jpeg", quality=max(30, min(92, int(quality))))
+            vp = page.viewport_size or VIEWPORT
+            return {
+                "open": True,
+                "b64": base64.b64encode(jpg).decode("ascii"),
+                "url": page.url or "",
+                "title": page.title() or "",
+                "width": vp.get("width", VIEWPORT["width"]),
+                "height": vp.get("height", VIEWPORT["height"]),
+                "manual": self._manual,
+                "logs": list(self._logs[-30:]),
+            }
+        except Exception:
+            return {
+                "open": True,
+                "b64": "",
+                "url": page.url or "",
+                "title": "",
+                "width": VIEWPORT["width"],
+                "height": VIEWPORT["height"],
+                "manual": self._manual,
+                "logs": list(self._logs[-30:]),
+            }
+
+    def user_navigate(self, url: str) -> dict:
+        return self._call(self._user_navigate, url)
+
+    def _user_navigate(self, url: str) -> dict:
+        self._last_action = time.monotonic()
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")) or len(url) > 4096:
+            raise ValueError("沙箱浏览器仅允许访问 http:// 或 https:// 地址")
+        page = self._ensure()
+        page.goto(url, timeout=NAV_TIMEOUT_MS, wait_until="domcontentloaded")
+        self._publish_state("用户打开页面")
+        return self._state()
+
+    def user_mouse(self, action: str, x: float, y: float, *, button: str = "left", delta_y: float = 0.0) -> dict:
+        return self._call(self._user_mouse, action, float(x), float(y), button, float(delta_y))
+
+    def _user_mouse(self, action: str, x: float, y: float, button: str, delta_y: float) -> dict:
+        self._last_action = time.monotonic()
+        page = self._page
+        if page is None or page.is_closed():
+            return self._state()
+        if action == "click":
+            page.mouse.click(x, y, button=button)
+        elif action == "dblclick":
+            page.mouse.dblclick(x, y, button=button)
+        elif action == "move":
+            page.mouse.move(x, y)
+        elif action == "wheel":
+            page.mouse.move(x, y)
+            page.mouse.wheel(0, delta_y)
+        return self._state()
+
+    def user_keyboard(self, action: str, *, text: str = "", key: str = "") -> dict:
+        return self._call(self._user_keyboard, action, text, key)
+
+    def _user_keyboard(self, action: str, text: str, key: str) -> dict:
+        self._last_action = time.monotonic()
+        page = self._page
+        if page is None or page.is_closed():
+            return self._state()
+        if action == "type" and text:
+            page.keyboard.insert_text(text)
+        elif action == "key" and key:
+            page.keyboard.press(key)
+        return self._state()
+
+    def user_viewport(self, width: int, height: int) -> dict:
+        return self._call(self._user_viewport, int(width), int(height))
+
+    def _user_viewport(self, width: int, height: int) -> dict:
+        self._last_action = time.monotonic()
+        page = self._page
+        if page is None or page.is_closed():
+            return self._state()
+        w = max(320, min(1920, width))
+        h = max(400, min(1400, height))
+        page.set_viewport_size({"width": w, "height": h})
+        return self._state()
+
+    def inspect_at(self, x: float, y: float) -> dict:
+        return self._call(self._inspect_at, float(x), float(y))
+
+    def _inspect_at(self, x: float, y: float) -> dict:
+        page = self._page
+        if page is None or page.is_closed():
+            return {"found": False}
+        js = """([x, y]) => {
+            const el = document.elementFromPoint(x, y);
+            if (!el) return { found: false };
+            const r = el.getBoundingClientRect();
+            const tag = (el.tagName || '').toLowerCase();
+            let sel = tag;
+            if (el.id) sel = '#' + CSS.escape(el.id);
+            else if (el.getAttribute('data-testid')) sel = `${tag}[data-testid="${el.getAttribute('data-testid')}"]`;
+            else if (el.classList && el.classList.length) sel += '.' + [...el.classList].slice(0, 2).map(c => CSS.escape(c)).join('.');
+            const text = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+            return { found: true, selector: sel, tag, text, rect: { x: r.left, y: r.top, w: r.width, h: r.height } };
+        }"""
+        try:
+            return page.evaluate(js, [x, y])
+        except Exception:
+            return {"found": False}
+
+    def clear_logs(self) -> None:
+        self._logs.clear()
 
     def control(self,action,url=None):
         return self._call(self._control,action,url)
@@ -324,6 +478,11 @@ class BrowserManager:
         base.mkdir(parents=True, exist_ok=True)
         return base
 
+    def _downloads_dir(self) -> Path:
+        base = config.DATA_DIR / "browser-downloads" / self.sid
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+
     def _ensure(self):
         """惰性启动：返回 page。失败时抛 BrowserUnavailable（带 error_code 与下一步）。
 
@@ -359,13 +518,16 @@ class BrowserManager:
                 # 合法降级路径——这正是"内核版本对不上"时最省事的一条路。
                 self._ctx = self._pw.chromium.launch_persistent_context(
                     str(self._profile_dir()),
-                    headless=self.headless,
+                    headless=True,   # 严格沙箱：永远无头运行，不弹宿主机桌面窗口、不碰用户日常 Chrome
                     viewport=VIEWPORT,
+                    accept_downloads=True,
+                    downloads_path=str(self._downloads_dir()),
                     args=["--no-sandbox", "--disable-dev-shm-usage"],
                     **launch_opts,
                 )
                 self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
                 self._page.set_default_timeout(ACTION_TIMEOUT_MS)
+                self._attach_page_listeners(self._page)
             except BrowserUnavailable:
                 self._close()
                 raise

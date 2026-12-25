@@ -1,0 +1,168 @@
+"""内置沙箱浏览器 WebSocket 通道（/ws/browser/{sid}）。
+
+职责：
+1. 鉴权（token + 会话归属校验），防止越权窥视或操作他人沙箱浏览器；
+2. 定时 + 动作触发推送沙箱 Chromium 的实时 JPEG 画面帧（~8fps），
+   前端渲染在 Side Pane 的交互式 <canvas> 上，零 iframe CSP 拦截；
+3. 接收前端鼠标/滚轮/键盘/导航/视口/元素拾取指令并安全转发至
+   BrowserManager 的独立 Playwright 线程（全程 headless 沙箱，永不弹桌面窗）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+
+import anyio
+from fastapi import WebSocket, WebSocketDisconnect
+
+import browser_tools
+import db
+
+log = logging.getLogger("browser_ws")
+
+_FRAME_INTERVAL_S = 0.14   # ~7fps 实时预览，兼顾丝滑度与 CPU 占用
+
+
+async def handle_browser_websocket(websocket: WebSocket, sid: str, token: str = "") -> None:
+    user = db.user_for_token(token) if token else None
+    if user is None or db.session_owner(sid) != user["id"]:
+        await websocket.close(code=4401)
+        return
+
+    await websocket.accept()
+    manager = browser_tools.manager_for(sid)
+    archived = db.session_archived(sid)
+    dirty = asyncio.Event()
+    dirty.set()
+    stop_flag = asyncio.Event()
+
+    async def _send_json(payload: dict) -> None:
+        try:
+            await websocket.send_text(json.dumps(payload, ensure_ascii=False))
+        except Exception:
+            stop_flag.set()
+
+    async def _frame_loop() -> None:
+        last_open = None
+        last_b64 = None
+        while not stop_flag.is_set():
+            try:
+                await asyncio.wait_for(dirty.wait(), timeout=_FRAME_INTERVAL_S)
+                dirty.clear()
+            except asyncio.TimeoutError:
+                pass
+            if stop_flag.is_set():
+                break
+            try:
+                frame = await anyio.to_thread.run_sync(manager.capture_frame, 72)
+            except Exception as exc:
+                await _send_json({"type": "error", "message": str(exc)})
+                await asyncio.sleep(0.5)
+                continue
+            is_open = bool(frame.get("open"))
+            if not is_open:
+                if last_open is not False:
+                    last_open = False
+                    last_b64 = None
+                    await _send_json({"type": "state", **frame})
+                continue
+            last_open = True
+            b64 = frame.get("b64") or ""
+            # 画面无变化且无新状态变化时跳过重复帧传输，节省带宽
+            if b64 and b64 == last_b64:
+                continue
+            last_b64 = b64
+            await _send_json({"type": "frame", **frame})
+
+    async def _recv_loop() -> None:
+        try:
+            while not stop_flag.is_set():
+                raw = await websocket.receive_text()
+                try:
+                    msg = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                mtype = msg.get("type")
+                if mtype == "ping":
+                    await _send_json({"type": "pong"})
+                    continue
+                if archived and mtype not in ("inspect_hover", "inspect_pick", "screenshot"):
+                    await _send_json({"type": "error", "message": "归档会话只可查看"})
+                    continue
+                try:
+                    if mtype == "open":
+                        url = str(msg.get("url") or "").strip()
+                        if url and not url.startswith(("http://", "https://")):
+                            url = "http://" + url
+                        st = await anyio.to_thread.run_sync(manager.user_navigate, url)
+                        await _send_json({"type": "state", **st})
+                        dirty.set()
+                    elif mtype in ("back", "forward", "reload", "takeover", "release", "close"):
+                        st = await anyio.to_thread.run_sync(manager.control, mtype, None)
+                        await _send_json({"type": "state", **st})
+                        dirty.set()
+                    elif mtype in ("click", "dblclick", "move", "wheel"):
+                        await anyio.to_thread.run_sync(
+                            lambda: manager.user_mouse(
+                                mtype,
+                                float(msg.get("x") or 0),
+                                float(msg.get("y") or 0),
+                                button=str(msg.get("button") or "left"),
+                                delta_y=float(msg.get("deltaY") or 0),
+                            )
+                        )
+                        if mtype != "move":
+                            dirty.set()
+                    elif mtype == "type":
+                        await anyio.to_thread.run_sync(
+                            lambda: manager.user_keyboard("type", text=str(msg.get("text") or ""))
+                        )
+                        dirty.set()
+                    elif mtype == "key":
+                        await anyio.to_thread.run_sync(
+                            lambda: manager.user_keyboard("key", key=str(msg.get("key") or ""))
+                        )
+                        dirty.set()
+                    elif mtype == "viewport":
+                        vmode = msg.get("mode")
+                        w, h = (390, 844) if vmode == "mobile" else (1280, 800)
+                        st = await anyio.to_thread.run_sync(manager.user_viewport, w, h)
+                        await _send_json({"type": "state", **st})
+                        dirty.set()
+                    elif mtype in ("inspect_hover", "inspect_pick"):
+                        hit = await anyio.to_thread.run_sync(
+                            manager.inspect_at,
+                            float(msg.get("x") or 0),
+                            float(msg.get("y") or 0),
+                        )
+                        await _send_json({
+                            "type": "inspect_picked" if mtype == "inspect_pick" else "inspect_hit",
+                            **hit,
+                        })
+                    elif mtype == "screenshot":
+                        frame = await anyio.to_thread.run_sync(manager.capture_frame, 85)
+                        await _send_json({"type": "screenshot_data", **frame})
+                    elif mtype == "clear_logs":
+                        manager.clear_logs()
+                        dirty.set()
+                except Exception as exc:
+                    await _send_json({"type": "error", "message": str(exc)})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            stop_flag.set()
+
+    frame_task = asyncio.create_task(_frame_loop())
+    try:
+        await _recv_loop()
+    finally:
+        stop_flag.set()
+        frame_task.cancel()
+        try:
+            await frame_task
+        except asyncio.CancelledError:
+            pass

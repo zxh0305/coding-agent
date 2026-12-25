@@ -7246,22 +7246,10 @@ function toggleBrowserPanel() {
   }
 }
 function renderBrowserState(state) {
-  $("browser-url").textContent=state.url || "";
-  $("browser-url").title=state.url || "";
-  $("browser-note").textContent=state.open ? "真实窗口" : "";
-  // 没有 URL 也没有备注时整行藏起来：单独一个「—」占位在头部像一根悬空的横线
-  document.querySelector(".browser-meta")?.classList.toggle("hidden", !state.url && !state.open);
-  $("browser-status").textContent=state.open ? (state.manual ? "你正在操作 · Agent 的浏览器操作等待中" : "Agent 可操作 · 可随时手动接管") : "尚未打开浏览器";
-  for(const button of document.querySelectorAll("[data-browser-action]")) {
-    const action=button.dataset.browserAction;
-    button.disabled=currentSessionArchived || (!state.open && action!=="takeover") || (action==="release" && !state.manual);
-  }
-  $("browser-address").disabled=currentSessionArchived;
-  $("browser-navigate").querySelector("button").disabled=currentSessionArchived;
-  // 手动入口：agent 有浏览器在跑才显示且可点，避免点开一个空面板；
-  // 没在跑时整个 chip 隐藏，不给输入框添一个灰着的死按钮。
+  window.BrowserView?.onState(state);
+  // 手动入口：agent 有浏览器在跑才显示且可点；也可随时从右侧栏「+」新建浏览器标签
   const chip=$("browser-chip");
-  if(chip) { chip.hidden = !state.open; chip.disabled = !state.open || currentSessionArchived; }
+  if(chip) { chip.hidden = !state?.open; chip.disabled = !state?.open || currentSessionArchived; }
 }
 async function refreshBrowserState() {
   const sid=currentSession,view=sessionViewVersion,token=authToken;
@@ -7270,37 +7258,19 @@ async function refreshBrowserState() {
     const state=await api(`/api/sessions/${encodeURIComponent(sid)}/browser`);
     if(sid!==currentSession || view!==sessionViewVersion || token!==authToken)return;
     renderBrowserState(state);
-  } catch(error) {if(sid===currentSession && !browserPanelEl()?.classList.contains("hidden"))$("browser-status").textContent="浏览器状态暂不可用："+error.message;}
+  } catch(error) { /* 静默降级，由 BrowserView WebSocket 接管状态提示 */ }
 }
-let browserControlBusy=false;
-async function controlBrowser(action,url) {
-  if(browserControlBusy || !currentSession || currentSessionArchived)return;
-  const sid=currentSession,view=sessionViewVersion,token=authToken;
-  browserControlBusy=true;
-  try {
-    const state=await api(`/api/sessions/${encodeURIComponent(sid)}/browser`,{method:"POST",body:JSON.stringify({action,url})});
-    if(sid===currentSession && view===sessionViewVersion && token===authToken)renderBrowserState(state);
-  } catch(error) {if(sid===currentSession && view===sessionViewVersion)toast(error.message);}
-  finally {browserControlBusy=false;}
-}
-for(const button of document.querySelectorAll("[data-browser-action]"))button.onclick=()=>void controlBrowser(button.dataset.browserAction);
-// 注意：#browser-chip 的点击已在上面用 bind() 绑过一次，这里不要再加 onclick——
-// addEventListener 与 onclick 会同时触发，一次点击 toggle 两遍 = 看起来点了没反应。
-$("browser-navigate").onsubmit=event=>{event.preventDefault();void controlBrowser("open",$("browser-address").value.trim());};
-// 面板关闭时也要低频探一次：否则「🌐 浏览器」chip 不知道该不该亮（它是唯一入口）。
-// 面板打开：3s 刷新（画面状态要跟手）；面板关闭：每 10 个 tick（30s）探一次，
-// 只为点亮 chip，不带来可感知的负载。
+// 面板关闭时低频探一次，点亮底部 chip；面板打开时由 BrowserView WebSocket 实时推帧。
 let browserIdleTicks=0;
 setInterval(()=>{
   if(document.hidden)return;
-  if(!browserPanelEl()?.classList.contains("hidden")){ void refreshBrowserState(); return; }
+  if(!browserPanelEl()?.classList.contains("hidden")) return;
   if(++browserIdleTicks>=10){ browserIdleTicks=0; void refreshBrowserState(); }
 },3000);
 function closeBrowserPanel() {if (window.SidePane?.closeHosted("browser")) return; browserPanelEl()?.classList.add("hidden");}
 function resetBrowserPanel() {
-  if (!window.SidePane?.hasTab("browser")) closeBrowserPanel();   // 收编时显隐由侧栏标签管理，只重置内容
-  $("browser-address").value="";
-  renderBrowserState({open:false});
+  if (!window.SidePane?.hasTab("browser")) closeBrowserPanel();
+  window.BrowserView?.onSessionChange();
 }
 
 // ---------------------------------------------------------------------------
