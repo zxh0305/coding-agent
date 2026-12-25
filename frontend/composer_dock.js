@@ -267,10 +267,24 @@
         var s = String(item.status || "pending").toLowerCase();
         var isDone = s === "done" || s === "completed";
         var isActive = s === "in_progress" || s === "running";
-        row.className = "dock-todo-row" + (isDone ? " is-done" : isActive ? " is-active" : "");
+        row.className = "dock-todo-row" + (isDone ? " is-done" : isActive ? " is-active" : " is-pending");
         var mark = document.createElement("span");
         mark.className = "dock-todo-mark";
-        mark.textContent = isDone ? "✓" : isActive ? "→" : "○";
+        if (isDone) {
+          mark.innerHTML =
+            '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">' +
+              '<circle cx="10" cy="10" r="8.2" stroke="currentColor" stroke-width="1.5" fill="currentColor" fill-opacity="0.1"/>' +
+              '<path d="M6.7 10.2l2.1 2.2 4.5-4.7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>' +
+            '</svg>';
+        } else if (isActive) {
+          mark.innerHTML = '<span class="dock-active-ring"><span class="dock-active-core"></span></span>';
+        } else {
+          mark.innerHTML =
+            '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">' +
+              '<circle cx="10" cy="10" r="8.2" stroke="currentColor" stroke-width="1.4" opacity="0.55"/>' +
+              '<circle cx="10" cy="10" r="2.2" fill="currentColor" opacity="0.85"/>' +
+            '</svg>';
+        }
         var txt = document.createElement("span");
         txt.className = "dock-todo-txt";
         txt.textContent = item.content || item.title || item.text || "";

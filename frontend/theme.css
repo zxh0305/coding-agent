@@ -1881,20 +1881,35 @@ html[data-theme="dark"] .intent-pill.is-drift { color: #fbbf24; }
 }
 .dock-pop {
   pointer-events: auto; position: absolute; bottom: 8px;
-  width: min(460px, calc(100vw - 48px));
-  border-radius: var(--r-lg); border: 1px solid var(--line-2);
-  background: var(--panel-c); box-shadow: var(--shadow-lg);
+  width: min(480px, calc(100vw - 48px));
+  border-radius: 14px; border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line-2));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--panel-c) 95%, #818cf8 5%) 0%, var(--panel-c) 46%);
+  box-shadow: var(--shadow-lg);
   overflow: hidden; animation: pop-in .16s ease-out;
 }
 .dock-pop.hidden { display: none; }
-.dock-todo-list { padding: 10px 14px; display: flex; flex-direction: column; gap: 7px; max-height: 240px; overflow-y: auto; }
-.dock-todo-row { display: flex; align-items: flex-start; gap: 8px; font-size: var(--fs-12); line-height: 1.5; color: var(--fg-3); }
-.dock-todo-row.is-done { color: var(--fg-4); }
-.dock-todo-row.is-done .dock-todo-txt { text-decoration: line-through; }
-.dock-todo-row.is-done .dock-todo-mark { color: var(--success); }
-.dock-todo-row.is-active { color: var(--fg); font-weight: 550; }
-.dock-todo-row.is-active .dock-todo-mark { color: var(--accent); }
-.dock-todo-mark { flex: none; width: 14px; text-align: center; }
+.dock-todo-list { padding: 13px 16px; display: flex; flex-direction: column; gap: 10px; max-height: 260px; overflow-y: auto; }
+.dock-todo-row { display: flex; align-items: center; gap: 10px; font-size: var(--fs-13); line-height: 1.5; color: var(--fg-2); }
+.dock-todo-row.is-done { color: var(--fg-3); }
+.dock-todo-row.is-done .dock-todo-mark { color: #22c55e; }
+.dock-todo-row.is-active { color: var(--fg); font-weight: 500; }
+.dock-todo-row.is-pending { color: var(--fg); }
+.dock-todo-row.is-pending .dock-todo-mark { color: var(--fg-3); }
+.dock-todo-mark { flex: none; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; }
+@keyframes dock-ring-spin { to { transform: rotate(360deg); } }
+.dock-active-ring {
+  position: relative; width: 17px; height: 17px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: conic-gradient(from 0deg, #3b82f6, #8b5cf6, #ec4899, #f59e0b, #3b82f6);
+  padding: 2px; box-sizing: border-box;
+  animation: dock-ring-spin 2.4s linear infinite;
+}
+.dock-active-ring::before {
+  content: ""; position: absolute; inset: 2px; border-radius: 50%; background: var(--panel-c);
+}
+.dock-active-core {
+  position: relative; z-index: 1; width: 5px; height: 5px; border-radius: 50%; background: #3b82f6;
+}
 .dock-todo-txt { flex: 1; min-width: 0; word-break: break-word; }
 .dock-todo-foot {
   display: flex; align-items: center; gap: 10px; padding: 7px 14px;
