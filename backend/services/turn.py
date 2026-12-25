@@ -177,6 +177,14 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
             diag = diagnostics.TurnRecorder(sid, user_mid)
             diag.turn_start(model_input_chars=len(plain or ""))
             cur_round = 0
+            mutating_tool_called = False
+            _READONLY_TOOLS = {
+                "read_file", "list_dir", "grep", "glob", "find_files",
+                "list_attachments", "read_attachment", "analyze_image",
+                "read_tool_result", "todo_write", "spawn_subagent",
+                "database_connections", "database_schema", "database_query",
+                "web_fetch", "web_search", "read_memory", "list_memory",
+            }
             try:
                 for kind, payload in agent.run(plain, user_message):
                     # 诊断：轮与工具的边界事件（只记结构化字段，不记正文）
@@ -190,10 +198,14 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                     elif kind == "answer_delta":
                         diag.llm_first_token(cur_round)
                     elif kind == "tool_call":
-                        diag.tool_start(str(payload.get("name") or ""))
+                        tname = str(payload.get("name") or "")
+                        if tname and tname not in _READONLY_TOOLS:
+                            mutating_tool_called = True
+                        diag.tool_start(tname, call_id=payload.get("id") or payload.get("call_id"))
                     elif kind == "tool_result":
                         diag.tool_end(str(payload.get("name") or ""),
-                                      ok=not payload.get("error"))
+                                      ok=not payload.get("error"),
+                                      call_id=payload.get("id") or payload.get("call_id"))
                     if kind == "round":
                         seg_mid = uuid.uuid4().hex[:12]
                         # 轮号落库：中断后能告诉用户"跑到第几轮"（每轮一次小写，
@@ -333,7 +345,8 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
             # 前端把 turn_end 当回合结束的唯一信号，改动摘要必须已经到达，
             # 否则收尾后折叠条要等下一次事件才补上。计算失败只记日志——
             # 差分是观测面，绝不能让"没有 diff"变成"回合失败"。
-            if snap_base:
+            # 纯只读 / 0 步回合不生成「本回合改动」卡，避免仓库里原有的未提交文件造成误报
+            if snap_base and mutating_tool_called:
                 try:
                     changes = snapshot.diff(Path(agent.ctx.workspace), snap_base)
                     if changes.get("stat") or changes.get("diff"):

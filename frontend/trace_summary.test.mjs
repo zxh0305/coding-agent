@@ -17,7 +17,15 @@ test("classifyTool: 准确归入 explore / run / change / other", () => {
   assert.equal(TraceSummary.classifyTool("browser_open"), "run");
   assert.equal(TraceSummary.classifyTool("edit_file"), "change");
   assert.equal(TraceSummary.classifyTool("apply_patch"), "change");
+  assert.equal(TraceSummary.classifyTool("todo_write"), "plan");
   assert.equal(TraceSummary.classifyTool("custom_tool"), "other");
+});
+
+test("summarizeToolGroup: todo_write 不误算为修改文件", () => {
+  assert.equal(
+    TraceSummary.summarizeToolGroup(["todo_write", "read_file", "run_bash"], true),
+    "已查阅 1 项，已执行 1 命令，已更新清单 1 次"
+  );
 });
 
 test("summarizeToolGroup: 闭合态与运行态文案与顺序正确", () => {

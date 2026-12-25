@@ -14,6 +14,9 @@ const TraceSummary = (() => {
     "database_schema", "database_query", "project_context",
     "read_memory", "list_memory", "search_memory", "list_docs", "read_doc",
   ]);
+  const PLAN_TOOLS = new Set([
+    "todo_write", "todo_update",
+  ]);
   const CHANGE_TOOLS = new Set([
     "write_file", "edit_file", "apply_patch", "delete_file", "create_file",
     "replace_file_content", "multi_replace_file_content",
@@ -25,10 +28,11 @@ const TraceSummary = (() => {
     "browser_screenshot", "browser_eval", "browser_navigate", "browser_act",
   ]);
 
-  /** 将工具名归入 ZCode 的三类主桶（explore / run / change）或 other。 */
+  /** 将工具名归入 ZCode 的主桶（explore / run / change / plan）或 other。 */
   function classifyTool(name) {
     const n = String(name || "").trim().toLowerCase();
     if (!n) return "other";
+    if (PLAN_TOOLS.has(n)) return "plan";
     if (EXPLORE_TOOLS.has(n)) return "explore";
     if (CHANGE_TOOLS.has(n)) return "change";
     if (RUN_TOOLS.has(n) || n.startsWith("browser_")) return "run";
@@ -45,13 +49,14 @@ const TraceSummary = (() => {
   function summarizeToolGroup(toolNames, closed = true) {
     const names = Array.isArray(toolNames) ? toolNames.filter(Boolean) : [];
     if (!names.length) return "工具调用";
-    const counts = { explore: 0, run: 0, change: 0, other: 0 };
+    const counts = { explore: 0, run: 0, change: 0, plan: 0, other: 0 };
     for (const n of names) counts[classifyTool(n)] += 1;
     const pre = closed ? "已" : "";
     const parts = [];
     if (counts.explore) parts.push(`${pre}查阅 ${counts.explore} 项`);
     if (counts.run) parts.push(`${pre}执行 ${counts.run} 命令`);
     if (counts.change) parts.push(`${pre}修改 ${counts.change} 文件`);
+    if (counts.plan) parts.push(`${pre}更新清单 ${counts.plan} 次`);
     if (counts.other) parts.push(`${pre}调用 ${counts.other} 工具`);
     return parts.join("，") || "工具调用";
   }

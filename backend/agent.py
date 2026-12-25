@@ -148,6 +148,8 @@ PARALLEL_TOOL_WORKERS = 4  # 只读组的最大并发数：读文件/搜索以 I
 # 侦察任务的轮数兜底：读文件/搜索为主，通常几轮就够，15 已是宽裕上限；
 # 跑满走同一套禁工具收尾轮，结论仍以模型自己的总结收场。
 SUBAGENT_MAX_ROUNDS = 15
+# 单路子代理墙钟超时上限（秒）：防止并发子代理静默跑 3–4 分钟拖死主回合。
+SUBAGENT_TIMEOUT_S = 90.0
 
 # 每个子任务挂进父 trace 的过程条目上限（sub_round/sub_tool_call/sub_tool_result
 # 合计）。父 trace 落库时整体 150 条封顶（app._persist_trace），3 个并发子代理
@@ -1736,49 +1738,69 @@ class Agent:
         # 读回，徒增一段"指着够不到"的提示。
         rounds, answer, stopped, usage = 0, "", False, {}
         trace_budget = SUB_TRACE_MAX_ENTRIES  # 每任务的过程条目预算（防塞爆父 trace）
-        for kind, payload in child.run_attached(
-                task, self.cancel_event or threading.Event()):
-            if kind == "round":
-                rounds = payload.get("round") or rounds
-            elif kind == "done":
-                answer = str(payload.get("answer") or "")
-                stopped = bool(payload.get("stopped"))
-                # done.usage 是子代理全程的累计口径（usage_total），权威取值
-                usage = dict(payload.get("usage") or {})
-            elif kind == "usage":
-                # usage 事件是【单次请求】口径（与 done.usage 的累计不同）：
-                # done 缺席（被停止/异常收场）时靠逐条累加兜住已烧掉的 token
-                for key in ("prompt_tokens", "completion_tokens", "total_tokens",
-                            "prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
-                    usage[key] = usage.get(key, 0) + (payload.get(key) or 0)
-            # ── 嵌套 trace（①）：SSE 外发收窄集合 + 父 trace 挂 sub_* 条目 ──
-            if kind in ("round", "tool_call", "tool_result"):
-                self._emit_sub_event({"type": "subagent", "kind": kind,
-                                      "parent": sub_id, "index": index,
-                                      "task": task[:120], **payload})
-            if kind in ("round", "tool_call", "tool_result"):
-                # 预算按【实际入账的条目】扣（usage 事件不产条目、不占预算）
-                if trace_budget > 0:
-                    trace_budget -= 1
-                    if kind == "round":
-                        self._trace({"type": "sub_round", "parent": sub_id,
-                                           "round": payload.get("round")})
-                    elif kind == "tool_call":
-                        self._trace({"type": "sub_tool_call", "parent": sub_id,
-                                           "name": payload.get("name"),
-                                           "arguments": payload.get("arguments")})
-                    else:
-                        self._trace({"type": "sub_tool_result", "parent": sub_id,
-                                           "name": payload.get("name"),
-                                           "result": payload.get("result")})
-                elif trace_budget == 0:
-                    trace_budget = -1
-                    self._trace({"type": "sub_truncated", "parent": sub_id,
-                                       "text": "…[子代理过程条目过多，已省略]"})
-        # 停止判定必须在结论判定之前：被掐断的子代理走「手动停止」收尾，done
-        # 里仍带着半截回答——那是残缺的中间产物，不是结论，回收它并继续跑
-        # 父回合等于无视用户刚刚表达的「停下」。
-        if stopped or (self.cancel_event and self.cancel_event.is_set()):
+        parent_cancel = self.cancel_event or threading.Event()
+        child_cancel = threading.Event()
+        timed_out = False
+
+        def _on_timeout():
+            nonlocal timed_out
+            timed_out = True
+            child_cancel.set()
+
+        # 双源取消：父取消或单路墙钟超时都会终止子代理，防止某一路跑偏拖死整回合
+        timer = threading.Timer(SUBAGENT_TIMEOUT_S, _on_timeout) if SUBAGENT_TIMEOUT_S > 0 else None
+        if timer:
+            timer.daemon = True
+            timer.start()
+        try:
+            for kind, payload in child.run_attached(task, child_cancel):
+                if parent_cancel.is_set() and not child_cancel.is_set():
+                    child_cancel.set()
+                if kind == "round":
+                    rounds = payload.get("round") or rounds
+                elif kind == "done":
+                    answer = str(payload.get("answer") or "")
+                    stopped = bool(payload.get("stopped"))
+                    # done.usage 是子代理全程的累计口径（usage_total），权威取值
+                    usage = dict(payload.get("usage") or {})
+                elif kind == "usage":
+                    # usage 事件是【单次请求】口径（与 done.usage 的累计不同）：
+                    # done 缺席（被停止/异常收场）时靠逐条累加兜住已烧掉的 token
+                    for key in ("prompt_tokens", "completion_tokens", "total_tokens",
+                                "prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
+                        usage[key] = usage.get(key, 0) + (payload.get(key) or 0)
+                # ── 嵌套 trace（①）：SSE 外发收窄集合 + 父 trace 挂 sub_* 条目 ──
+                if kind in ("round", "tool_call", "tool_result"):
+                    self._emit_sub_event({"type": "subagent", "kind": kind,
+                                          "parent": sub_id, "index": index,
+                                          "task": task[:120], **payload})
+                if kind in ("round", "tool_call", "tool_result"):
+                    # 预算按【实际入账的条目】扣（usage 事件不产条目、不占预算）
+                    if trace_budget > 0:
+                        trace_budget -= 1
+                        if kind == "round":
+                            self._trace({"type": "sub_round", "parent": sub_id,
+                                               "round": payload.get("round")})
+                        elif kind == "tool_call":
+                            self._trace({"type": "sub_tool_call", "parent": sub_id,
+                                               "name": payload.get("name"),
+                                               "arguments": payload.get("arguments")})
+                        else:
+                            self._trace({"type": "sub_tool_result", "parent": sub_id,
+                                               "name": payload.get("name"),
+                                               "result": payload.get("result")})
+                    elif trace_budget == 0:
+                        trace_budget = -1
+                        self._trace({"type": "sub_truncated", "parent": sub_id,
+                                           "text": "…[子代理过程条目过多，已省略]"})
+        finally:
+            if timer:
+                timer.cancel()
+        if timed_out and not (self.cancel_event and self.cancel_event.is_set()):
+            entry = {"task": task, "ok": False,
+                     "error": f"子代理超过 {int(SUBAGENT_TIMEOUT_S)}s 时限已自动收尾",
+                     "hint": "缩小侦察目录或拆分为更具体的子任务后重试"}
+        elif stopped or (self.cancel_event and self.cancel_event.is_set()):
             entry = {"task": task, "ok": False,
                      "error": "子代理被用户停止，未回收结论",
                      "hint": "停止是全局的；需要继续侦察请在下一轮重新派出"}

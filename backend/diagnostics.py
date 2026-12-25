@@ -160,8 +160,9 @@ class TurnRecorder:
         self._events: list[dict[str, Any]] = []
         self._round_started: Optional[float] = None
         self._llm_first_at: Optional[float] = None
-        self._tool_started: dict[str, float] = {}
+        self._tool_started: dict[str, list[float]] = {}
         self._tool_total = 0.0
+        self._round_tool_s = 0.0
         self._llm_total = 0.0
         self._rounds = 0
         # 整回合首响：第一次「轮开始 → 首个增量」的间隔。稳定性的关键指标之一，
@@ -181,6 +182,7 @@ class TurnRecorder:
     def round_start(self, round_no: int) -> None:
         self._rounds = max(self._rounds, round_no)
         self._round_started = time.time()
+        self._round_tool_s = 0.0
         self._llm_first_at = None
         self._add("round_start", round_no, round=round_no)
 
@@ -198,21 +200,33 @@ class TurnRecorder:
     def round_end(self, round_no: int) -> None:
         now = time.time()
         if self._round_started is not None:
-            self._llm_total += now - self._round_started
-            self._add("round_end", round_no, round_s=round(now - self._round_started, 3))
+            round_s = now - self._round_started
+            # 扣除本轮工具耗时，避免把 170s 工具执行重复算进 llm_total_s
+            self._llm_total += max(0.0, round_s - self._round_tool_s)
+            self._add("round_end", round_no, round_s=round(round_s, 3))
         self._round_started = None
+        self._round_tool_s = 0.0
         self._llm_first_at = None
 
-    def tool_start(self, name: str) -> None:
-        # 同名工具并行时用「最后开始的那个」计时：诊断只求量级，不求精确到每次
-        self._tool_started[name] = time.time()
+    def tool_start(self, name: str, call_id: Optional[str] = None) -> None:
+        # 优先按 call_id 索引；无 call_id 时按工具名 FIFO 队列记录，支持同名并发工具精确计时
+        key = f"id:{call_id}" if call_id else name
+        self._tool_started.setdefault(key, []).append(time.time())
         self._add("tool_start", self._rounds, tool=name)
 
-    def tool_end(self, name: str, ok: bool = True) -> None:
-        started = self._tool_started.pop(name, None)
+    def tool_end(self, name: str, ok: bool = True, call_id: Optional[str] = None) -> None:
+        key = f"id:{call_id}" if call_id else name
+        starts = self._tool_started.get(key)
+        if not starts and call_id:
+            starts = self._tool_started.get(name)
+        started = starts.pop(0) if starts else None
+        if starts is not None and not starts:
+            self._tool_started.pop(key, None)
         dur_ms = int((time.time() - started) * 1000) if started else -1
         if dur_ms >= 0:
-            self._tool_total += dur_ms / 1000.0
+            sec = dur_ms / 1000.0
+            self._tool_total += sec
+            self._round_tool_s += sec
         self._add("tool_end", self._rounds, tool=name, ok=bool(ok), duration_ms=dur_ms)
 
     def finish(self, *, outcome: str, error_class: str = "", retryable: bool = False,
@@ -222,9 +236,11 @@ class TurnRecorder:
             return
         # 未结算的工具（被 kill / 异常跳出）补一条，避免诊断里出现"开始无结束"
         now = time.time()
-        for name, started in list(self._tool_started.items()):
-            self._add("tool_end", self._rounds, tool=name, ok=False,
-                      duration_ms=int((now - started) * 1000), unsettled=True)
+        for key, starts in list(self._tool_started.items()):
+            tname = key[3:] if key.startswith("id:") else key
+            for started in starts:
+                self._add("tool_end", self._rounds, tool=tname, ok=False,
+                          duration_ms=int((now - started) * 1000), unsettled=True)
         self._tool_started.clear()
         summary = {
             "outcome": outcome,
