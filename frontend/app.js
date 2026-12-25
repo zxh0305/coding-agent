@@ -975,7 +975,10 @@ function refreshConversationHeader() {
     // 卡住自证：流式状态下长时间收不到任何事件（模型慢／连接半死）时，明确的
     // 「仍在等待 N 秒」比一个无信息的转圈有用得多；未超阈值时不改变原有文案。
     const idle = idleSeconds();
-    if (idle >= STALL_HINT_SECONDS) label = `仍在等待模型响应（已 ${idle} 秒）`;
+    if (idle >= STALL_HINT_SECONDS) {
+      const runningTool = Boolean(traceCurrent || (typeof pendingCalls !== "undefined" && pendingCalls.length > 0));
+      label = runningTool ? `工具仍在执行中（已 ${idle} 秒）` : `仍在等待模型响应（已 ${idle} 秒）`;
+    }
   }
   else if (connectionState === "connecting") { label = "正在连接"; state = "connecting"; }
   else if (currentSession && connectionState === "connected") { label = "已连接"; state = "connected"; }

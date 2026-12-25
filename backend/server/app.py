@@ -104,7 +104,7 @@ def create_app(
         http_client: httpx.AsyncClient | None = None
         if enable_legacy_bridge:
             legacy_srv, base_url = _start_legacy_loopback()
-            http_client = httpx.AsyncClient(base_url=base_url, timeout=None)
+            http_client = httpx.AsyncClient(base_url=base_url, timeout=None, trust_env=False)
             app_inst.state.legacy_base_url = base_url
             app_inst.state.http_client = http_client
         try:
