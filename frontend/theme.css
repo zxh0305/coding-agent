@@ -1652,6 +1652,11 @@ button.m-crumb:hover { background: var(--fill-hover); color: var(--fg); }
 #modal .m-decide { margin-left: auto; }
 .choose-btn { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* 流式分块容器透传布局盒：保证流式预输出与定稿 DOM 的外边距折叠与高度 100% 像素级一致，绝不出现"流式间隔大、输出完突然缩小" */
+.bubble.md .md-committed,
+.bubble.md .md-block,
+.bubble.md .md-tail { display: contents; }
+
 /* ---------- 28. 侧栏快捷图标（主题切换 + Cmd+K）、流光思考、命令面板与真 PTY 终端 ---------- */
 .side-quick-bar { display: flex; align-items: center; gap: 6px; padding: 0 12px 6px; width: 100%; box-sizing: border-box; }
 .side-quick-btn {

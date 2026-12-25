@@ -395,6 +395,7 @@
 
     return {
       root,
+      mount: () => { setTimeout(() => { syncSize(); term.focus(); }, 30); },
       onShow: () => { setTimeout(() => { syncSize(); term.focus(); }, 30); },
       refresh: () => { syncSize(); },
       destroy: () => {
