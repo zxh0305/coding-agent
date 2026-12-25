@@ -241,10 +241,10 @@ function createLiveTrace(deps) {
   // "命令这些放外面还是会刷屏"。窗内顺序仍按时序：思考段与工具行交错可读。
   let procBox = null;
 
-  // 【过程区两个可折叠分组】🧠 思考过程 / ▶ 工具调用：用户要求拆成两块、各带
-  // 一行注释头、可点开可收起。分组壳由这里建（实时路径），回放路径同名类由
-  // render_blocks.js 建，两边同一副面孔。本轮用户手动收起的分组记在
-  // ProcGroups.userClosed（回合结束清空），自动开合让位。
+  // 【过程区两个可折叠分组】ZCode 式单行思考摘要 + 连续工具聚合胶囊：
+  // 思考块默认收起，单行展示「正在思考 · <最新一行>」/「思考 · 持续了 N 秒」；
+  // 工具组默认收起，单行展示「查阅 N 项，执行 M 命令」/「已查阅 N 项，已执行 M 命令」；
+  // 点击分组头可展开查看明细，用户手动展开/收起状态记在 userOpened / userClosed 中。
   const ProcGroups = {
     sync(box) {
       if (!box) return;
@@ -257,22 +257,71 @@ function createLiveTrace(deps) {
     get(box, kind) {
       let g = box.querySelector(`:scope > .pg-${kind}`);
       if (g) return g;
+      // ZCode 风格：默认收起为单行高密度胶囊/摘要，用户点开后记入 userOpened
+      const expanded = this.userOpened.has(kind);
       g = document.createElement("div");
-      g.className = "pg pg-" + kind + (this.userClosed.has(kind) ? " collapsed" : "");
+      g.className = "pg pg-" + kind + (expanded ? "" : " collapsed");
       g.dataset.pg = kind;
+      g._toolNames = [];
       const h = document.createElement("div");
       h.className = "pg-head";
-      h.innerHTML = `${iconHtml(kind === "think" ? "brain" : "wrench", 14)}<span>${kind === "think" ? "思考过程" : "工具调用"}</span>`;
+      if (kind === "think") {
+        h.innerHTML = `${iconHtml("brain", 14)}<span class="pg-label">思考</span><span class="pg-sep" hidden>·</span><span class="pg-preview"></span>`;
+      } else {
+        h.innerHTML = `${iconHtml("wrench", 14)}<span class="pg-label">工具调用</span>`;
+      }
       // 只记「人点的」：程序化 toggle 不产生 click，天然区分（同 watchUserToggle）
       h.addEventListener("click", () => {
         const collapsed = g.classList.toggle("collapsed");
-        if (collapsed) this.userClosed.add(kind); else this.userClosed.delete(kind);
+        if (collapsed) { this.userOpened.delete(kind); this.userClosed.add(kind); }
+        else { this.userOpened.add(kind); this.userClosed.delete(kind); }
       });
       const body = document.createElement("div");
       body.className = "pg-body";
       g.append(h, body);
       box.appendChild(g);
       return g;
+    },
+    updateThink(box, opts) {
+      if (!box || typeof TraceSummary === "undefined") return;
+      const g = this.get(box, "think");
+      const h = g.querySelector(":scope > .pg-head");
+      if (!h) return;
+      const info = TraceSummary.thoughtHeader(opts);
+      h.classList.toggle("pg-live", !!opts?.streaming);
+      const labelEl = h.querySelector(".pg-label");
+      const sepEl = h.querySelector(".pg-sep");
+      const prevEl = h.querySelector(".pg-preview");
+      if (labelEl && labelEl.textContent !== info.label) labelEl.textContent = info.label;
+      if (sepEl) sepEl.hidden = !info.preview;
+      if (prevEl && prevEl.textContent !== info.preview) {
+        prevEl.textContent = info.preview;
+        prevEl.title = info.preview;
+      }
+    },
+    recordTool(box, name, closed = false) {
+      if (!box || typeof TraceSummary === "undefined") return;
+      const g = this.get(box, "call");
+      if (!Array.isArray(g._toolNames)) g._toolNames = [];
+      if (name) g._toolNames.push(name);
+      this._renderCallHead(g, closed);
+    },
+    closeTools(box) {
+      if (!box || typeof TraceSummary === "undefined") return;
+      const g = box.querySelector(":scope > .pg-call");
+      if (!g || !Array.isArray(g._toolNames) || !g._toolNames.length) return;
+      this._renderCallHead(g, true);
+    },
+    _renderCallHead(g, closed) {
+      const h = g.querySelector(":scope > .pg-head");
+      if (!h) return;
+      h.classList.toggle("pg-live", !closed);
+      const labelEl = h.querySelector(".pg-label");
+      const text = TraceSummary.summarizeToolGroup(g._toolNames, closed);
+      if (labelEl && labelEl.textContent !== text) {
+        labelEl.textContent = text;
+        h.title = text;
+      }
     },
     body(box, kind) { return this.get(box, kind).querySelector(".pg-body"); },
     // 摘掉历史快照里已画的分组壳，把条目摘回窗内——实时路径与回放路径的条目
@@ -286,7 +335,9 @@ function createLiveTrace(deps) {
     },
   };
   let userClosedGroups = new Set();   // 本轮用户手动收起的分组（think/call），回合结束清空
+  let userOpenedGroups = new Set();   // 本轮用户手动展开的分组（think/call），回合结束清空
   ProcGroups.userClosed = userClosedGroups;   // 与上面同一个 Set
+  ProcGroups.userOpened = userOpenedGroups;
 
   function procBoxEl() {
     ensureTrace();
@@ -497,6 +548,7 @@ function createLiveTrace(deps) {
     if (!userToggledTrace && liveTracker.state() && liveTracker.state().steps <= 1) traceEl.open = true;
     const d = makeToolCallLine(name, argsStr);
     appendTrace(d);
+    if (!d.classList.contains("card") && procBox) ProcGroups.recordTool(procBox, name, false);
     const callBody = d.closest?.(".pg-body");
     if (callBody && typeof pinInside === "function") pinInside(callBody);
     pendingCalls.push({ name, el: d, t: Date.now() });
@@ -610,6 +662,7 @@ function createLiveTrace(deps) {
     traceLast = `${TOOL_KIND[name] || name}${dur ? " " + dur.replace(" · ", "") : ""}`;
     traceLastAt = Date.now();
     traceCurrent = "";
+    if (!pendingCalls.length && procBox) ProcGroups.closeTools(procBox);
     traceTick();
   }
 

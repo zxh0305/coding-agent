@@ -628,11 +628,29 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
   font-size: var(--fs-13); line-height: 1.7; color: var(--fg-2);
   max-height: min(56vh, max-content);
 }
-.pg + .pg { margin-top: 2px; padding-top: 6px; border-top: 0; }
-.pg-head { height: 26px; font-size: var(--fs-12); font-weight: 550; letter-spacing: .01em; color: var(--fg-3); gap: 5px; }
-.pg-head:hover { color: var(--fg); }
-.pg-head::before { font-size: 10px; opacity: .8; }
-.pg-body { max-height: 220px; overflow-y: auto; overflow-x: hidden; min-width: 0; max-width: 100%; }
+.pg + .pg { margin-top: 4px; padding-top: 2px; border-top: 0; }
+.pg-head {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  height: 28px; padding: 0 8px 0 4px; border-radius: var(--r-md);
+  font-size: var(--fs-13); font-weight: 500; letter-spacing: .005em; color: var(--fg-3);
+  white-space: nowrap; overflow: hidden; cursor: pointer;
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+.pg-head:hover { background: var(--fill-hover); color: var(--fg); }
+.pg-head::before { font-size: 10px; opacity: .7; flex: none; }
+.pg-label { flex: none; font-weight: 550; color: var(--fg-2); }
+.pg-sep { flex: none; color: var(--fg-4); }
+.pg-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-4); font-weight: 400; font-size: var(--fs-12); }
+.pg-head.pg-live .pg-label {
+  background: linear-gradient(90deg, var(--fg-3) 0%, var(--fg) 50%, var(--fg-3) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: pg-shimmer 1.8s linear infinite;
+}
+@keyframes pg-shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) { .pg-head.pg-live .pg-label { animation: none; background: none; color: var(--fg-2); } }
+.pg-body { max-height: 240px; overflow-y: auto; overflow-x: hidden; min-width: 0; max-width: 100%; margin: 4px 0 4px 7px; padding-left: 14px; border-left: 1px solid var(--line); }
+.pg.collapsed > .pg-body { display: none; }
 .think-seg-head { font-size: var(--fs-12); font-weight: 500; color: var(--fg-4); margin: 8px 0 2px; }
 .think-seg-body, .proc-line .think-seg-body { font-family: var(--font-sans); font-size: var(--fs-13); line-height: 1.7; color: var(--fg-3); overflow-wrap: anywhere; word-break: break-word; }
 .think-line {

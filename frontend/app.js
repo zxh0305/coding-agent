@@ -3825,6 +3825,7 @@ function nextTurnStart(fromNode) {
 const streamBuffer = createStreamBuffer({ onFlush: () => flushStreamBuffers() });
 let pendingThinkText = "";   // 本次帧里取出的推理文本（下面的贴底逻辑用它判断）
 let lastLiveMdAt = 0;        // 流式 Markdown 渲染节流时间戳（ms）
+let thinkStartedAt = 0;      // 本轮思考开始时间戳（用于「思考 · 持续了 N 秒」）
 
 function flushStreamBuffers() {
   if (streamBuffer.flush((mid, text) => {
@@ -3847,6 +3848,7 @@ function flushStreamBuffers() {
   if (pendingThinkText) {
     if (thinkSeg) {
       thinkSeg.textContent += pendingThinkText;
+      ProcGroups.updateThink(thinkBox || procBox, { streaming: true, text: thinkSeg.textContent });
     }
     pendingThinkText = "";
     // 贴底真正滚动的 .pg-body 容器（而非只滚动外层 .proc-line），确保长回合
@@ -4080,6 +4082,8 @@ function applyEvent(evt, seq) {
     editBox = null;
     placeholderOpen = false; autoThinkOpen = false; userToggledTrace = false;
     userClosedGroups.clear();  // 新回合：分组的自动开合重新接管
+    ProcGroups.userOpened?.clear();
+    thinkStartedAt = 0;
     // ↑ 开合状态随回合重建作废（新卡、新开合语义）
     tracePhase = "正在理解问题…";  // 回合开场：模型还没吐任何内容时的友好占位
     metaEl = null; pendingCalls = [];
@@ -4127,6 +4131,7 @@ function applyEvent(evt, seq) {
     }
     if (!thinkSeg) {
       roundNeedHead = false;  // 这轮的思考来了：标题进窗内，时间线不用补
+      if (!thinkStartedAt) thinkStartedAt = Date.now();
       const headText = `思考 · 第 ${curRoundNo || "?"} 轮`;
       // 快照窗里可能已有同一轮的思考段（切回时快照只存到当下，补发却从轮首
       // 重放整轮）：整段让位给补发的完整流，避免同轮思考出现"前缀段+全文段"。
@@ -4154,10 +4159,13 @@ function applyEvent(evt, seq) {
     // 思考的最终高度必须归零，拖后一帧就会在下一个工具行插入时欠账。
     pinBoxBottomAtView(thinkBox);
   } else if (t === "answer_delta") {
-    // 【方案A v2】不再因正文增量收起面板：代理式回合中间会吐正文段（过渡说明），
-    // v1 在这里收起导致面板工作半途被藏住。最终回答在 done 时由 finalizeAnswer
-    // 从「💬 说明」卡移出、升级为正文卡，面板届时由收尾逻辑统一收起——正文
-    // 阶段不会被流式文字推着滚屏（收尾收起 + 说明卡内小字流动，同旧不刷屏口径）。
+    if (thinkStartedAt) {
+      ProcGroups.updateThink(thinkBox || procBox, {
+        streaming: false,
+        durationSec: (Date.now() - thinkStartedAt) / 1000,
+        rounds: curRoundNo,
+      });
+    }
     tracePhase = "正在撰写回答…";
     queueStreamDelta("answer", evt.mid, evt.delta);
     // 【贴底右移】同思考流：说明卡长高多少就把外层下移多少，卡底（正在读的
@@ -4170,6 +4178,13 @@ function applyEvent(evt, seq) {
     setSessionTodos(todos);
   } else if (t === "tool_call") {
     flushStreamBuffers();
+    if (thinkStartedAt) {
+      ProcGroups.updateThink(thinkBox || procBox, {
+        streaming: false,
+        durationSec: (Date.now() - thinkStartedAt) / 1000,
+        rounds: curRoundNo,
+      });
+    }
     demoteLiveBubbleToTrace();
     // 这轮没有思考流（非思考模型/纯工具轮）：不再往时间线插一行"🧠 思考 · 第 N 轮"
     // ——那是截图里"两个思考栏"的第二个来源（第一个是折叠条 summary）。思考一律
@@ -4250,6 +4265,14 @@ function applyEvent(evt, seq) {
     updateStatBar();
     if (evt.mid) historyMids.add(evt.mid);  // 已在屏上：防后续补发重复渲染
     if (traceEl) {
+      if (thinkStartedAt) {
+        ProcGroups.updateThink(thinkBox || procBox, {
+          streaming: false,
+          durationSec: (Date.now() - thinkStartedAt) / 1000,
+          rounds: curRoundNo,
+        });
+      }
+      if (procBox) ProcGroups.closeTools(procBox);
       // 做完任务自动折叠：正文回归"只要答案"；点折叠条仍可回看全过程
       traceEl.open = false;
       resetPinMeters();   // 收起面板：钉底基线随布局作废

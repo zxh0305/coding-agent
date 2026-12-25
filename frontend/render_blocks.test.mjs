@@ -208,7 +208,7 @@ test("渲染：思考流与过程说明用不同类名（不冒充）", () => {
   assert.equal(noteBox.className, "note-box demoted");
   // 思考在窗内的分段正文里，说明在卡的子段里——两类文字绝不共用一个容器
   const thinkBody = win.children[0].children[1];   // pg-body
-  assert.equal(win.children[0].className, "pg pg-think");
+  assert.equal(win.children[0].className, "pg pg-think collapsed");
   assert.equal(thinkBody.children[0].className, "think-seg-body");
   assert.equal(thinkBody.children[0].textContent, "先看目录");
   assert.equal(noteBox.children[0].className, "process-text");
@@ -241,12 +241,12 @@ test("渲染：整回合思考归一窗、说明归一卡，轮次标题变窗�
   // 不能把所有思考打包成一组排在所有工具前面（那会丢掉时序，也与实时路径
   // 按到达顺序建组的观感不一致）。计数按条累加：轮次 1、2；步数 1。
   assert.deepEqual(win.children.map((c) => c.className),
-                   ["pg pg-think", "pg pg-call", "pg pg-think"]);
-  assert.equal(win.children[0].children[0].textContent, "思考过程 · 1 轮");
-  assert.equal(win.children[1].children[0].textContent, "工具调用 · 1 步");
-  assert.equal(win.children[2].children[0].textContent, "思考过程 · 2 轮");
-  // 分组默认展开（没挂 collapsed）
-  for (const g of win.children) assert.ok(!g.className.includes("collapsed"));
+                   ["pg pg-think collapsed", "pg pg-call collapsed", "pg pg-think collapsed"]);
+  assert.equal(win.children[0].children[0].textContent, "思考 · 1 轮");
+  assert.equal(win.children[1].children[0].textContent, "查阅 1 项");
+  assert.equal(win.children[2].children[0].textContent, "正在思考 · 再看结果");
+  // ZCode 风格：分组默认收起为单行摘要/胶囊，点开看明细
+  for (const g of win.children) assert.ok(g.className.includes("collapsed"));
   // 第 1 轮分组：标题降为分段头 + 正文
   const thinkBody = win.children[0].children[1];
   assert.deepEqual(thinkBody.children.map((c) => c.className),
@@ -281,8 +281,8 @@ test("渲染：没跟思考流的轮次标题留在时间线（非思考模型�
   assert.deepEqual(d.children.slice(1).map((c) => c.className),
                    ["proc-line"]);
   // 只有工具条目 → 只出「工具调用」一个分组（没有空的思考分组）
-  assert.deepEqual(d.children[1].children.map((c) => c.className), ["pg pg-call"]);
-  assert.equal(d.children[1].children[0].children[0].textContent, "工具调用 · 1 步");
+  assert.deepEqual(d.children[1].children.map((c) => c.className), ["pg pg-call collapsed"]);
+  assert.equal(d.children[1].children[0].children[0].textContent, "已查阅 1 项");
   assert.deepEqual(d.children[1].children[0].children[1].children.map((c) => c.className || c.tagName),
                    ["trace-line", "tl", "tl result"]);
 });
@@ -362,7 +362,7 @@ test("渲染：spawn_subagent 工具块的 subtasks 渲染成嵌套折叠卡", (
                    ["proc-line"]);
   const winA = cardA.children[1];
   // 子任务内部同样拆成分组：纯工具组一个；带轮次标题与 ✅ 完成注记的进「工具调用」
-  const winACall = winA.children.find((c) => c.className === "pg pg-call");
+  const winACall = winA.children.find((c) => c.className.startsWith("pg pg-call"));
   assert.ok(winACall, "子代理卡内应有工具调用分组");
   assert.deepEqual(winACall.children[1].children.map((c) => c.className || c.tagName),
                    ["trace-line", "tl", "tl result", "process-text"]);

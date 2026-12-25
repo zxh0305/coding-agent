@@ -24,6 +24,9 @@
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
 
+  const _TraceSummary = (typeof TraceSummary !== "undefined" && TraceSummary)
+    || (typeof require === "function" ? (() => { try { return require("./trace_summary.js").TraceSummary; } catch { return null; } })() : null);
+
   // 工具状态 → 摘要行前缀徽章。waiting/running 用动态样式，其余用文字。
   // 说明：本项目工具串行，同时最多一个 running。
   const STATUS_BADGE = {
@@ -166,6 +169,9 @@
       const h = doc.createElement("div");
       h.className = "pg-head";
       setHead(doc, h, kind === "think" ? "brain" : "wrench", headText);
+      if (typeof h.addEventListener === "function") {
+        h.addEventListener("click", () => { g.classList.toggle("collapsed"); });
+      }
       const body = doc.createElement("div");
       body.className = "pg-body";
       fill(body);
@@ -259,17 +265,16 @@
         // 再拼接——那样「想→跑→再想→再跑」会被压成「想×N / 跑×N」，和实时路径
         // （按到达顺序新建分组）也对不上。这里顺序扫 procOps，分组身份变了就
         // 起一个新分组，连续的同类条目才并进同一组。计数按条实时累加进标题。
-        const thinkOps = procOps.filter((op) => op.seg);
-        const callOps = procOps.filter((op) => !op.seg);
-        let thinkRounds = 0, toolSteps = 0, lastKind = null, lastFill = null, lastHead = null;
+        let thinkRounds = 0, lastKind = null, lastFill = null, lastHead = null, groupTools = [];
         for (const op of procOps) {
           const kind = op.seg ? "think" : "call";
           if (kind !== lastKind) {
+            groupTools = [];
             const headText = kind === "think"
-              ? `思考过程 · ${thinkRounds} 轮`
-              : `工具调用 · ${toolSteps} 步`;
-            // 空壳先建、条目后填：计数随条目累加，壳建好后再回写标题文字
-            const g = renderProcGroup(kind, headText, true, () => {});
+              ? `思考 · ${thinkRounds} 轮`
+              : "工具调用";
+            // ZCode 风格：默认收起为高密度单行胶囊，点开看明细
+            const g = renderProcGroup(kind, headText, false, () => {});
             lastFill = g.children[1];                       // pg-body
             lastHead = g.children[0];                       // pg-head
             lastKind = kind;
@@ -278,14 +283,19 @@
           if (op.seg) {
             thinkRounds += 1;
             appendThinkOps(lastFill, [op], running);
+            const liveLine = running && op.seg.live && _TraceSummary
+              ? _TraceSummary.latestThoughtLine(op.seg.text)
+              : "";
+            const thinkTitle = liveLine ? `正在思考 · ${liveLine}` : `思考 · ${thinkRounds} 轮`;
+            setHead(doc, lastHead, "brain", thinkTitle);
           } else {
-            if (op.it && op.it.kind === "tool") toolSteps += 1;
+            if (op.it && op.it.kind === "tool") groupTools.push(op.it.name || "");
             lastFill.appendChild(renderProcessItem(op.it, running));
+            const callTitle = _TraceSummary && groupTools.length
+              ? _TraceSummary.summarizeToolGroup(groupTools, !running)
+              : `工具调用 · ${groupTools.length} 步`;
+            setHead(doc, lastHead, "wrench", callTitle);
           }
-          // 标题计数随条目累加（分组壳已建好，只改文字，不重建节点）
-          setHead(doc, lastHead, lastKind === "think" ? "brain" : "wrench", lastKind === "think"
-            ? `思考过程 · ${thinkRounds} 轮`
-            : `工具调用 · ${toolSteps} 步`);
         }
         procLine = box;
         frag.appendChild(box);
