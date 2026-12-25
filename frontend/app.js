@@ -693,6 +693,7 @@ async function newTask(presetProject = null) {
   restoreDraft?.(null);  // 新任务自己的草稿位（__new__）
   window.SkillUI?.startProject(presetProject);
   resetDocsPanel();    // 新任务态：收起文档栏并清空内容
+  resetBrowserPanel(); // 新任务态：断开旧会话浏览器流并清空画布
   loadDocsList();      // 新任务态：文档计数清零
   resetAttachPop();    // 新任务态：附件浮窗收起、计数清零
   setSessionTodos([]); // 新任务态：还没有清单，入口隐藏
@@ -1278,6 +1279,7 @@ async function doSwitchSession(id, forceReload) {
   setComposerArchived(!(metaEarly && !metaEarly.archived));
   chatEl.innerHTML = "";
   welcome();
+  resetBrowserPanel();            // 立刻切换浏览器沙箱上下文，避免旧会话画面残留
   railItems = [];                 // 上一个会话的提问索引作废
   rebuildRail();                  // 时间线已清空：导航条随之收起（等历史装载后再出现）
   restoreDraft?.(id);              // 进入后：载入该会话自己的草稿（不串到别的会话）
@@ -1338,7 +1340,6 @@ async function doSwitchSession(id, forceReload) {
   renderQueueBar(); // 队列条不随会话流清空：按新会话重画（旧卡片的 DOM 属于上一个任务）
   dispatchNextQueued();  // 切回有排队消息的任务时，接着把排队的发出去
   resetDocsPanel();      // 上一个会话的文档栏不留给新会话：收起并清空
-  resetBrowserPanel();   // 浏览器栏同理：会话的浏览器画面是会话私有
   loadDocsList();        // 刷新文档计数（切会话后 chip 上的数字跟着变）
   resetAttachPop();      // 同理：上一个会话的附件浮窗收起并清空
   loadAttachments();     // 刷新附件计数

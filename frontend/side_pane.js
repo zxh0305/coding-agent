@@ -748,6 +748,7 @@
   const HOST_IDS = Object.values(HOSTED);
   // 收编面板挂载到侧栏后，按各自既有逻辑刷新数据（函数声明在 app.js 顶层，全局可调）。
   const HOSTED_REFRESH = {
+    browser: () => { window.BrowserView?.onOpen?.(); },
     memory: () => { if (typeof loadMemory === "function") loadMemory("personal"); },
     todo: () => { if (typeof renderTodoPop === "function") renderTodoPop(); },
   };

@@ -33,6 +33,8 @@
 
   var ws = null;
   var wsSid = null;
+  var wsOpened = false;
+  var pendingMsgs = [];
   var reconnectTimer = null;
   var frameW = 1280;
   var frameH = 800;
@@ -63,17 +65,22 @@
     return true;
   }
 
-  // ---------- 最近访问（持久化在 localStorage） ----------
+  // ---------- 最近访问（按会话隔离存储在 localStorage） ----------
+  function recentKey() {
+    var sid = activeSid();
+    return sid ? (RECENT_KEY + ":" + sid) : RECENT_KEY;
+  }
+
   function readRecent() {
     try {
-      var raw = localStorage.getItem(RECENT_KEY);
+      var raw = localStorage.getItem(recentKey());
       var arr = raw ? JSON.parse(raw) : [];
       return Array.isArray(arr) ? arr : [];
     } catch (_) { return []; }
   }
 
   function writeRecent(list) {
-    try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, MAX_RECENT))); } catch (_) {}
+    try { localStorage.setItem(recentKey(), JSON.stringify(list.slice(0, MAX_RECENT))); } catch (_) {}
   }
 
   function recordVisit(url, title) {
@@ -146,19 +153,47 @@
   }
 
   // ---------- WebSocket 通道 ----------
+  function showLoading(text) {
+    if (!loadingEl) return;
+    loadingEl.textContent = text || "正在启动沙箱浏览器…";
+    loadingEl.classList.remove("hidden");
+  }
+
+  function hideLoading() {
+    if (loadingEl) loadingEl.classList.add("hidden");
+  }
+
+  function clearCanvas() {
+    pendingImg.onload = null;
+    if (canvasEl && ctx2d) {
+      ctx2d.clearRect(0, 0, canvasEl.width, canvasEl.height);
+      canvasEl.width = 0;
+      canvasEl.height = 0;
+    }
+  }
+
   function closeWs() {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
+    wsOpened = false;
+    pendingMsgs = [];
     if (ws) {
-      try { ws.onclose = null; ws.close(); } catch (_) {}
+      try { ws.onopen = null; ws.onmessage = null; ws.onclose = null; ws.onerror = null; ws.close(); } catch (_) {}
       ws = null;
     }
     wsSid = null;
   }
 
   function sendWs(payload) {
-    if (!ws || ws.readyState !== 1) return false;
-    try { ws.send(JSON.stringify(payload)); return true; } catch (_) { return false; }
+    if (!ws) return false;
+    if (ws.readyState === 1) {
+      try { ws.send(JSON.stringify(payload)); return true; } catch (_) { return false; }
+    }
+    if (ws.readyState === 0) {
+      pendingMsgs.push(payload);
+      return true;
+    }
+    return false;
   }
 
   function ensureWs() {
@@ -171,18 +206,31 @@
     if (ws && wsSid === sid && (ws.readyState === 0 || ws.readyState === 1)) return;
     closeWs();
     wsSid = sid;
+    wsOpened = false;
+    var connSid = sid;
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
     var url = proto + "//" + location.host + "/ws/browser/" + encodeURIComponent(sid) + "?token=" + encodeURIComponent(tok);
     try {
       ws = new WebSocket(url);
     } catch (_) { return; }
 
+    ws.onopen = function () {
+      if (connSid !== activeSid() || !ws || ws.readyState !== 1) return;
+      wsOpened = true;
+      var q = pendingMsgs.slice();
+      pendingMsgs = [];
+      q.forEach(function (m) {
+        try { ws.send(JSON.stringify(m)); } catch (_) {}
+      });
+    };
+
     ws.onmessage = function (ev) {
+      if (connSid !== activeSid()) return;
       var msg;
       try { msg = JSON.parse(ev.data); } catch (_) { return; }
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "frame") {
-        handleFrame(msg);
+        handleFrame(msg, connSid);
       } else if (msg.type === "state") {
         handleState(msg);
       } else if (msg.type === "inspect_hit") {
@@ -190,13 +238,18 @@
       } else if (msg.type === "inspect_picked") {
         applyPickedElement(msg);
       } else if (msg.type === "error") {
-        if (loadingEl) loadingEl.classList.add("hidden");
+        hideLoading();
         if (typeof toast === "function") toast(msg.message || "浏览器操作失败", "error");
       }
     };
     ws.onclose = function () {
+      var wasOpen = wsOpened;
       ws = null;
-      if (panelVisible() && activeSid() === wsSid) {
+      wsOpened = false;
+      if (!wasOpen && isOpen && connSid === activeSid()) {
+        showLoading("实时画面通道未就绪（若刚更新代码，请重启后端服务后刷新页面）");
+      }
+      if (panelVisible() && activeSid() === connSid) {
         clearTimeout(reconnectTimer);
         reconnectTimer = setTimeout(ensureWs, 1500);
       }
@@ -214,23 +267,24 @@
     if (isOpen && st.url && st.url !== "about:blank") {
       recordVisit(st.url, st.title);
     }
-    if (loadingEl && isOpen) loadingEl.classList.add("hidden");
+    if (!isOpen) hideLoading();
     syncViews();
     if (Array.isArray(st.logs)) renderLogs(st.logs);
   }
 
-  function handleFrame(msg) {
+  function handleFrame(msg, connSid) {
     handleState(msg);
     if (!msg.b64 || !canvasEl || !ctx2d) return;
     frameW = msg.width || 1280;
     frameH = msg.height || 800;
     pendingImg.onload = function () {
+      if (connSid && connSid !== activeSid()) return;
       if (canvasEl.width !== frameW || canvasEl.height !== frameH) {
         canvasEl.width = frameW;
         canvasEl.height = frameH;
       }
       ctx2d.drawImage(pendingImg, 0, 0, frameW, frameH);
-      if (loadingEl) loadingEl.classList.add("hidden");
+      hideLoading();
     };
     pendingImg.src = "data:image/jpeg;base64," + msg.b64;
   }
@@ -278,24 +332,12 @@
     if (!url) return;
     if (!/^https?:\/\//i.test(url)) url = "http://" + url;
     if (addrEl) addrEl.value = url;
-    if (loadingEl) loadingEl.classList.remove("hidden");
+    showLoading("正在打开 " + url + " …");
     isOpen = true;
     syncViews();
     ensureWs();
     if (!sendWs({ type: "open", url: url })) {
-      // WebSocket 刚握手时，走 HTTP 控制接口兜底并在建连后立刻推帧
-      if (typeof api === "function") {
-        api("/api/sessions/" + encodeURIComponent(sid) + "/browser", {
-          method: "POST",
-          body: JSON.stringify({ action: "open", url: url }),
-        }).then(function (st) {
-          handleState(st);
-          setTimeout(ensureWs, 200);
-        }).catch(function (err) {
-          if (loadingEl) loadingEl.classList.add("hidden");
-          if (typeof toast === "function") toast((err && err.message) || "打开页面失败", "error");
-        });
-      }
+      showLoading("实时画面通道未连接，请刷新或重启后端服务");
     }
   }
 
@@ -508,16 +550,29 @@
   }
 
   window.BrowserView = {
+    onOpen: function () {
+      renderRecent();
+      if (panelVisible()) ensureWs();
+    },
     onState: function (st) {
       if (st) handleState(st);
       if (panelVisible()) ensureWs();
     },
     onSessionChange: function () {
       closeWs();
+      clearCanvas();
       isOpen = false;
+      isManual = false;
+      inspectMode = false;
       currentUrl = "";
       currentTitle = "";
       if (addrEl) addrEl.value = "";
+      if (inspectBtnEl) inspectBtnEl.classList.remove("active");
+      if (inspectBoxEl) inspectBoxEl.classList.add("hidden");
+      if (canvasEl) canvasEl.style.cursor = "";
+      hideLoading();
+      renderLogs([]);
+      renderRecent();
       syncViews();
       if (panelVisible()) ensureWs();
     },
