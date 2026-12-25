@@ -20,6 +20,8 @@ M2 待落地：SqliteSaver checkpointer + 权限 interrupt（execute_tools 段�
 
 from __future__ import annotations
 
+import queue
+import threading
 import time
 
 from langgraph.graph import END, START, StateGraph
@@ -27,8 +29,28 @@ from langgraph.graph import END, START, StateGraph
 from agent_graph.state import CHECKPOINT_VERSION, CURSOR_KEYS, TurnGraphState
 
 
+class _EventSink:
+    """节点线程 → 消费者线程的事件通道（FIFO）。
+
+    为什么是队列而不是"节点完成后再排空缓冲"：权限等待会阻塞在节点**内部**
+    （闸门 wait），permission_request / tool_call 事件必须在该节点完成之前就
+    到达前端（权限卡是必须看到的交互件）——按节点粒度转发会让 UI 在等待
+    期间饿死（实测：卡不出现、过程显示"正在思考·0 步"）。队列按 yield 时序
+    实时转发，None 哨兵收尾，异常对象作为队列项转发给消费者重抛。
+    """
+
+    def __init__(self):
+        self.q: queue.Queue = queue.Queue()
+
+    def append(self, ev) -> None:      # 段收集器的写入口（保持 append 形态）
+        self.q.put(ev)
+
+    def close(self) -> None:
+        self.q.put(None)
+
+
 def _collect(agent, gen):
-    """驱动段生成器：事件按序收进收集器，返回段的生成器返回值（动作）。"""
+    """驱动段生成器：事件写入 sink 队列，返回段的生成器返回值（动作）。"""
     ret = None
     try:
         while True:
@@ -137,13 +159,15 @@ def build_turn_graph(agent):
 def run_turn_graph(agent, user_input: str, user_message: dict | None):
     """回合事件流的图入口（Agent._turn_events 调用；yield 事件契约不变）。
 
-    与 legacy _run 的差异只在「谁来驱动段方法」：这里由 LangGraph 按图调度，
-    事件经收集器在每步后按序转发——前端拿到的 (kind, payload) 流与 legacy
-    逐条一致（tests/test_agent_graph_diff.py 对拍保证）。
+    图跑在专用线程（graph.stream 驱动节点），事件经 _EventSink 队列**实时**
+    转发给本生成器的消费者——权限等待阻塞在节点内部时，permission_request
+    / tool_call 已先一步到达前端（按节点粒度缓冲会让 UI 在等待期间饿死，
+    实测教训）。异常经队列转发到消费者线程重抛，语义与 legacy 一致。
     M2 落地点：compile 时挂 SqliteSaver；权限 interrupt 从 tools 段内抛出，
     这里以 Command(resume=decision) 续跑。
     """
-    agent._event_collector = coll = []
+    sink = _EventSink()
+    agent._event_collector = sink
     # 回合级初始化与 legacy 同一段方法：历史/记忆快照/提醒状态/游标一次就位
     agent._turn_usage, agent._turn_metrics = agent._seg_turn_setup(user_input, user_message)
     agent._pending_msg = None
@@ -152,12 +176,21 @@ def run_turn_graph(agent, user_input: str, user_message: dict | None):
     state["route"] = "prepare"
     graph = build_turn_graph(agent)
     config = {"configurable": {"thread_id": agent.ctx.session_id or "turn"}}
-    for _ in graph.stream(state, config=config):
-        for ev in coll:
-            yield ev
-        coll.clear()
-    # 收尾兜底：最后一个节点（wrap_up→END）的事件已在上面的循环里转发；
-    # 这里仅防 stream 提前结束时残留
-    for ev in coll:
-        yield ev
-    coll.clear()
+
+    def _drive():
+        try:
+            for _ in graph.stream(state, config=config):
+                pass  # 事件不经 stream 返回（实时性走队列）
+        except BaseException as exc:      # 段内异常（剧本耗尽/网络错误…）转发给消费者
+            sink.q.put(exc)
+        finally:
+            sink.close()                  # None 哨兵：FIFO 保证在所有事件之后
+
+    threading.Thread(target=_drive, name="agent-graph", daemon=True).start()
+    while True:
+        item = sink.q.get()
+        if item is None:
+            break
+        if isinstance(item, BaseException):
+            raise item
+        yield item
