@@ -3483,8 +3483,11 @@ function updateStatBar() {
   if (tokLabel) tokLabel.textContent = p2.length ? p2.join(" · ") : "—";
 
   // 段3：上下文占用 %（优先 ctx_tokens = /api/context 的上下文容量；
-  // 回落到 _stats.usage 里的 context_tokens）
-  const ctxTok = (u && (u.ctx_tokens || u.context_tokens)) || 0;
+  // 回落到 _stats.usage / usageNow / contextTokens，避免 done 事件不含 context_tokens 时徽标消失）
+  const ctxTok = (u && (u.ctx_tokens || u.context_tokens))
+    || (usageNow && usageNow.context_tokens)
+    || (typeof contextTokens === "number" ? contextTokens : 0)
+    || 0;
   const ctxLabel = $("stat-ctx-label");
   if (ctxLabel) {
     ctxLabel.textContent = ctxTok

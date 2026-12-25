@@ -1655,6 +1655,10 @@ button.m-crumb:hover { background: var(--fill-hover); color: var(--fg); }
 #modal .m-decide { margin-left: auto; }
 .choose-btn { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* 多列表格表头与首列序号禁止折成单字竖排，宽表交由 .md-table-wrap 平滑横向滚动 */
+.bubble.md .md-table th { white-space: nowrap; }
+.bubble.md .md-table td:first-child { white-space: nowrap; }
+
 /* 流式分块容器透传布局盒，且保留已闭合块的段底距（防止命中 .md-p:last-child 被清成 0px），保证流式与定稿段间距 100% 像素级一致 */
 .bubble.md .md-committed,
 .bubble.md .md-block,
