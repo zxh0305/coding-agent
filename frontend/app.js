@@ -889,11 +889,17 @@ function showRailPreview(node, hitEl) {
     const title = railPromptTitle(node.item, idx);
     const reply = railReplySnippet(node.item);
     const hm = railTimeHM(node.item.ts);
+    pop.classList.add("is-clickable");
+    pop.onclick = () => {
+      void jumpToItem(node.item);
+    };
     pop.innerHTML =
       `<div class="rail-pop-title">${esc(title)}</div>` +
       `<div class="rail-pop-reply">${esc(reply)}</div>` +
       `<div class="rail-pop-foot"><span>${node.todayIndex}/${node.todayTotal}</span><span>${esc(hm)}</span></div>`;
   } else {
+    pop.classList.remove("is-clickable");
+    pop.onclick = null;
     const rows = node.items.map((it, i) => {
       const title = railPromptTitle(it, railItems.indexOf(it) + 1);
       const hm = railTimeHM(it.ts);
@@ -902,7 +908,7 @@ function showRailPreview(node, hitEl) {
         `<span class="rp-tm">${esc(hm)}</span></button>`;
     }).join("");
     pop.innerHTML =
-      `<div class="rail-pop-day-head"><span>${esc(node.label)}</span><span>${node.items.length} 轮对话 · 点击直达</span></div>` +
+      `<div class="rail-pop-day-head"><span>${esc(node.label)}</span><span>${node.items.length} 轮对话</span></div>` +
       `<div class="rail-pop-day-list">${rows}</div>`;
     pop.querySelectorAll(".rail-pop-day-btn").forEach((btn) => {
       btn.addEventListener("click", (e) => {

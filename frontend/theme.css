@@ -172,6 +172,7 @@ html[data-theme="warm"] {
   --fill-hover: color-mix(in srgb, var(--canvas-fg) 5.5%, transparent);
   --fill-active: #e6e2d8;
   --panel-hover: color-mix(in srgb, var(--canvas-fg) 4.5%, transparent);
+  --rail-glow: #b4692c;
 }
 
 html[data-theme="dark"] {
@@ -1355,6 +1356,17 @@ dialog header p { font-size: var(--fs-12); color: var(--fg-3); }
   transition: transform 95ms cubic-bezier(.2,.8,.2,1), opacity 120ms ease;
 }
 .rail-pop.visible { opacity: 1; pointer-events: auto; }
+.rail-pop.is-clickable { cursor: pointer; }
+.rail-pop.is-clickable:hover {
+  border-color: color-mix(in srgb, var(--rail-glow, var(--accent)) 65%, transparent);
+  background: color-mix(in srgb, var(--rail-glow, var(--accent)) 4%, var(--panel-c));
+}
+@keyframes rail-arrive-glow {
+  0%   { box-shadow: 0 0 0 1.5px var(--rail-glow, var(--accent)), 0 0 0 0 color-mix(in srgb, var(--rail-glow, var(--accent)) 45%, transparent); }
+  25%  { box-shadow: 0 0 0 1.5px var(--rail-glow, var(--accent)), 0 0 0 5px color-mix(in srgb, var(--rail-glow, var(--accent)) 22%, transparent); }
+  100% { box-shadow: 0 0 0 1.5px transparent, 0 0 0 8px transparent; }
+}
+.rail-hit { animation: rail-arrive-glow 1.15s cubic-bezier(.22, 1, .36, 1) 1 !important; }
 .rail-pop-title {
   font-size: 13px; font-weight: 600; color: var(--fg); line-height: 1.4;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
