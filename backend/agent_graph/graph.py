@@ -1,101 +1,163 @@
-"""回合状态图（P1 LangGraph 迁移 · 骨架 M0 / 节点 M1 / checkpoint+interrupt M2）。
+"""回合状态图（P1 LangGraph 迁移 · M1 节点实现）。
 
-设计文档：docs/langgraph-migration-plan-2026-12.md。四条架构决策在那里，
-这里只落结构：
+设计文档：docs/langgraph-migration-plan-2026-12.md。四条架构决策：
+①循环骨架变图、器官保留——本模块只做调度，节点委托 Agent 的段方法
+（_seg_round_head/_seg_request/_seg_digest/_seg_tools，见 agent.py），
+器官一行不改；②粗粒度节点，内部循环留在段里；③状态面只有游标+路由
+（state.py），大载荷挂 agent 属性；④同步图跑现有回合线程，事件经
+收集器按序转发，事件契约零变化。
 
-  决策一  循环骨架变图、器官保留 —— 本模块只做调度，节点内部委托既有
-          Agent 方法（_consume_stream/_execute_tool_calls/_maybe_compact/
-          _wrap_up_round/_tail_*），agent.py 的器官一行不改；
-  决策二  粗粒度 5 节点，退避重试/溢出恢复等内部循环留在 request 节点里；
-  决策三  状态面见 state.py（游标面进 checkpointer，history 走库重建）；
-  决策四  同步图跑现有回合线程（graph.stream），delta 由节点内同步生成器
-          直推 SessionEvents，provider 层与事件契约零改动。
+节点 → 段的对应：
+    prepare  → _seg_round_head（取消 → wrap_up / 正常 → request）
+    request  → _seg_request（固定 → digest）
+    digest   → _seg_digest（"return"→done / "continue"→prepare / "tools"→tools）
+    tools    → _seg_tools（"continue"→prepare / "break"→wrap_up）
+    wrap_up  → 循环外收尾（取消 → 停止收尾；跑满 → wrap_up_round）→ done
 
-M0 范围：拓扑与节点占位（NotImplementedError），AGENT_ORCHESTRATION=
-langgraph 时由 Agent._turn_events 触发、M1 落地前自动回退 legacy 循环。
+M2 待落地：SqliteSaver checkpointer + 权限 interrupt（execute_tools 段内
+闸门命中 ask 时暂停整图，Command(resume=decision) 续跑）。
 """
 
 from __future__ import annotations
 
+import time
+
 from langgraph.graph import END, START, StateGraph
 
-from agent_graph.state import TurnGraphState
+from agent_graph.state import CHECKPOINT_VERSION, CURSOR_KEYS, TurnGraphState
 
 
-def _require_m1(node: str):
-    raise NotImplementedError(f"agent_graph 节点 {node!r} 未实现（M1 落地）")
+def _collect(agent, gen):
+    """驱动段生成器：事件按序收进收集器，返回段的生成器返回值（动作）。"""
+    ret = None
+    try:
+        while True:
+            ev = next(gen)
+            agent._event_collector.append(ev)
+    except StopIteration as stop:
+        ret = stop.value
+    return ret
 
 
-# ---------------------------------------------------------------------------
-# 节点占位：签名与委托目标在 M1 落地，先钉拓扑
-# ---------------------------------------------------------------------------
-
-def node_prepare(state: TurnGraphState) -> dict:
-    """轮首：_apply_turn_inputs（steer/补充注入）+ 取消检查 + in-loop 压缩判断。"""
-    _require_m1("prepare")
-
-
-def node_request(state: TurnGraphState) -> dict:
-    """组装 messages → 消费 chat_stream（退避重试/溢出恢复/截断恢复的内部
-    循环留在本节点内）；delta 直推事件总线，产出 assistant_msg 进 state。"""
-    _require_m1("request")
+def _sync_in(state: TurnGraphState, agent) -> None:
+    """状态游标 → agent._loop（M1 单次运行里是恒等回写；M2 断点恢复时
+    这一步就是"从 checkpoint 恢复游标"）。"""
+    lp = agent._loop
+    for key in CURSOR_KEYS:
+        if state.get(key) is not None:
+            lp[key] = state[key]
 
 
-def route_after_request(state: TurnGraphState) -> str:
-    """条件边（纯函数）：cancel→stopping；无 tool_calls→answer/feedback；
-    有 tool_calls→tools。legacy while 的 9 个出口逐一勾稽，一个不能少。"""
-    _require_m1("route")
+def _sync_out(agent, route: str) -> dict:
+    """agent._loop → 状态更新（游标面 + 路由）。"""
+    out = {key: agent._loop[key] for key in CURSOR_KEYS}
+    out["checkpoint_version"] = CHECKPOINT_VERSION
+    out["route"] = route
+    return out
 
 
-def node_execute_tools(state: TurnGraphState) -> dict:
-    """_execute_tool_calls（权限闸门 M2 起 interrupt 化）+ _maybe_remind
-    + 软限续轮判断（下一轮 or 交收尾）。入口必须幂等：已完成调用从
-    state.tool_records 读回，防 interrupt 重放导致工具重复执行。"""
-    _require_m1("execute_tools")
+def build_turn_graph(agent):
+    """装配单回合的图（节点闭包绑定本回合的 agent；M2 起在此挂 checkpointer）。"""
 
+    def node_prepare(state: TurnGraphState) -> dict:
+        _sync_in(state, agent)
+        # legacy 循环骨架的轮次自增在图路径由 prepare 节点承担（循环头 = 每次进入 prepare）
+        agent._loop["round_no"] += 1
+        ret = _collect(agent, agent._seg_round_head(
+            agent._loop["round_no"], agent._turn_usage, agent._turn_metrics))
+        return _sync_out(agent, "wrap_up" if ret == "break" else "request")
 
-def route_after_tools(state: TurnGraphState) -> str:
-    """软限续轮 → prepare；无可续 → wrap_up。"""
-    _require_m1("route_after_tools")
+    def node_request(state: TurnGraphState) -> dict:
+        _sync_in(state, agent)
+        assistant_msg = _collect(agent, agent._seg_request(
+            agent._loop["round_no"], agent._turn_usage, agent._turn_metrics))
+        agent._pending_msg = assistant_msg  # 大载荷挂 agent，不进 state（决策三）
+        return _sync_out(agent, "digest")
 
+    def node_digest(state: TurnGraphState) -> dict:
+        _sync_in(state, agent)
+        action = _collect(agent, agent._seg_digest(
+            agent._loop["round_no"], agent._pending_msg, agent._turn_usage, agent._turn_metrics))
+        route = {"return": "done", "continue": "prepare", "tools": "tools"}.get(action, "done")
+        return _sync_out(agent, route)
 
-def node_wrap_up(state: TurnGraphState) -> dict:
-    """_wrap_up_round → _tail_answer（tools=None 的收尾轮）。"""
-    _require_m1("wrap_up")
+    def node_tools(state: TurnGraphState) -> dict:
+        _sync_in(state, agent)
+        action = _collect(agent, agent._seg_tools(
+            agent._loop["round_no"], agent._pending_msg, agent._turn_usage, agent._turn_metrics))
+        return _sync_out(agent, "wrap_up" if action == "break" else "prepare")
 
+    def node_wrap_up(state: TurnGraphState) -> dict:
+        """循环外收尾（与 legacy _run 的循环外段同一套逻辑）：取消 → 停止收尾；
+        跑满 → 注入合成指令 + 收尾轮。终态 done 事件经收集器转发。"""
+        _sync_in(state, agent)
+        usage_total, metrics = agent._turn_usage, agent._turn_metrics
+        if agent.cancel_event.is_set():
+            import logging
+            logging.getLogger("agent").info("生成被用户停止（未在流式阶段截住）")
+            agent._event_collector.append(
+                ("done", {"answer": "（已手动停止）",
+                          "elapsed_s": round(time.time() - metrics["start"], 1),
+                          "usage": usage_total, "cache_hit_rate": metrics["cache_hit_rate"],
+                          "context": metrics["context"],
+                          "context_tokens": metrics["context_tokens"], "stopped": True}))
+            return _sync_out(agent, "done")
+        if agent.completion_policy is not None:
+            agent.completion_policy.exhausted(agent)
+            agent.history.append({"role": "system", "content": agent.completion_policy.summary_text()})
+        if agent.input_controller is not None:
+            while not agent.input_controller.commit():
+                if agent.cancel_event.is_set():
+                    for ev in agent._tail_stopped(None, usage_total, metrics):
+                        agent._event_collector.append(ev)
+                    return _sync_out(agent, "done")
+                for ev in agent._apply_turn_inputs():
+                    agent._event_collector.append(ev)
+        for ev in agent._wrap_up_round(usage_total, metrics, effective_max=agent._loop["soft_limit"]):
+            agent._event_collector.append(ev)
+        return _sync_out(agent, "done")
 
-def node_stopping(state: TurnGraphState) -> dict:
-    """停止收尾：_tail_stopped（半截文字直接作答 + 状态机 CANCELLING→DONE）。"""
-    _require_m1("stopping")
-
-
-def build_graph():
-    """装配五节点回合图（M1 前各节点均为占位）。"""
     g = StateGraph(TurnGraphState)
     g.add_node("prepare", node_prepare)
     g.add_node("request", node_request)
-    g.add_node("tools", node_execute_tools)
+    g.add_node("digest", node_digest)
+    g.add_node("tools", node_tools)
     g.add_node("wrap_up", node_wrap_up)
-    g.add_node("stopping", node_stopping)
     g.add_edge(START, "prepare")
     g.add_edge("prepare", "request")
-    g.add_conditional_edges("request", route_after_request,
-                            {"prepare": "prepare", "tools": "tools",
-                             "wrap_up": "wrap_up", "stopping": "stopping",
-                             "answer": END, "error": END})
-    g.add_conditional_edges("tools", route_after_tools,
-                            {"prepare": "prepare", "wrap_up": "wrap_up",
-                             "stopping": "stopping"})
+    g.add_edge("request", "digest")
+    g.add_conditional_edges("digest", lambda s: s["route"],
+                            {"prepare": "prepare", "tools": "tools", "done": END})
+    g.add_conditional_edges("tools", lambda s: s["route"],
+                            {"prepare": "prepare", "wrap_up": "wrap_up"})
     g.add_edge("wrap_up", END)
-    g.add_edge("stopping", END)
     return g.compile()
 
 
 def run_turn_graph(agent, user_input: str, user_message: dict | None):
     """回合事件流的图入口（Agent._turn_events 调用；yield 事件契约不变）。
 
-    M0：占位——调用即抛 NotImplementedError，由调用方回退 legacy 循环。
-    M1：graph.stream(state, config) 逐条转发节点产出的事件。
-    M2：SqliteSaver checkpointer + 权限 interrupt（Command(resume=decision)）。
+    与 legacy _run 的差异只在「谁来驱动段方法」：这里由 LangGraph 按图调度，
+    事件经收集器在每步后按序转发——前端拿到的 (kind, payload) 流与 legacy
+    逐条一致（tests/test_agent_graph_diff.py 对拍保证）。
+    M2 落地点：compile 时挂 SqliteSaver；权限 interrupt 从 tools 段内抛出，
+    这里以 Command(resume=decision) 续跑。
     """
-    _require_m1("run_turn_graph")
+    agent._event_collector = coll = []
+    # 回合级初始化与 legacy 同一段方法：历史/记忆快照/提醒状态/游标一次就位
+    agent._turn_usage, agent._turn_metrics = agent._seg_turn_setup(user_input, user_message)
+    agent._pending_msg = None
+
+    state: TurnGraphState = {key: agent._loop[key] for key in CURSOR_KEYS}
+    state["route"] = "prepare"
+    graph = build_turn_graph(agent)
+    config = {"configurable": {"thread_id": agent.ctx.session_id or "turn"}}
+    for _ in graph.stream(state, config=config):
+        for ev in coll:
+            yield ev
+        coll.clear()
+    # 收尾兜底：最后一个节点（wrap_up→END）的事件已在上面的循环里转发；
+    # 这里仅防 stream 提前结束时残留
+    for ev in coll:
+        yield ev
+    coll.clear()

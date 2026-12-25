@@ -69,8 +69,8 @@ class TestLanggraphSmoke(unittest.TestCase):
             self.assertEqual(entries, ["gate", "gate"])
 
     def test_agent_graph_topology_compiles(self):
-        from agent_graph.graph import build_graph
-        compiled = build_graph()   # 占位节点只在被调用时抛 NotImplementedError
+        from agent_graph.graph import build_turn_graph
+        compiled = build_turn_graph(agent=None)   # 节点只在被调用时才访问 agent
         self.assertIn("prepare", compiled.get_graph().nodes)
 
     def test_orchestration_mode_default_and_fallback(self):
@@ -89,12 +89,10 @@ class TestLanggraphSmoke(unittest.TestCase):
             else:
                 os.environ["AGENT_ORCHESTRATION"] = old
 
-    def test_turn_events_falls_back_to_legacy_before_m1(self):
-        """AGENT_ORCHESTRATION=langgraph 但图未实现：回退 legacy 循环，事件照常。"""
-        import json
+    def test_turn_events_runs_graph_path_after_m1(self):
+        """AGENT_ORCHESTRATION=langgraph：M1 后图路径真实承载回合（不回退）。"""
         import os
         import tempfile
-        import logging as _logging
         from agent import Agent
 
         class ScriptLLM:
@@ -103,32 +101,26 @@ class TestLanggraphSmoke(unittest.TestCase):
 
             def chat_stream(self, messages, tools=None, cancel=None):
                 self.requests.append(messages)
-                msg = {"role": "assistant", "content": "legacy 收尾"}
+                msg = {"role": "assistant", "content": "graph 收尾"}
                 return iter([("message", msg)])
 
         old = os.environ.pop("AGENT_ORCHESTRATION", None)
         os.environ["AGENT_ORCHESTRATION"] = "langgraph"
-        warns: list[str] = []
-        handler = _logging.Handler()
-        handler.emit = lambda record: warns.append(record.getMessage())
-        _logging.getLogger("agent").addHandler(handler)
-        tmp = tempfile.TemporaryDirectory(prefix="lg_fallback_")
+        tmp = tempfile.TemporaryDirectory(prefix="lg_graph_")
         try:
             agent = Agent(llm=ScriptLLM(), verbose=False, workspace=tmp.name)
             events = list(agent.run("你好"))   # run() 内部经 _turn_events 分发
             kinds = [k for k, _ in events]
-            self.assertIn("done", kinds)
+            self.assertEqual(kinds[0], "round")
+            self.assertEqual(kinds[-1], "done")
             done = [p for k, p in events if k == "done"][-1]
-            self.assertEqual(done["answer"], "legacy 收尾")
-            self.assertTrue(any("回退 legacy" in w for w in warns), "应记录回退告警")
+            self.assertEqual(done["answer"], "graph 收尾")
         finally:
-            _logging.getLogger("agent").removeHandler(handler)
             tmp.cleanup()
             if old is None:
                 os.environ.pop("AGENT_ORCHESTRATION", None)
             else:
                 os.environ["AGENT_ORCHESTRATION"] = old
-        _ = json  # 保持 json 导入被使用（json.dumps 在上面 ScriptLLM 不需要）
 
 
 if __name__ == "__main__":
