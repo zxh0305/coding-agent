@@ -8,9 +8,42 @@
 (function () {
   "use strict";
 
-  function createIntentGuardStore() {
+  var STORAGE_COLLAPSED_KEY = "intentGuardCollapsedV1";
+  var STORAGE_DISMISSED_KEY = "intentGuardDismissedV1";
+  var MAX_PERSISTED_SESSIONS = 120;
+
+  function readStorageMap(storage, key) {
+    var out = new Map();
+    if (!storage) return out;
+    try {
+      var raw = storage.getItem(key);
+      if (!raw) return out;
+      var obj = JSON.parse(raw);
+      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+        Object.keys(obj).forEach(function (k) { out.set(k, obj[k]); });
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  function writeStorageMap(storage, key, map) {
+    if (!storage) return;
+    try {
+      var entries = Array.from(map.entries());
+      if (entries.length > MAX_PERSISTED_SESSIONS) {
+        entries = entries.slice(entries.length - MAX_PERSISTED_SESSIONS);
+      }
+      var obj = {};
+      entries.forEach(function (pair) { obj[pair[0]] = pair[1]; });
+      storage.setItem(key, JSON.stringify(obj));
+    } catch (_) {}
+  }
+
+  function createIntentGuardStore(storage) {
+    var storeStorage = storage || (typeof localStorage !== "undefined" ? localStorage : null);
     var bySession = new Map();     // sid -> intent_status object
-    var dismissed = new Map();     // sid -> drift_reason string dismissed by user
+    var dismissed = readStorageMap(storeStorage, STORAGE_DISMISSED_KEY);  // sid -> drift_reason
+    var collapsed = readStorageMap(storeStorage, STORAGE_COLLAPSED_KEY);  // sid -> boolean
     var activeSid = null;
 
     function setSession(sid, initialState) {
@@ -29,7 +62,10 @@
       var next = Object.assign({}, prev, evt, { session_id: sid });
       // 如果偏航原因变了或恢复对齐，清除该会话旧的忽略标记
       if (next.status !== "drift" || next.drift_reason !== dismissed.get(sid)) {
-        if (next.status !== "drift") dismissed.delete(sid);
+        if (next.status !== "drift" && dismissed.has(sid)) {
+          dismissed.delete(sid);
+          writeStorageMap(storeStorage, STORAGE_DISMISSED_KEY, dismissed);
+        }
       }
       bySession.set(sid, next);
       return sid === activeSid ? getActiveState() : null;
@@ -38,22 +74,43 @@
     function dismissActive() {
       if (!activeSid) return null;
       var st = bySession.get(activeSid);
-      if (st && st.drift_reason) dismissed.set(activeSid, st.drift_reason);
+      if (st && st.drift_reason) {
+        dismissed.set(activeSid, st.drift_reason);
+        writeStorageMap(storeStorage, STORAGE_DISMISSED_KEY, dismissed);
+      }
       return getActiveState();
+    }
+
+    function setCollapsed(val) {
+      if (!activeSid) return;
+      collapsed.set(activeSid, Boolean(val));
+      writeStorageMap(storeStorage, STORAGE_COLLAPSED_KEY, collapsed);
+    }
+
+    function getCollapsed() {
+      if (!activeSid || !collapsed.has(activeSid)) return null;
+      return Boolean(collapsed.get(activeSid));
     }
 
     function getActiveState() {
       if (!activeSid) return null;
       var st = bySession.get(activeSid);
       if (!st) return null;
-      var isDrift = st.status === "drift" && dismissed.get(activeSid) !== st.drift_reason;
-      return Object.assign({}, st, { effectiveStatus: isDrift ? "drift" : "aligned" });
+      // 回合结束后不再持续偏航提醒（running === false 时静默归位，不再弹橙色告警）
+      var isRunning = st.running !== false;
+      var isDrift = isRunning && st.status === "drift" && dismissed.get(activeSid) !== st.drift_reason;
+      return Object.assign({}, st, {
+        effectiveStatus: isDrift ? "drift" : "aligned",
+        userCollapsed: getCollapsed(),
+      });
     }
 
     return {
       setSession: setSession,
       onEvent: onEvent,
       dismissActive: dismissActive,
+      setCollapsed: setCollapsed,
+      getCollapsed: getCollapsed,
       getActiveState: getActiveState,
       getActiveSid: function () { return activeSid; },
     };
@@ -66,7 +123,6 @@
 
   var store = createIntentGuardStore();
   var steerHandler = null;
-  var userCollapsed = false;
   var autoCompact = false;
   var slotEl = null;
   var cardEl = null;
@@ -119,11 +175,11 @@
     pillEl = slotEl.querySelector(".intent-pill");
 
     slotEl.querySelector(".intent-close").addEventListener("click", function () {
-      userCollapsed = true;
+      store.setCollapsed(true);
       render();
     });
     pillEl.addEventListener("click", function () {
-      userCollapsed = false;
+      store.setCollapsed(false);
       render();
     });
     slotEl.querySelector(".intent-ignore-btn").addEventListener("click", function () {
@@ -165,7 +221,13 @@
     slotEl.classList.remove("hidden");
 
     var isDrift = st.effectiveStatus === "drift";
-    var showPill = userCollapsed || autoCompact;
+    var isRunning = st.running !== false;
+    // 记住每个会话上次的展开/收起状态：
+    // - 用户显式关过（true）→ 保持收起为胶囊；
+    // - 用户显式展开过（false）→ 保持展开（窄屏/侧栏打开仍礼让）；
+    // - 从未操作过（null）→ 回合结束后自动收起为安静胶囊，不再一直弹窗提醒。
+    var savedCollapsed = st.userCollapsed;
+    var showPill = autoCompact || (savedCollapsed === null ? !isRunning : savedCollapsed);
 
     cardEl.classList.toggle("hidden", showPill);
     cardEl.classList.toggle("is-drift", isDrift);

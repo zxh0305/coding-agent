@@ -362,7 +362,10 @@ let saveDraft = null, restoreDraft = null, drafts_api = null;
 let applyPlaceholder = null;     // 由 device_mode.js 提供（见 wireExtractedModules）
 let DRAFT_NEW = "__new__";       // 新任务占位 id，语义与 drafts.js 一致
 
+let _modulesWired = false;
 function wireExtractedModules() {
+  if (_modulesWired) return;
+  _modulesWired = true;
   // 顺序：设备模式（只读 DOM）→ 草稿（绑输入框）→ 气泡动作条（绑会话 ID 按钮）。
   // 三者互不依赖，顺序只决定谁先挂监听，不改行为。任何一步失败只影响自己的功能：
   // 装不上气泡动作条不该连带草稿失效（反过来也一样）。
@@ -385,6 +388,23 @@ function wireExtractedModules() {
       SidebarPrefs, SessionListModel,
       onRowClick: (sid) => switchSession(sid),
       onNewTaskInGroup: (workspace) => newTask(workspace),
+      onMoveSession: async (sid, workspacePath, label) => {
+        const w = await api("/api/workspace", {
+          method: "POST",
+          body: JSON.stringify({ path: workspacePath, session_id: sid }),
+        });
+        if (sid === currentSession) {
+          wsCustom = true;
+          confirmedWorkspace = w.path;
+          setWsLabel(w.path);
+          renderWsChip();
+          refreshGitChip();
+          loadPermMode();
+          window.DatabaseWorkbench?.projectChanged();
+        }
+        toast(`已移至项目 ${label}`);
+        return w;
+      },
       onDeleteSession: (sid) => doDeleteSession(sid),
       onArchiveSession: (sid) => doArchiveSession(sid),
       onLoadError: (message) => console.warn("[session-list] 拉取失败：" + message),
@@ -5850,6 +5870,7 @@ document.addEventListener("click", (e) => {
 
 // ---------- 启动 ----------
 function boot() {  // 登录成功（或刷新后 token 仍有效）后的页面初始化；切用户时先清现场
+  wireExtractedModules();   // 幂等兜底：防 /api/auth/me 比 DOMContentLoaded 先返回导致 sessionList 为 null
   closePicker();
   currentSession = null;
   setComposerArchived(false);
@@ -5895,7 +5916,11 @@ function boot() {  // 登录成功（或刷新后 token 仍有效）后的页面
   } catch {
     return;   // 失效：api() 已把登录层弹出来
   }
-  boot();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => boot(), { once: true });
+  } else {
+    boot();
+  }
 })();
 refreshCtx();
 

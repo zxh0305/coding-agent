@@ -20,6 +20,7 @@ function createSessionList(deps) {
     SidebarPrefs,
     onRowClick,          // (sid) => void         切会话
     onNewTaskInGroup,    // (workspace) => void   组头「＋」
+    onMoveSession,       // async (sid, workspacePath, label) => void  跨项目拖放会话
     onDeleteSession,     // async (sid) => void   删除（缓存已乐观移除）
     onArchiveSession,    // async (sid) => void   归档
     onLoadError,         // (message) => void     列表拉取失败
@@ -47,6 +48,10 @@ function createSessionList(deps) {
   let groupDragMoved = false;
   let taskDragId = null;       // 正在拖动的任务 id
   let taskDragMoved = false;
+  let pointerDrag = null;      // Pointer Events 拖动态（5px 阈值，替代原生 HTML5 DnD）
+  let suppressClickUntil = 0;  // 刚结束拖动后吞掉浏览器补发的 click
+  let dropLineEl = null;       // 2px 带圆点插入线（挂在 document.body）
+  let dragGhostEl = null;      // 跟手悬浮胶囊（挂在 document.body）
   let pendingSessionList = null;  // 拖动期间到达的新列表：松手后再换上
   let autoScrollStep = 0;      // 边缘自动滚动速度（px/帧），0 = 不滚
   let autoScrollFrame = 0;     // 正在跑的 rAF 句柄
@@ -67,7 +72,7 @@ function createSessionList(deps) {
     if (saved) prefs = saved;
   }
 
-  const isDragging = () => taskDragId !== null || groupDragId !== null;
+  const isDragging = () => Boolean(pointerDrag && pointerDrag.active) || taskDragId !== null || groupDragId !== null;
 
   // ---------------- 拉取 ----------------
   async function load() {
@@ -312,6 +317,7 @@ function createSessionList(deps) {
     // 信息没丢，只是从"常驻占一屏"改成"想知道再看"。
     li.title = s.preview ? `${s.title || "新任务"}\n${cleanPreview(s.preview)}` : (s.title || "");
     li.addEventListener("click", () => {
+      if (Date.now() < suppressClickUntil) return;
       confirmingDelete = null;
       confirmingArchive = null;
       onRowClick(s.id);
@@ -321,28 +327,22 @@ function createSessionList(deps) {
   }
 
   function makeTaskDraggable(li, s, groupKey) {
-    // 行本身不可拖：拖动源只给行首的 ⠿ 抓手（见文件里的拖动说明）
-    // 过滤生效期间不挂抓手：可见行已不与真实顺序一一对应，此时拖出的
-    // 顺序不可信（松手会把过滤后的 DOM 顺序当成真实顺序落盘）。
-    if (filterText) return;
+    // 去掉行首 ⠿ 抓手图标：整行按住移动 >=5px 即起拖（点击不误触），过滤生效期间禁拖。
     li.dataset.sid = s.id;
     li.dataset.gkey = groupKey;
-    const grip = document.createElement("span");
-    grip.className = "t-grip";
-    setIcon(grip, "grip-vertical", 12, "⠿");
-    grip.title = "拖动调整顺序";
-    grip.setAttribute("aria-hidden", "true");
-    grip.draggable = true;
-    grip.addEventListener("dragstart", (e) => {
-      if (groupDragId !== null) { e.preventDefault(); return; }   // 两条拖动通道互斥
-      taskDragId = s.id;
-      taskDragMoved = false;
-      li.classList.add("dragging");
-      e.stopPropagation();   // 不让 dragstart 冒泡到组头
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("text/plain", `s:${s.id}`);  // 只用于让 Firefox 起拖
+    if (groupKey !== UNGROUPED_KEY) li.classList.add("in-group");
+    if (filterText) return;
+    li.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest("button, input")) return;
+      startPointerDrag(e, {
+        kind: "task",
+        sid: s.id,
+        gkey: groupKey,
+        label: s.title || "新任务",
+        sourceEl: li,
+      });
     });
-    li.prepend(grip);
   }
 
   // 列表拉取失败时的一行提示：点一下立刻重试（比等 8 秒轮询快）。用 role/tabIndex
@@ -410,45 +410,34 @@ function createSessionList(deps) {
       text.append(caret, iconEl, name, countEl);
       text.title = `${label} · ${count} 个任务 · 点击${collapsed ? "展开" : "折叠"}`;
       text.addEventListener("click", () => {
+        if (Date.now() < suppressClickUntil) return;
         collapsed ? collapsedGroups.delete(key) : collapsedGroups.add(key);
         saveCollapsedGroups();
         render();
       });
-      // 拖动文件夹：整行按住即可拖（不再显示 ⠿ 抓手；点一下折叠仍是点击，不移动不会起拖）。
-      // 拖动中按指针在目标文件夹的上/下半区插到它之前/之后，松手后落盘顺序。
-      // "其他"是兜底分组，不是项目，不参与排序。过滤生效期间不挂抓手（同任务行）。
-      head.title = key === UNGROUPED_KEY ? "没有归属项目的任务" : "点名称展开/折叠；按住整行拖动可调整文件夹顺序";
+      // 拖动文件夹：Pointer Events 整行按住移动 >=5px 起拖（点一下折叠仍是点击）；
+      // 拖动中自动折起子项，按整组包围盒算 2px 插入线，松手落盘顺序。
+      // "其他"是兜底分组，不是项目，不参与排序。过滤生效期间禁拖。
+      head.title = key === UNGROUPED_KEY ? "没有归属项目的任务" : "点击展开/折叠；按住拖动可调整文件夹顺序";
       head.dataset.gkey = key;
-      const grip = document.createElement("span");
-      grip.className = "gh-grip";
-      setIcon(grip, "grip-vertical", 12, "⠿");
-      grip.setAttribute("aria-hidden", "true");
+      const gRef = groups.get(key);
+      if (gRef && gRef.items[0] && gRef.items[0].workspace) {
+        head.dataset.workspace = gRef.items[0].workspace;
+      }
       if (key !== UNGROUPED_KEY && !kw) {
         head.classList.add("draggable");
-        head.draggable = true;   // 整行是拖动源（抓手不显示，按住文件夹行即可拖）
-        head.addEventListener("dragstart", (e) => {
-          if (e.target.closest(".gh-add")) { e.preventDefault(); return; }   // 从「＋」上起拖没意义
-          if (taskDragId !== null) { e.preventDefault(); return; }   // 两条拖动通道互斥
-          groupDragId = key;
-          groupDragMoved = false;
-          head.classList.add("dragging");
-          e.stopPropagation();
-          e.dataTransfer.effectAllowed = "move";
-          e.dataTransfer.setData("text/plain", `g:${key}`);  // 只用于让 Firefox 起拖
+        head.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0) return;
+          if (e.target.closest(".gh-add")) return;
+          startPointerDrag(e, {
+            kind: "group",
+            gkey: key,
+            label,
+            count,
+            sourceEl: head,
+          });
         });
       }
-      head.addEventListener("dragover", (e) => {
-        if (groupDragId === null) return;
-        e.preventDefault();
-        e.stopPropagation();   // 文件夹拖动归组头处理：列表层不再按任务落点算一次
-        e.dataTransfer.dropEffect = "move";
-        if (groupDragId === key) return;
-        const r = head.getBoundingClientRect();
-        // 上半区插到本组之前，下半区插到本组之后（与"拖动文件夹"的直觉一致）
-        groupDragMoved = true;
-        placeGroupLocally(ul, groupDragId, key, e.clientY >= r.top + r.height / 2);
-      });
-      if (!kw) head.appendChild(grip);
       head.appendChild(text);
       // 项目组头部「＋」：新建一个直接绑定该项目的任务（首条消息建会话时原子绑定）
       if (key !== "__other__") {
@@ -500,46 +489,24 @@ function createSessionList(deps) {
     ul.appendChild(tail);
   }
 
-  // ---------------- 拖动 ----------------
-  // 拖动文件夹时把该组（组头 + 它的任务行）整体挪到目标组之前/之后。先用
-  // DocumentFragment 把整组从原位置"整段摘下"（一次插入即整组移除，不会出现
-  // "组头走了、任务行还留在原处"的半截状态），再一次性插到落点。
-  function placeGroupLocally(ul, movingKey, targetKey, after = false) {
-    const heads = [...ul.querySelectorAll(":scope > .group-head[data-gkey]")];
-    const from = heads.find(h => h.dataset.gkey === movingKey);
-    const to = heads.find(h => h.dataset.gkey === targetKey);
-    if (!from || !to || from === to) return;
-    const rows = [];
-    // 先用 nextElementSibling 把整段行收齐再动 DOM：移动后前后指针都会变
-    for (let el = from.nextElementSibling; el && !el.classList.contains("group-head"); el = el.nextElementSibling) {
-      rows.push(el);
+  // ---------------- Pointer Events 拖动（5px 阈值 + 悬浮胶囊 + 插入线） ----------------
+  function ensureDragOverlays() {
+    if (!dropLineEl) {
+      dropLineEl = document.createElement("div");
+      dropLineEl.className = "sidebar-drop-line";
+      dropLineEl.setAttribute("aria-hidden", "true");
+      document.body.appendChild(dropLineEl);
     }
-    // 落点：插到目标组之前 / 之后（最后一段行之后，没有行就是组头之后）
-    let ref = to;
-    if (after) {
-      ref = to.nextElementSibling;
-      while (ref && !ref.classList.contains("group-head")) ref = ref.nextElementSibling;
-    }
-    const fragment = document.createDocumentFragment();
-    fragment.append(from, ...rows);
-    ul.insertBefore(fragment, ref);
-  }
-
-  // 文件夹顺序以 DOM 为准落盘：把每个组头后面的任务行归到该组名下（拖动只改了
-  // 位置，没改数据），"其他"/平铺区属于此前最近的那个项目组。
-  function orderGroupsFromDom(ul) {
-    let current = UNGROUPED_KEY;
-    for (const el of ul.children) {
-      if (el.classList.contains("group-head") && el.dataset.gkey) current = el.dataset.gkey;
-      else if (el.classList.contains("task") && el.dataset.sid && el.dataset.gkey !== current) {
-        el.dataset.gkey = current;
-      }
+    if (!dragGhostEl) {
+      dragGhostEl = document.createElement("div");
+      dragGhostEl.className = "sidebar-drag-ghost";
+      dragGhostEl.setAttribute("aria-hidden", "true");
+      document.body.appendChild(dragGhostEl);
     }
   }
 
-  let dropHintNow = null;   // 当前显示的落点提示（el + class）
-  function clearTaskDropHint() {
-    dropHintNow = null;
+  function clearPointerHints() {
+    if (dropLineEl) dropLineEl.style.display = "none";
     const ul = $("task-list");
     if (!ul) return;
     for (const el of ul.querySelectorAll(".drop-before, .drop-after, .drop-into")) {
@@ -547,81 +514,305 @@ function createSessionList(deps) {
     }
   }
 
-  function showOnly(el, cls) {
-    if (dropHintNow && dropHintNow.el === el && dropHintNow.cls === cls) return;
-    clearTaskDropHint();
-    dropHintNow = el ? { el, cls } : null;
-    if (el) el.classList.add(cls);
+  function setGhostContent(kind, label, badgeText = "") {
+    if (!dragGhostEl) return;
+    dragGhostEl.innerHTML = "";
+    if (kind === "group") {
+      const ico = document.createElement("span");
+      ico.className = "sdg-ico";
+      setIcon(ico, "folder", 14, "📁");
+      dragGhostEl.appendChild(ico);
+    }
+    const text = document.createElement("span");
+    text.className = "sdg-label";
+    text.textContent = label;
+    dragGhostEl.appendChild(text);
+    if (badgeText) {
+      const badge = document.createElement("span");
+      badge.className = "sdg-badge";
+      badge.textContent = badgeText;
+      dragGhostEl.appendChild(badge);
+    }
   }
 
-  // 把「源行 + 落点」换算成目标文件夹的完整任务顺序（纯逻辑在 session_list_model.js）。
-  function computeTaskOrder(rows, sourceInGroup, sid, target) {
-    return SessionListModel.computeTaskOrder(rows, sourceInGroup, sid, target);
-  }
-
-  function insertTaskRow(ul, source, target) {
-    if (!source || !target) return;
-    const parent = target.li.parentNode;
-    if (!parent) return;
-    if (target.pos === "before" || target.pos === "after") {
-      const items = [...ul.querySelectorAll(`.task[data-gkey="${cssEsc(target.gkey)}"]`)];
-      const order = computeTaskOrder(items.map(r => r.dataset.sid), source.dataset.gkey === target.gkey,
-        source.dataset.sid, target);
-      if (order === null) return;   // 落在原处：不动
-      const at = order.indexOf(source.dataset.sid);
-      const prevId = at > 0 ? order[at - 1] : null;
-      const prevRow = prevId === null ? null : items.find(r => r.dataset.sid === prevId);
-      let ref;
-      if (prevRow) ref = prevRow.nextSibling;   // 跟在上一行后面
-      else {
-        const head = ul.querySelector(`:scope > .group-head[data-gkey="${cssEsc(target.gkey)}"]`);
-        if (!head) return;
-        ref = head.nextSibling;                 // 空文件夹：跟在组头后面
+  function groupBlocksFromDom(ul) {
+    const heads = [...ul.querySelectorAll(":scope > .group-head[data-gkey]")];
+    return heads.map((head) => {
+      const rows = [];
+      for (let el = head.nextElementSibling; el && !el.classList.contains("group-head"); el = el.nextElementSibling) {
+        if (el.classList.contains("task") && el.dataset.sid && !el.classList.contains("is-group-hidden")) {
+          rows.push(el);
+        }
       }
-      if (ref === source) return;               // 已经在位
-      source.dataset.gkey = target.gkey;
-      parent.insertBefore(source, ref);         // 目标行与源行同一父节点：插到它前面即落在槽位
+      const hr = head.getBoundingClientRect();
+      let bottom = hr.bottom;
+      if (rows.length) bottom = rows[rows.length - 1].getBoundingClientRect().bottom;
+      const nameEl = head.querySelector(".gh-name");
+      return {
+        head,
+        gkey: head.dataset.gkey,
+        workspace: head.dataset.workspace || "",
+        label: nameEl ? nameEl.textContent : head.dataset.gkey,
+        rows,
+        top: hr.top,
+        bottom,
+        left: hr.left,
+        width: hr.width,
+      };
+    });
+  }
+
+  function updatePointerAutoScroll(ul, clientY) {
+    const r = ul.getBoundingClientRect();
+    const edge = 36;
+    const next = clientY < r.top + edge ? -10 : clientY > r.bottom - edge ? 10 : 0;
+    if (next === autoScrollStep && autoScrollFrame) return;
+    autoScrollStep = next;
+    if (autoScrollStep && !autoScrollFrame) {
+      const step = () => {
+        autoScrollFrame = 0;
+        if (!pointerDrag || !pointerDrag.active || autoScrollStep === 0) return;
+        ul.scrollTop += autoScrollStep;
+        autoScrollFrame = requestAnimationFrame(step);
+      };
+      autoScrollFrame = requestAnimationFrame(step);
+    }
+  }
+
+  function startPointerDrag(e, info) {
+    if (pointerDrag) cancelPointerDrag();
+    pointerDrag = {
+      ...info,
+      startX: e.clientX,
+      startY: e.clientY,
+      active: false,
+      target: null,
+    };
+    window.addEventListener("pointermove", onPointerDragMove);
+    window.addEventListener("pointerup", onPointerDragUp);
+    window.addEventListener("pointercancel", onPointerDragCancel);
+    window.addEventListener("keydown", onPointerDragKeyDown);
+  }
+
+  function onPointerDragKeyDown(e) {
+    if (e.key === "Escape" && pointerDrag) {
+      e.preventDefault();
+      cancelPointerDrag();
+    }
+  }
+
+  function onPointerDragMove(e) {
+    const d = pointerDrag;
+    if (!d) return;
+    const ul = $("task-list");
+    if (!ul) { cancelPointerDrag(); return; }
+
+    if (!d.active) {
+      if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 5) return;
+      d.active = true;
+      if (d.kind === "group") groupDragId = d.gkey;
+      else taskDragId = d.sid;
+      ensureDragOverlays();
+      document.body.classList.add("sidebar-dragging");
+      d.sourceEl.classList.add("dragging");
+      // 拖文件夹时自动折起子项，穿行长列表不卡顿
+      if (d.kind === "group") {
+        for (let el = d.sourceEl.nextElementSibling; el && !el.classList.contains("group-head"); el = el.nextElementSibling) {
+          if (el.classList.contains("task")) el.classList.add("is-group-hidden");
+        }
+        setGhostContent("group", d.label, `${d.count} 项`);
+      } else {
+        setGhostContent("task", d.label);
+      }
+      dragGhostEl.style.display = "flex";
+    }
+
+    e.preventDefault();
+    dragGhostEl.style.transform = `translate3d(${e.clientX + 12}px, ${e.clientY - 14}px, 0)`;
+    updatePointerAutoScroll(ul, e.clientY);
+    computePointerDropTarget(ul, e.clientX, e.clientY);
+  }
+
+  function computePointerDropTarget(ul, cx, cy) {
+    const d = pointerDrag;
+    clearPointerHints();
+    d.target = null;
+
+    const listRect = ul.getBoundingClientRect();
+    if (cx < listRect.left - 48 || cx > listRect.right + 48) {
+      if (d.kind === "task") setGhostContent("task", d.label);
       return;
     }
-    // 落在组头 / 末尾落点：接到该文件夹末尾
-    const head = ul.querySelector(`:scope > .group-head[data-gkey="${cssEsc(target.gkey)}"]`);
-    if (!head) return;
-    let last = head;
-    for (let el = head.nextElementSibling; el && !el.classList.contains("group-head"); el = el.nextElementSibling) {
-      if (el.classList.contains("task")) last = el;
+
+    const blocks = groupBlocksFromDom(ul);
+
+    if (d.kind === "group") {
+      // 仅在可排序的项目文件夹之间落位（"其他"固定垫底，不越过它）
+      const sortable = blocks.filter((b) => b.gkey !== UNGROUPED_KEY);
+      if (!sortable.length) return;
+      let hit = null;
+      for (let i = 0; i < sortable.length; i++) {
+        const b = sortable[i];
+        const mid = b.top + (b.bottom - b.top) / 2;
+        if (cy < mid) {
+          hit = { index: i, y: b.top - 1, left: b.left + 4, width: b.width - 8 };
+          break;
+        }
+      }
+      if (!hit) {
+        const last = sortable[sortable.length - 1];
+        hit = { index: sortable.length, y: last.bottom + 1, left: last.left + 4, width: last.width - 8 };
+      }
+      d.target = { type: "group-index", index: hit.index, keys: sortable.map((b) => b.gkey) };
+      dropLineEl.style.left = `${hit.left}px`;
+      dropLineEl.style.width = `${hit.width}px`;
+      dropLineEl.style.top = `${hit.y}px`;
+      dropLineEl.style.display = "block";
+      return;
     }
-    if (last === source) return;
-    source.dataset.gkey = target.gkey;
-    parent.insertBefore(source, last.nextSibling);
+
+    // 拖动会话：先定位命中的文件夹块
+    const hitBlock = blocks.find((b) => cy >= b.top - 2 && cy <= b.bottom + 2);
+    if (hitBlock && hitBlock.gkey !== d.gkey) {
+      // 跨项目拖放：目标必须是拥有真实 workspace 路径的项目组
+      if (hitBlock.gkey !== UNGROUPED_KEY && hitBlock.workspace) {
+        hitBlock.head.classList.add("drop-into");
+        setGhostContent("task", d.label, `→ ${hitBlock.label}`);
+        d.target = {
+          type: "task-cross",
+          targetGkey: hitBlock.gkey,
+          targetWorkspace: hitBlock.workspace,
+          targetLabel: hitBlock.label,
+        };
+      } else {
+        setGhostContent("task", d.label);
+      }
+      return;
+    }
+
+    // 同组内排序：按同组任务行中线算 2px 插入线
+    setGhostContent("task", d.label);
+    const sameRows = hitBlock
+      ? hitBlock.rows
+      : [...ul.querySelectorAll(`.task[data-sid][data-gkey="${cssEsc(d.gkey)}"]`)];
+    if (!sameRows.length) return;
+    let best = null;
+    for (let i = 0; i < sameRows.length; i++) {
+      const r = sameRows[i].getBoundingClientRect();
+      if (cy < r.top + r.height / 2) {
+        best = { index: i, y: r.top - 1, left: r.left + 12, width: r.width - 20 };
+        break;
+      }
+    }
+    if (!best) {
+      const last = sameRows[sameRows.length - 1].getBoundingClientRect();
+      best = { index: sameRows.length, y: last.bottom + 1, left: last.left + 12, width: last.width - 20 };
+    }
+    d.target = {
+      type: "task-index",
+      gkey: d.gkey,
+      index: best.index,
+      rowIds: sameRows.map((r) => r.dataset.sid),
+    };
+    dropLineEl.style.left = `${best.left}px`;
+    dropLineEl.style.width = `${best.width}px`;
+    dropLineEl.style.top = `${best.y}px`;
+    dropLineEl.style.display = "block";
   }
 
-  // 按指针位置算出落点：{ li, pos: "before"|"after"|"into", gkey }。
-  // 这里只负责"量几何"（真实布局只能从 DOM 拿），判定规则在
-  // session_list_model.js 的 dropTarget（可按任意几何单测）。
-  function taskDropTarget(ul, clientY) {
-    if (!ul) return null;
-    const rows = [];
-    for (const li of ul.querySelectorAll(".task[data-sid]")) {
-      const r = li.getBoundingClientRect();
-      rows.push({ li, sid: li.dataset.sid, gkey: li.dataset.gkey, top: r.top, height: r.height });
-    }
-    const heads = [...ul.querySelectorAll(":scope > .group-head[data-gkey]")].map((head) => {
-      const r = head.getBoundingClientRect();
-      return { li: head, gkey: head.dataset.gkey, top: r.top, bottom: r.bottom };
-    });
-    const tailEl = ul.querySelector(":scope > .list-tail");
-    const tail = tailEl ? { li: tailEl, gkey: tailEl.dataset.gkey } : null;
-    const hit = SessionListModel.dropTarget({ rows, heads, tail, clientY });
-    return hit && { li: hit.row?.li || hit.head?.li || hit.tail?.li, pos: hit.pos, gkey: hit.gkey };
+  function applyIntraGroupReorder(gkey, sid, rowIds, toIndex) {
+    const fromIdx = rowIds.indexOf(sid);
+    if (fromIdx < 0) return false;
+    let insertAt = toIndex;
+    if (insertAt > fromIdx) insertAt -= 1;
+    if (insertAt === fromIdx) return false;
+    const nextIds = rowIds.filter((id) => id !== sid);
+    nextIds.splice(insertAt, 0, sid);
+    // 按新顺序就地回填 cache 中属于该组的条目，保持组内自定义排序在当前会话中生效
+    const byId = new Map(cache.map((s) => [s.id, s]));
+    const slotSet = new Set(rowIds);
+    let cursor = 0;
+    cache = cache.map((s) => (slotSet.has(s.id) ? byId.get(nextIds[cursor++]) : s));
+    return true;
   }
 
-  // 拖动收尾（document 上只挂一次）：清状态、换上新列表、按需重画一次。
-  // 任何路径（松手、拖到窗口外、列表被外部原因重建）都走这里，标志位不会漏清。
-  function finishDrag() {
-    if (!isDragging()) return;
-    const ul = $("task-list");
-    const movedTask = taskDragMoved;
-    const movedGroup = groupDragMoved;
+  async function commitCrossProjectMove(sid, targetWorkspace, targetLabel, targetGkey) {
+    if (!onMoveSession) return;
+    const item = cache.find((s) => s.id === sid);
+    if (!item) return;
+    const prevWorkspace = item.workspace;
+    // 乐观更新 + 展开目标项目文件夹
+    item.workspace = targetWorkspace;
+    if (collapsedGroups.has(targetGkey)) {
+      collapsedGroups.delete(targetGkey);
+      saveCollapsedGroups();
+    }
+    render();
+    try {
+      await onMoveSession(sid, targetWorkspace, targetLabel);
+    } catch (err) {
+      item.workspace = prevWorkspace;
+      render();
+      toast("移动失败：" + ((err && err.message) || "未知错误"), "error");
+    }
+  }
+
+  function onPointerDragUp() {
+    const d = pointerDrag;
+    if (!d) return;
+    const wasActive = d.active;
+    const target = d.target;
+    teardownPointerDrag();
+    if (!wasActive) return;
+
+    suppressClickUntil = Date.now() + 220;
+    let needRender = false;
+    if (d.kind === "group" && target && target.type === "group-index") {
+      const keys = [...target.keys];
+      const fromIdx = keys.indexOf(d.gkey);
+      if (fromIdx >= 0) {
+        let toIdx = target.index;
+        if (toIdx > fromIdx) toIdx -= 1;
+        if (toIdx !== fromIdx) {
+          const [moved] = keys.splice(fromIdx, 1);
+          keys.splice(toIdx, 0, moved);
+          saveGroupOrder(keys);
+          needRender = true;
+        }
+      }
+    } else if (d.kind === "task" && target) {
+      if (target.type === "task-index") {
+        if (applyIntraGroupReorder(target.gkey, d.sid, target.rowIds, target.index)) {
+          needRender = true;
+        }
+      } else if (target.type === "task-cross") {
+        void commitCrossProjectMove(d.sid, target.targetWorkspace, target.targetLabel, target.targetGkey);
+      }
+    }
+
+    const latest = pendingSessionList;
+    pendingSessionList = null;
+    if (latest) { cache = latest; needRender = true; }
+    if (needRender) render();
+  }
+
+  function onPointerDragCancel() {
+    cancelPointerDrag();
+  }
+
+  function cancelPointerDrag() {
+    const wasActive = Boolean(pointerDrag && pointerDrag.active);
+    teardownPointerDrag();
+    if (wasActive) {
+      suppressClickUntil = Date.now() + 180;
+      const latest = pendingSessionList;
+      pendingSessionList = null;
+      if (latest) { cache = latest; render(); }
+    }
+  }
+
+  function teardownPointerDrag() {
+    pointerDrag = null;
     taskDragId = null;
     groupDragId = null;
     taskDragMoved = false;
@@ -629,74 +820,22 @@ function createSessionList(deps) {
     autoScrollStep = 0;
     cancelAnimationFrame(autoScrollFrame);
     autoScrollFrame = 0;
+    window.removeEventListener("pointermove", onPointerDragMove);
+    window.removeEventListener("pointerup", onPointerDragUp);
+    window.removeEventListener("pointercancel", onPointerDragCancel);
+    window.removeEventListener("keydown", onPointerDragKeyDown);
+    document.body.classList.remove("sidebar-dragging");
+    if (dragGhostEl) dragGhostEl.style.display = "none";
+    clearPointerHints();
+    const ul = $("task-list");
     if (ul) {
       for (const el of ul.querySelectorAll(".dragging")) el.classList.remove("dragging");
-      if (movedGroup) {
-        orderGroupsFromDom(ul);
-        saveGroupOrder([...ul.querySelectorAll(":scope > .group-head[data-gkey]")].map(h => h.dataset.gkey));
-      }
+      for (const el of ul.querySelectorAll(".is-group-hidden")) el.classList.remove("is-group-hidden");
     }
-    clearTaskDropHint();
-    const latest = pendingSessionList;
-    pendingSessionList = null;
-    if (latest) cache = latest;
-    if (movedTask || movedGroup || latest) render();
   }
 
-  // 任务列表的两条拖动通道，都在列表层统一接线（行是每次重画新建的，挂在行上的
-  // 监听不承担"算落点"的职责）：
-  //   1. 拖动行里的任务 → 按指针坐标在任务行之间落位（含跨文件夹）；
-  //   2. 拖动文件夹 → 在组头之间落位，松手后保存文件夹顺序。
   function initDrag() {
-    const ul = $("task-list");
-    if (!ul) return;
-    ul.addEventListener("dragover", (e) => {
-      if (taskDragId === null) return;   // 文件夹拖动由各自的组头处理（组头会 stopPropagation）
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-      const source = ul.querySelector(`.task[data-sid="${cssEsc(taskDragId)}"]`);
-      const nowGroup = source ? source.dataset.gkey : null;
-      const target = taskDropTarget(ul, e.clientY);
-      if (!target) { clearTaskDropHint(); return; }
-      // 跨文件夹：只在目标文件夹上高亮，不画行间插入线——任务不属于那个项目，
-      // 松手后列表按真实归属重画即归位（任务归属由"工作区"决定，拖动不改数据）。
-      if (target.gkey !== nowGroup) {
-        const marker = target.pos === "into"
-          ? target.li
-          : (ul.querySelector(`:scope > .group-head[data-gkey="${cssEsc(target.gkey)}"]`) || target.li);
-        showOnly(marker, "drop-into");
-        return;
-      }
-      if (target.pos === "into") { showOnly(target.li, "drop-into"); return; }
-      showOnly(target.li, target.pos === "before" ? "drop-before" : "drop-after");
-      taskDragMoved = true;
-      insertTaskRow(ul, source, target);
-    });
-    // 拖到列表上下边缘时自动滚动：列表很长时，否则最后一屏的任务永远拽不到上面
-    ul.addEventListener("dragover", (e) => {
-      if (!isDragging()) return;
-      const r = ul.getBoundingClientRect();
-      const edge = 36;
-      const next = e.clientY < r.top + edge ? -10 : e.clientY > r.bottom - edge ? 10 : 0;
-      if (next === autoScrollStep && autoScrollFrame) return;
-      autoScrollStep = next;
-      if (autoScrollStep && !autoScrollFrame) autoScrollFrame = requestAnimationFrame(stepAutoScroll);
-    });
-    const stepAutoScroll = () => {
-      autoScrollFrame = 0;
-      if (!isDragging() || autoScrollStep === 0) return;   // 指针离开边缘即停
-      ul.scrollTop += autoScrollStep;
-      autoScrollFrame = requestAnimationFrame(stepAutoScroll);
-    };
-    // 拖出列表：清掉插入线（dropEffect 变成 none，松手即取消）
-    ul.addEventListener("dragleave", (e) => {
-      if (taskDragId === null) return;
-      if (!e.relatedTarget || !ul.contains(e.relatedTarget)) clearTaskDropHint();
-    });
-    // 松手/拖出窗口都走同一条收尾路径；挂在 document 捕获阶段，拖动源被搬走也不丢
-    document.addEventListener("dragend", finishDrag, true);
-    document.addEventListener("drop", finishDrag, true);
-    ul.addEventListener("drop", (e) => e.preventDefault());
+    // Pointer Events 在行/组头渲染时按需绑定，这里保留入口兼容既有调用方
   }
 
   // ---------------- 过滤框 ----------------

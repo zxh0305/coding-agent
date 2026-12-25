@@ -42,3 +42,32 @@ test("intent_guard: 忽略偏航仅作用于当前会话，且切到新任务时
   store.setSession(null, null);
   assert.equal(store.getActiveState(), null);
 });
+
+test("intent_guard: 回合结束后不再持续偏航提醒，且按会话记住展开/收起与忽略状态", () => {
+  const mem = new Map();
+  const fakeStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+  };
+  const s1 = createIntentGuardStore(fakeStorage);
+  s1.setSession("sess-1", { goal: "分析提交", status: "drift", drift_reason: "调研过宽", running: false });
+  // 回合已结束（running: false）→ 不再持续偏航提醒
+  assert.equal(s1.getActiveState().effectiveStatus, "aligned");
+  assert.equal(s1.getActiveState().userCollapsed, null);
+
+  // 用户手动关闭（收起）并忽略
+  s1.setCollapsed(true);
+  s1.dismissActive();
+  assert.equal(s1.getActiveState().userCollapsed, true);
+
+  // 模拟页面刷新/重新打开该会话：从 storage 恢复上次的关闭与忽略状态
+  const s2 = createIntentGuardStore(fakeStorage);
+  s2.setSession("sess-1", { goal: "分析提交", status: "drift", drift_reason: "调研过宽", running: true });
+  assert.equal(s2.getActiveState().userCollapsed, true);
+  assert.equal(s2.getActiveState().effectiveStatus, "aligned");
+
+  // 别的会话不受影响
+  s2.setSession("sess-2", { goal: "另一任务", status: "drift", drift_reason: "其他原因", running: true });
+  assert.equal(s2.getActiveState().userCollapsed, null);
+  assert.equal(s2.getActiveState().effectiveStatus, "drift");
+});

@@ -342,19 +342,51 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
 .group-head .gh-name { letter-spacing: 0; }
 .group-head .gh-count { color: var(--fg-4); font-weight: 500; }
 .group-head .gh-grip { display: none; }   /* 不显示抓手：按住整行即可拖动 */
-.group-head.draggable { cursor: grab; }
-.group-head.draggable.dragging { cursor: grabbing; }
+.group-head.draggable { cursor: pointer; }
+.group-head.draggable.dragging { cursor: grabbing; opacity: .32; }
 .group-head .gh-add { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; opacity: 0; }
 .group-head:hover .gh-add { opacity: .8; }
 .group-head .gh-add .ico { width: 14px; height: 14px; }
-.group-head.drop-into { background: var(--fill-active); box-shadow: inset 0 0 0 1px var(--accent-line); }
+.group-head.drop-into { background: var(--fill-active); color: var(--fg); box-shadow: inset 0 0 0 1.5px var(--accent); }
 
-/* 任务行：单行、13px、时间右对齐；选中靠底色与字重，不画彩色描边 */
+/* 任务行：单行、13px、时间右对齐；无 ⠿ 前缀抓手、无左侧引导线；选中靠底色与字重 */
 .task {
-  height: 34px; padding: 0 6px 0 8px; margin-bottom: 1px; gap: 6px;
+  height: 34px; padding: 0 6px 0 12px; margin-bottom: 1px; gap: 6px;
   border: 1px solid transparent; border-radius: var(--r-md);
   font-size: var(--fs-13); color: var(--fg-2);
   transition: background var(--dur-fast), color var(--dur-fast);
+}
+.task.in-group { padding-left: 24px; }
+.task.dragging { opacity: .32; }
+.task.is-group-hidden { display: none !important; }
+.t-grip { display: none !important; }
+
+/* Pointer Events 拖动浮层：2px 带圆点插入线 + 跟手悬浮胶囊 */
+body.sidebar-dragging { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+.sidebar-drop-line {
+  position: fixed; height: 2px; background: var(--accent);
+  border-radius: 999px; pointer-events: none; z-index: 90; display: none;
+  transition: top 70ms cubic-bezier(.2, .8, .2, 1);
+}
+.sidebar-drop-line::before {
+  content: ""; position: absolute; left: -3px; top: -3px;
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--accent); box-shadow: 0 0 0 2px var(--sidebar, var(--canvas));
+}
+.sidebar-drag-ghost {
+  position: fixed; top: 0; left: 0; pointer-events: none; z-index: 100; display: none;
+  align-items: center; gap: 6px; max-width: 260px; padding: 6px 10px;
+  border-radius: var(--r-md); border: 1px solid var(--accent);
+  background: var(--panel-c, var(--canvas)); color: var(--fg);
+  font-size: var(--fs-12); font-weight: 500;
+  box-shadow: 0 10px 26px -6px rgba(0, 0, 0, .24), 0 2px 6px rgba(0, 0, 0, .08);
+  will-change: transform;
+}
+.sidebar-drag-ghost .sdg-ico { display: inline-flex; color: var(--fg-3); flex: 0 0 auto; }
+.sidebar-drag-ghost .sdg-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.sidebar-drag-ghost .sdg-badge {
+  flex: 0 0 auto; font-size: 11px; color: var(--accent);
+  padding: 1px 6px; border-radius: 999px; background: var(--fill-active);
 }
 .task:hover { background: var(--fill-hover); color: var(--fg); }
 .task.active { background: var(--fill-active); border-color: transparent; color: var(--fg); }
@@ -366,9 +398,6 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
 .t-time { font-size: var(--fs-11); color: var(--fg-4); margin-left: auto; padding-left: 6px; }
 .t-state { font-size: var(--fs-11); }
 .t-state.running { color: var(--accent); }
-.t-grip { display: inline-flex; align-items: center; justify-content: center; width: 12px; opacity: 0; color: var(--fg-4); transition: opacity var(--dur-fast); }
-.t-grip .ico { width: 12px; height: 12px; }
-.task:hover .t-grip { opacity: .7; }
 .task:hover .t-time { opacity: 0; }               /* 悬停时时间让位给操作钮 */
 .task .t-time { transition: opacity var(--dur-fast); }
 .t-del {
