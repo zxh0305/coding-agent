@@ -621,6 +621,8 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
 .trace > summary:hover { background: var(--fill-hover); color: var(--fg); }
 .trace[open] > summary { color: var(--fg-2); }
 .trace.running > summary { color: var(--fg-2); }
+.trace > summary .trace-doing { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trace > summary .trace-meta { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* 过程窗：左侧细轨 + 透明底，不再是灰卡片 */
 .proc-line {

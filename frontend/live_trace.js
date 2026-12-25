@@ -228,10 +228,27 @@ function createLiveTrace(deps) {
     });
     traceLast = picked.last; traceLastAt = picked.lastAt;
     const sum = traceEl.querySelector("summary");
-    const next = g('TraceStatus').summaryLine({ doing: picked.doing, elapsedSec: (Date.now() - traceStart()) / 1000, steps });
-    // 只在文案真的变化时才写 DOM：100ms 定时轮询若每次都覆盖 textContent，
-    // 会反复销毁重建文本节点，造成 hover 与文字渲染的轻微闪烁。
-    if (sum && sum.textContent !== next) sum.textContent = next;
+    if (!sum) return;
+    // 拆分做两枚独立子节点（doing 动作前缀 + meta 计时/步数）：
+    // 每秒计时跳动只改 .trace-meta，绝不销毁重建 .trace-doing 文本节点，
+    // 配合 tabular-nums 彻底消除前半句「命令 …」每秒闪烁与微抖。
+    let doingEl = sum.querySelector(".trace-doing");
+    let metaEl = sum.querySelector(".trace-meta");
+    if (!doingEl || !metaEl) {
+      doingEl = document.createElement("span");
+      doingEl.className = "trace-doing";
+      metaEl = document.createElement("span");
+      metaEl.className = "trace-meta";
+      sum.replaceChildren(doingEl, metaEl);
+    }
+    const doingText = picked.doing ? `${picked.doing} · ` : "";
+    const metaText = g('TraceStatus').summaryLine({
+      doing: "",
+      elapsedSec: (Date.now() - traceStart()) / 1000,
+      steps,
+    });
+    if (doingEl.textContent !== doingText) doingEl.textContent = doingText;
+    if (metaEl.textContent !== metaText) metaEl.textContent = metaText;
   }
 
   // 【过程监视窗】：思考流 + 工具行 + 子代理卡共居的【一个】内滚框。它是整个
