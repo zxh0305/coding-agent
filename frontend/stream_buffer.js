@@ -15,23 +15,32 @@
 function createStreamBuffer(deps = {}) {
   const schedule = deps.schedule || ((fn) => requestAnimationFrame(fn));
   const onFlush = deps.onFlush || (() => flush());
+  // smooth=true 时启用 60fps 自适应匀帧吐字：把上游 LLM 每 150~300ms 一次的块状突发
+  // 拆成每帧（16ms）平滑出字，队列越长自动加速追赶，永不落后且绝不拆断代理对/中文。
+  const smooth = Boolean(deps.smooth);
+  const smoothDivisor = Number(deps.smoothDivisor) > 0 ? Number(deps.smoothDivisor) : 5;
   // 回答按 mid 分桶（同一时刻可能有多段回答在流），推理/说明走单桶。
   let answers = new Map();      // mid -> 待刷文本
   let thinking = "";            // 推理增量
   let scheduled = false;
+
+  function ensureScheduled() {
+    if (scheduled) return;
+    scheduled = true;
+    schedule(() => { scheduled = false; onFlush(); });
+  }
 
   /** 追加一段增量。到达即攒，不立刻写 DOM；首次到达才排一帧。 */
   function push(kind, mid, text) {
     if (!text) return;
     if (kind === "answer") answers.set(mid, (answers.get(mid) || "") + text);
     else thinking += text;
-    if (scheduled) return;
-    scheduled = true;
-    schedule(() => { scheduled = false; onFlush(); });
+    ensureScheduled();
   }
 
   /**
-   * 取走当前攒下的内容并清空。返回 `{ answers: [[mid, text], ...], thinking }`。
+   * 取走本帧要渲染的内容。smooth=false 时一次性取空；smooth=true 时对 answer
+   * 做自适应匀帧切片，剩余部分自动排到下一帧（60fps 丝滑出字）。
    * 空缓冲返回 null（调用方据此跳过 DOM 写入）。
    * @param {(mid: string, text: string) => void} [onAnswer] 逐段回调（按插入顺序）
    * @param {(text: string) => void} [onThinking]
@@ -39,11 +48,32 @@ function createStreamBuffer(deps = {}) {
   function flush(onAnswer, onThinking) {
     const hasContent = answers.size > 0 || thinking !== "";
     if (!hasContent) return null;
-    const snapshot = { answers: [...answers.entries()], thinking };
-    if (onAnswer) for (const [mid, text] of snapshot.answers) onAnswer(mid, text);
-    if (onThinking && thinking) onThinking(thinking);
-    answers = new Map();
+
+    let emittedAnswers = [];
+    const nextAnswers = new Map();
+    for (const [mid, text] of answers.entries()) {
+      if (!smooth) {
+        emittedAnswers.push([mid, text]);
+      } else {
+        const chars = Array.from(text);
+        const step = chars.length <= 2 ? chars.length : Math.max(2, Math.ceil(chars.length / smoothDivisor));
+        const head = chars.slice(0, step).join("");
+        const rest = chars.slice(step).join("");
+        if (head) emittedAnswers.push([mid, head]);
+        if (rest) nextAnswers.set(mid, rest);
+      }
+    }
+
+    const emittedThinking = thinking;
+    answers = nextAnswers;
     thinking = "";
+
+    const snapshot = { answers: emittedAnswers, thinking: emittedThinking };
+    if (onAnswer) for (const [mid, text] of emittedAnswers) onAnswer(mid, text);
+    if (onThinking && emittedThinking) onThinking(emittedThinking);
+
+    // 仍有剩余字符未吐完时，自动排下一帧继续 60fps 平滑释放
+    if (answers.size > 0) ensureScheduled();
     return snapshot;
   }
 

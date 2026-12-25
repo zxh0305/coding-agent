@@ -3822,7 +3822,7 @@ function nextTurnStart(fromNode) {
 // 重排，把主线程切碎——生成期间整个页面都会变迟钝。合帧与"丢弃未刷增量"的
 // 语义在 stream_buffer.js（有单测）；这里只负责把取出的增量写进 DOM。原因与做法见该文件头：三个模块级变量 + 四处手写 clear() 的写法
 // 曾让"done 之后 rAF 晚到、把旧增量追加到权威回答后面"这类 bug 只能靠翻日志找。
-const streamBuffer = createStreamBuffer({ onFlush: () => flushStreamBuffers() });
+const streamBuffer = createStreamBuffer({ smooth: true, onFlush: () => flushStreamBuffers() });
 let pendingThinkText = "";   // 本次帧里取出的推理文本（下面的贴底逻辑用它判断）
 let lastLiveMdAt = 0;        // 流式 Markdown 渲染节流时间戳（ms）
 let thinkStartedAt = 0;      // 本轮思考开始时间戳（用于「思考 · 持续了 N 秒」）

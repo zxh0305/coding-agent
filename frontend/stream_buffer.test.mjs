@@ -103,3 +103,21 @@ test("pending: 反映是否有未刷内容", () => {
   s.runAll();
   assert.equal(buf.pending, false);
 });
+
+test("smooth: 开启 60fps 匀帧吐字后，大块突发会分多帧平滑释放且完整无损（含中文与 emoji）", () => {
+  const s = manualScheduler();
+  const frames = [];
+  const buf = createStreamBuffer({
+    smooth: true,
+    schedule: s.schedule,
+    onFlush: () => {
+      buf.flush((_mid, chunk) => frames.push(chunk));
+    },
+  });
+  const text = "这是一段上游突发返回的中文流式回复内容🚀，应当平滑分多帧吐出而绝不截断。";
+  buf.push("answer", "m1", text);
+  let guard = 0;
+  while (s.queued > 0 && guard++ < 50) s.runAll();
+  assert.ok(frames.length >= 4, `应分多帧平滑释放，实际仅 ${frames.length} 帧`);
+  assert.equal(frames.join(""), text, "拼接结果必须与原文逐字一致（零截断）");
+});
