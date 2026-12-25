@@ -4,18 +4,18 @@
 
 一个跑在本机的 AI 编程助手：你在网页里用自然语言提任务，它在指定的本地文件夹里读代码、改文件、跑命令，并把执行过程实时展示给你看。
 
-后端纯 Python 标准库（不用任何 Web 框架），前端原生 HTML/CSS/JS（无构建步骤），核心服务使用标准库，默认依赖包含 MySQL 驱动。前后端分离，数据全部落在本机。
+后端运行时为 FastAPI/uvicorn（第一层传输改造后），回合编排基于 **LangGraph 状态图 + SqliteSaver 检查点**（进程崩溃/重启后进行中的回合自动续跑）；工具与提示词层保持自研。前端原生 HTML/CSS/JS（无构建步骤）。前后端分离，数据全部落在本机。
 
 ```
- 浏览器 frontend/                        后端 backend/
-┌──────────────────┐        ┌─────────────────────────┐      ┌──────────────┐
-│ 任务列表（多会话） │        │  app.py (API)           │      │   LLM API    │
-│ 执行过程时间线     │ ◀────▶ │  多会话 Agent + 工具循环  │◀────▶│ OpenAI 兼容  │
-│ 上下文容量/模型/   │  SSE   │  agent.py · code_tools  │      │ / Anthropic  │
-│ 工作区切换        │  JSON  │                         │      └──────────────┘
-└──────────────────┘        └─────────────────────────┘
-                                          │
-                                   workspace/  ← Agent 的工作区（可切换）
+ 浏览器 frontend/                     后端 backend/
+┌──────────────────┐      ┌──────────────────────────────┐      ┌──────────────┐
+│ 任务列表（多会话） │      │ FastAPI 运行时 (server/)      │      │   LLM API    │
+│ 执行过程时间线     │◀───▶ │ LangGraph 回合编排(agent_graph)│◀────▶│ OpenAI 兼容  │
+│ 上下文容量/模型/   │ SSE  │ 段方法 + 工具循环 (agent.py)   │      │ / Anthropic  │
+│ 工作区切换        │      │ 权限闸门 · 压缩 · 记忆 · 技能   │      └──────────────┘
+└──────────────────┘      └──────────────────────────────┘
+                                         │
+                                  workspace/  ← Agent 的工作区（可切换）
 ```
 
 ---
@@ -69,10 +69,14 @@ python3 backend/cli.py "37*89+100 等于多少"  # 单次提问
 └──────────────────────────────────────────────────────────────┘
         │ POST 命令（提交输入）        ▲ SSE 事件流（过程事件）
         ▼                             │
-┌─ 后端 backend/ ──────────────────────────────────────────────┐
-│  app.py         HTTP 路由 / 会话锁 / 后台回合线程 / 静态托管    │
+┌─ 后端 backend/ ─────────────────────────────────────────────┐
+│  server/        FastAPI/uvicorn 运行时（原生 async SSE +      │
+│                 LegacyShim 适配层 + 热路径原生路由 + 流式 shim）│
+│  routes/        API 路由 mixin（会话/聊天/权限/实验/记忆…）     │
+│  agent_graph/   ★ LangGraph 回合编排（五节点图 + SqliteSaver   │
+│                 检查点 + 崩溃续跑 + 双模式开关）                │
+│  agent.py       ★ 回合循环段方法（图节点委托的唯一真相源）       │
 │  events.py      每会话事件总线（seq + 环形缓冲 + 补发计划）      │
-│  agent.py       ★ Agent 核心循环（run() 生成器）               │
 │  tools.py       工具注册表 + 统一执行器（错误兜成信封）          │
 │  code_tools.py  ★ coding 工具集（读写 / patch / grep / bash）   │
 │  doc_tools.py   文档工具（写会话文档，供右侧面板查看）           │
@@ -82,6 +86,8 @@ python3 backend/cli.py "37*89+100 等于多少"  # 单次提问
 │  memory.py      持久记忆（索引 / 正文分离 + 轮末自动提取）       │
 │  system_prompt.py  系统提示词（人格 + 工作守则 + 工具纪律）      │
 │  db.py          SQLite 存储层                                 │
+│  services/      会话服务层（回合 runner / 输入队列 / 压缩…）    │
+│  contracts/     事件契约（前后端共同schema的唯一真相源）        │
 │  logger.py      日志（按天切分 / 自动清理）                     │
 │  ui.py          终端彩色输出（CLI 用）                         │
 └──────────────────────────────────────────────────────────────┘
@@ -94,19 +100,30 @@ python3 backend/cli.py "37*89+100 等于多少"  # 单次提问
 
 1. **提交**：前端 `POST /api/sessions`（新任务）或 `POST /api/sessions/<id>/messages`（已有任务），**立即返回** `{session_id, nonce}`，不等待执行结果。
 2. **排队**：回合在后台线程执行，同一会话一把锁——同一任务的多次提交**自然串行排队**，不同任务**并行**互不干扰。
-3. **执行**：`agent.py` 的核心循环 `run()` 是一个**生成器**，边跑边产出事件（模型思考、工具调用、工具结果、回答分片、用量统计）。
+3. **执行**：回合编排默认走 **LangGraph 状态图**（`agent_graph/`）——五节点图（prepare/request/digest/tools/wrap_up）委托 `agent.py` 的段方法推进轮次，事件边跑边产出（模型思考、工具调用、工具结果、回答分片、用量统计）；每条节点边界把循环游标写入 **SqliteSaver 检查点**，进程崩溃/重启后进行中的回合**自动从断点续跑**。设 `AGENT_ORCHESTRATION=legacy` 可回退到手写循环（保留一个版本周期的回退开关）。
 4. **推送**：所有过程事件经 `events.py` 的每会话事件总线统一分配 `seq`、写入环形缓冲，再由常驻 SSE 连接 `GET /api/sessions/<id>/events` 推给前端。
 5. **收尾**：回合结束发 `done` / `turn_end`；回答完整落盘 SQLite；视条件触发上下文压缩与记忆提取。
 
 ### 3.3 命令与事件解耦（关键设计）
 
-**POST 只入队、立即返回；过程事件全部走常驻 SSE 通道**——这是整套实时体验的地基：
+**POST 只入队、立即返回；过程事件全部走常驻 SSE 通道**——这是整套实时体验的地基（图路径下事件同样按 yield 时序经 FIFO 队列实时转发，权限等待期间确认卡照常出现）：
 
 - 前端用一条 `EventSource` 常驻连接，浏览器断线会自动重连并携带 `Last-Event-ID`；前端另在 `localStorage` 记每会话最近 `seq`，刷新后用 `?since=` 补发，**接上正在进行的回合**。
 - 后端环形缓冲（500 条）补发缺口，缺口过大则发 `resync` 让前端全量刷新；每 15 秒发 `: ping` 心跳防代理掐连接。
 - 回答分片（delta）按消息 `mid` 归并进同一气泡，不产生"多条回答"的视觉噪音。
 
-### 3.4 一轮工具调用期间，消息历史长什么样
+### 3.4 运行时开关与回退
+
+两轮大架构改造各留一个"一键回旧"的保险丝，默认走新路径：
+
+| 环境变量 | 切换什么 | 默认 |
+|---|---|---|
+| `AGENT_ORCHESTRATION` | 回合编排：`langgraph`（状态图 + 检查点续跑）/ `legacy`（手写循环） | langgraph |
+| `AGENT_TRANSPORT` | 传输层：FastAPI/uvicorn 主运行时 / 旧 ThreadingHTTPServer 环回代理 | fastapi |
+
+两个 legacy 开关都是**验收后的观察期保险丝**：保留一个版本周期（30 天无回退使用）后按退出标准移除。
+
+### 3.5 一轮工具调用期间，消息历史长什么样
 
 问 `工作区里有哪些文件` 后，`agent.history` 依次变为：
 
@@ -151,7 +168,7 @@ python3 backend/cli.py "37*89+100 等于多少"  # 单次提问
 - `deny` 拒绝，原因以工具结果回填给模型（模型据此改道，绝不静默失败）；
 - `ask` 暂停回合，经 SSE 弹确认卡片请用户决定。
 
-判定次序 **deny > ask > allow**（最严者胜）。前端工具栏的三种模式（只读 / 确认 / 完全访问）映射到这套规则。规则来源两级：代码内置默认 + 用户规则（存 `settings` 表，按工作区隔离）。
+判定次序 **deny > ask > allow**（最严者胜）。前端工具栏的四种模式映射到这套规则：**只读**（写文件与执行命令每步确认）、**受限**（`run_bash` 走白名单——查看/搜索/git 只读自动放行，名单外先确认）、**确认**（日常操作自动放行，删除/推送等高危先确认）、**完全访问**（全部放行）。规则来源两级：代码内置默认 + 用户规则（存 `settings` 表，按工作区隔离）。
 
 > 安全坦白：这是「防误操作 + 强制人工确认」的闸门，**不是沙箱**。`run_bash` 拿到的是真实 shell，工作区只是 `cwd` 不是牢笼；真正要铁桶就上 Docker。
 
@@ -321,9 +338,12 @@ python3 backend/cli.py "37*89+100 等于多少"  # 单次提问
 ```
 coding-agent/
 ├── backend/          # 后端源码平铺，tests/ 与 manual/ 分类收纳
-│   ├── app.py        # Web 服务：API 路由 + SSE 事件流 + 静态托管（纯标准库）
+│   ├── app.py        # legacy 装配入口（API mixin 装配 + 服务钩子）
+│   ├── server/       # ★ FastAPI/uvicorn 主运行时（原生 async SSE、LegacyShim 适配、热路径原生路由、流式 shim）
+│   ├── routes/       # API 路由 mixin（sessions/chat/permissions/experiments/memory…）
+│   ├── agent_graph/  # ★ LangGraph 回合编排（五节点图 + SqliteSaver 检查点 + 崩溃续跑 + 双模式开关）
+│   ├── agent.py      # ★ 回合循环段方法（图节点委托的唯一真相源）
 │   ├── cli.py        # 命令行版入口
-│   ├── agent.py      # ★ Agent 核心循环
 │   ├── code_tools.py # ★ coding 工具集：工作区 + 读写/patch/grep/bash
 │   ├── browser_tools.py # 可操作 Chromium 窗口：接管/交回/页面读取/按键/视觉分析（可选依赖 playwright）
 │   ├── attachment_tools.py # 会话附件：按需分页读取用户上传的文本/代码
@@ -332,14 +352,16 @@ coding-agent/
 │   ├── git_tools.py  # Git 只读查询（前端提交记录浮窗）
 │   ├── llm_client.py # LLM 客户端（OpenAI 兼容 + Anthropic）+ .env 读写
 │   ├── tools.py      # 工具注册与统一执行器
+│   ├── services/     # 会话服务层（回合 runner / 输入队列 / 模型解析 / 消息组包…）
+│   ├── contracts/    # 事件契约（EVENTS 表：事件名→必填/可选字段）
 │   ├── db.py         # SQLite 存储层（data/agent_data.db，超大正文外置）
 │   ├── events.py     # 每会话事件总线（SSE 常驻事件流 + 断线补发）
 │   ├── memory.py     # 持久记忆（<workspace>/.agent-memory/，索引/正文分离）
 │   ├── system_prompt.py # ★ 系统提示词（末尾 import 拼接记忆契约）
-│   ├── permissions.py   # 最小权限闸门（allow/deny/ask 三态规则）
+│   ├── permissions.py   # 最小权限闸门（allow/deny/ask 三态规则 + 四种模式）
 │   ├── logger.py     # 日志配置（data/logs/，按天切分，自动清理）
 │   ├── ui.py         # 终端彩色输出（CLI 用）
-│   ├── tests/        # 单元测试（cd backend && python3 -m unittest discover -s tests -t .）
+│   ├── tests/        # 单元测试（仓库根：.venv/bin/python -m pytest backend/tests/）
 │   └── manual/       # 真机手测脚本 + 迁移演练 + 冒烟脚本（node backend/manual/smoke_*.js）
 ├── frontend/
 │   ├── index.html    # 页面结构：任务列表 + 对话区 + 文档栏 + 各种浮窗
@@ -349,8 +371,10 @@ coding-agent/
 │   ├── mode.js       # 权限模式切换
 │   ├── *.test.mjs    # 前端单元测试（node --test，Node 原生 runner，零依赖）
 │   └── vendor/       # 第三方库本地副本（marked、DOMPurify、highlight.js）
+├── web/              # React 19 实验前端（构建产物挂 /v2，未达 100% 对等不替代 frontend/）
 ├── data/             # 全部运行时数据（不进 git）
 │   ├── agent_data.db # SQLite 数据库：任务、消息历史、供应商与模型配置
+│   ├── checkpoints/  # LangGraph SqliteSaver 检查点（崩溃续跑游标）
 │   ├── artifacts/    # 超大消息正文的外置 JSON
 │   ├── attachments/  # 会话附件（按会话 id 隔离）
 │   ├── browser-profiles/ # 内置浏览器的独立 profile（带登录态）
@@ -383,8 +407,8 @@ coding-agent/
 ## 十二、开发
 
 ```bash
-# 后端单元测试（纯标准库零依赖）
-cd backend && python3 -m unittest discover -s tests -t .
+# 后端单元测试（pytest，仓库根直跑；含双模式对拍/检查点续跑/热路径 legacy diff）
+.venv/bin/python -m pytest backend/tests/
 
 # 前端单元测试（Node 原生 runner，零依赖；CI 同款命令，glob 自动纳入新文件）
 node --test frontend/*.test.mjs
@@ -400,7 +424,8 @@ cd backend/manual
 要扩展本项目，常见的三个入手点：
 
 - **加工具**：在 `code_tools.py` 照抄三段式（实现 → schema → 注册表）。
-- **改 agent 行为**：改 `backend/system_prompt.py`（人格与工作守则集中于此）。
+- **改 agent 行为**：改 `backend/system_prompt.py`（人格与工作守则集中于此）；
+  改**回合推进逻辑**则改 `agent.py` 的段方法——legacy 与 LangGraph 图两条路径共用同一份实现。
 - **接新协议**：在 `llm_client.py` 的 `create_client` 工厂加一个适配器分支。
 
 ---
