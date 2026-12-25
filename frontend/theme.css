@@ -707,10 +707,15 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
   font-size: var(--fs-12); font-weight: 500; color: var(--fg-3);
   background: transparent; border: 1px solid var(--line); border-radius: var(--r-full);
 }
+.changes[open] {
+  width: 100%; padding: 8px 12px 10px;
+  border-radius: var(--r-md); background: var(--panel-c);
+}
 .changes:hover { color: var(--fg); border-color: var(--line-2); }
 .changes.has-failures { color: var(--danger); border-color: var(--danger-line); }
 .changes summary::before { margin-right: 5px; }
 .changes-diff { border-radius: var(--r-md); font-size: var(--fs-12); }
+.changes[open] .changes-diff { margin: 8px 0 0; }
 .trace-nested > summary { font-size: var(--fs-13); font-weight: 500; color: var(--fg-3); }
 .trace-nested > summary::before { margin-right: 6px; }
 

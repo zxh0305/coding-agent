@@ -863,15 +863,48 @@ async function loadWindowAround(ord) {
 function insertHistoryBefore(messages) {
   if (!messages.length) return;
   const frag = document.createDocumentFragment();
-  for (const m of messages) {
-    if (m.mid) historyMids.add(m.mid);
-    frag.appendChild(historyNode(m));
-    frag.appendChild(changesNode(m));
-  }
+  appendHistoryMessages(messages, frag);
   const btn = $("load-older");
   const prevHeight = chatEl.scrollHeight, prevTop = chatEl.scrollTop;
   if (btn) btn.after(frag); else chatEl.insertBefore(frag, chatEl.children[1] || null);
   chatEl.scrollTop = prevTop + (chatEl.scrollHeight - prevHeight);
+}
+
+// 按回合尾落位历史消息：后端把 m.changes / m.assessment 挂在【用户消息】上，
+// 但 UI 上「本回合改动」应跟在回答和统计行之后（与实时路径一致），而不是压在过程卡上方。
+function appendHistoryMessages(messages, frag, { skipExisting = false } = {}) {
+  let pendingChanges = null;
+  const flushChanges = () => {
+    if (!pendingChanges) return;
+    frag.appendChild(pendingChanges);
+    pendingChanges = null;
+  };
+  for (const m of messages) {
+    if (m.role === "user" && !m._supplement_of) flushChanges();
+    if (m.mid) {
+      historyMids.add(m.mid);  // 事件流补发去重的比对基准
+      // 避免切会话/新任务竞态下重复追加已在 #chat 中的同一条用户消息与过程卡
+      if (skipExisting && chatEl.querySelector(`[data-mid="${CSS.escape(m.mid)}"]`)) {
+        continue;
+      }
+    }
+    if (m._runningTrace && m.mid && chatEl.querySelector(`[data-turn-mid="${CSS.escape(m.mid)}"], [data-livetrace="${CSS.escape(m.mid)}"]`)) {
+      delete m._runningTrace;
+    }
+    try {
+      frag.appendChild(historyNode(m));
+      const ch = changesNode(m);
+      if (m.role === "user" && ch.childNodes.length) {
+        flushChanges();
+        pendingChanges = ch;
+      } else {
+        frag.appendChild(ch);
+      }
+    } catch (e) {
+      console.error("单条历史消息渲染失败，已跳过", m && m.mid, e);
+    }
+  }
+  flushChanges();
 }
 
 // 拉取最新的全量用户提问索引（回合结束后调用：本轮提问此刻才落库）。
@@ -1130,27 +1163,7 @@ async function loadHistoryPage() {
     }
     hideWelcome();
     recordCompletedHistory(data.messages);
-    for (const m of data.messages) {
-      if (m.mid) {
-        historyMids.add(m.mid);  // 事件流补发去重的比对基准
-        // 避免切会话/新任务竞态下重复追加已在 #chat 中的同一条用户消息与过程卡
-        if (initialLoad && chatEl.querySelector(`[data-mid="${CSS.escape(m.mid)}"]`)) {
-          continue;
-        }
-      }
-      if (m._runningTrace && m.mid && chatEl.querySelector(`[data-turn-mid="${CSS.escape(m.mid)}"], [data-livetrace="${CSS.escape(m.mid)}"]`)) {
-        delete m._runningTrace;
-      }
-      // 逐条隔离：单条消息渲染异常（脏数据）不应连累其后整批消息不渲染——
-      // 过去的写法是一条抛异常就中断整个循环，用户看到「一片空白 + 红条」，
-      // 其余本来完好的消息全部丢失。
-      try {
-        frag.appendChild(historyNode(m));
-        frag.appendChild(changesNode(m));  // 本回合改动（附在它自己的消息后）
-      } catch (e) {
-        console.error("单条历史消息渲染失败，已跳过", m && m.mid, e);
-      }
-    }
+    appendHistoryMessages(data.messages, frag, { skipExisting: initialLoad });
     const btn = $("load-older");
     // 首次渲染 = chatEl 里还没有任何历史气泡节点（翻页时已存在）。
     // 不能用 btn 是否存在判断：首次加载时若历史 >100 条，load-older 按钮已经
