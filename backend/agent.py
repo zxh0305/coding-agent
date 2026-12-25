@@ -781,8 +781,11 @@ class Agent:
         """
         return self.permissions.resolve(request_id, decision)
 
-    def _run(self, user_input: str, user_message: dict | None = None):
-        """run() 的实际循环体（run 只负责停止开关的生命周期）。"""
+    def _seg_turn_setup(self, user_input: str, user_message: dict | None):
+        """回合级初始化段（原 _run 前半段原样搬入，legacy 与 agent_graph 图路径
+        共用同一份）。返回 (usage_total, metrics)；循环游标装进 self._loop——
+        分段后轮次/预算不能再是 _run 的局部变量，图路径的状态快照/恢复也读写
+        同一份结构。"""
         from skills import context as skill_context
         self._completion_final = False
         for message in self.history:
@@ -873,224 +876,38 @@ class Agent:
         soft_limit = self.max_rounds
         hard_limit = self.max_rounds + ROUND_EXTEND_STEP * MAX_ROUND_EXTENSIONS
         extensions_left = MAX_ROUND_EXTENSIONS
-        last_progress_round = 0
-        overflow_recoveries = 0
-        truncated_recoveries = 0
-        round_no = 0
-        while round_no < hard_limit:
-            round_no += 1
-            set_log_context(turn=round_no)  # 日志上下文里的轮次（LOG_CONTEXT=1 才生效）
-            self._round_had_progress = False  # 本轮是否发生实质进展（见下）
-            if self.cancel_event.is_set():
-                # 工具结果刚入完历史就被叫停：历史以上一条 tool 消息结尾，依然合法
+        # 循环游标（分段改造）：段方法经它读写轮次与预算，legacy / 图路径同源；
+        # 键与 agent_graph/state.py 的游标面一一对应
+        self._loop = {
+            "round_no": 0, "soft_limit": soft_limit, "hard_limit": hard_limit,
+            "extensions_left": extensions_left, "last_progress_round": 0,
+            "overflow_recoveries": 0, "truncated_recoveries": 0,
+        }
+        return usage_total, metrics
+    def _run(self, user_input: str, user_message: dict | None = None):
+        """run() 的实际循环体（run 只负责停止开关的生命周期）。
+
+        P1 分段改造（agent_graph 图路径调用同一段方法）：轮次推进拆成
+        _seg_round_head / _seg_request / _seg_digest / _seg_tools 四段，本方法
+        只保留控制流骨架。段以生成器返回值表达 legacy 的 continue/break/return
+        （"break"=跳出循环、"continue"=下一轮、"return"=终态事件已产出、
+        None=顺序进入下一段）。循环游标统一放 self._loop（_seg_turn_setup
+        初始化），两条路径读写同一份结构；事件序列与改造前逐条一致——由
+        tests/test_agent_graph_diff.py 双模式对拍兜底。
+        """
+        usage_total, metrics = self._seg_turn_setup(user_input, user_message)
+        _lp = self._loop
+        while _lp["round_no"] < _lp["hard_limit"]:
+            _lp["round_no"] += 1
+            if (yield from self._seg_round_head(_lp["round_no"], usage_total, metrics)) == "break":
                 break
-            yield from self._apply_turn_inputs()
-
-            # 循环内主动上下文压缩（In-loop Compaction）：长程多步任务在回合中途
-            # 就可能逼近 context_window，不能等到回合结束才压；先分级清理旧工具
-            # 输出，仍超阈值再做摘要并通知前端。
-            if round_no > 1 and self.context_window and not self.cancel_event.is_set():
-                compacted = self._maybe_compact()
-                if compacted:
-                    metrics["context"] = compacted["context"]
-                    self._trace({"type": "compacted", "round": round_no, **compacted})
-                    yield "compacted", compacted
-
-            self._log(f"── 第 {round_no} 轮：请求 LLM ──", "gray")
-            self.turn_state.to(REQUESTING, "新一轮请求")
-            self._trace({"type": "round", "round": round_no})
-            yield "round", {"round": round_no}
-
-            # 流式拿模型回复：支持遇到瞬断/超时自动退避重试，以及 400 上下文溢出时自动压缩重试。
-            stream_retries = 0
-            allow_thinking = self._should_enable_thinking(
-                round_no, None if self._completion_final else self._tool_schemas()
-            )
-            while True:
-                messages = [{"role": "system", "content": self._system_content()},
-                            *self._messages_for_model()]
-                log.debug("第 %d 轮请求 payload:\n%s", round_no,
-                          json.dumps(messages, ensure_ascii=False, indent=2))
-                self.turn_state.to(STREAMING, "开始接收增量")
-                try:
-                    assistant_msg = yield from self._consume_stream(
-                        messages, None if self._completion_final else self._tool_schemas(),
-                        usage_total, metrics, round_no, allow_thinking=allow_thinking)
+            assistant_msg = yield from self._seg_request(_lp["round_no"], usage_total, metrics)
+            action = yield from self._seg_digest(_lp["round_no"], assistant_msg, usage_total, metrics)
+            if action == "return":
+                return
+            if action != "continue":
+                if (yield from self._seg_tools(_lp["round_no"], assistant_msg, usage_total, metrics)) == "break":
                     break
-                except Exception as exc:
-                    if (
-                        not self.cancel_event.is_set()
-                        and stream_retries < MAX_STREAM_RETRIES
-                        and _is_transient_stream_error(exc)
-                    ):
-                        delay = STREAM_RETRY_BACKOFFS[min(stream_retries, len(STREAM_RETRY_BACKOFFS) - 1)]
-                        stream_retries += 1
-                        self.reasoning_live.pop(round_no, None)
-                        log.warning("第 %d 轮流式连接瞬断（%s），%.1fs 后进行第 %d/%d 次重试…",
-                                    round_no, exc, delay, stream_retries, MAX_STREAM_RETRIES)
-                        self.turn_state.to(REQUESTING, f"流式断流，第 {stream_retries} 次重试")
-                        if self.cancel_event.wait(delay):
-                            raise
-                        continue
-                    if (
-                        not self.cancel_event.is_set()
-                        and truncated_recoveries < MAX_TRUNCATED_RECOVERIES
-                        and _is_truncated_tool_error(exc)
-                    ):
-                        truncated_recoveries += 1
-                        self.reasoning_live.pop(round_no, None)
-                        log.warning("第 %d 轮工具调用参数被截断（%s），启动第 %d/%d 次恢复提醒…",
-                                    round_no, exc, truncated_recoveries, MAX_TRUNCATED_RECOVERIES)
-                        self.history.append({
-                            "role": "user",
-                            "_synthetic": True,
-                            "content": (
-                                "（系统提醒：你上一轮的输出达到 max_tokens 上限，导致工具调用参数未输出完而被放弃。"
-                                "请大幅精简思考内容，并将单次编辑或写入拆分成更小的步骤后重新发出工具调用。）"
-                            ),
-                        })
-                        self.turn_state.to(REQUESTING, "工具参数截断后重试本轮请求")
-                        continue
-                    if (
-                        self.cancel_event.is_set()
-                        or overflow_recoveries >= MAX_OVERFLOW_RECOVERIES
-                        or not _is_context_overflow_error(exc)
-                    ):
-                        raise
-                    overflow_recoveries += 1
-                    log.warning("第 %d 轮触发上下文溢出（%s），启动第 %d/%d 次反应式压缩自愈…",
-                                round_no, exc, overflow_recoveries, MAX_OVERFLOW_RECOVERIES)
-                    cleared = self._clear_old_tool_results(keep_recent=2)
-                    compacted = self._maybe_compact(force=True)
-                    if compacted:
-                        metrics["context"] = compacted["context"]
-                        self._trace({"type": "compacted", "round": round_no, "reactive": True, **compacted})
-                        yield "compacted", compacted
-                    if not cleared and not compacted:
-                        raise
-                    self.turn_state.to(REQUESTING, "溢出压缩后重试本轮请求")
-            log.debug("LLM 原始返回: %s", json.dumps(assistant_msg, ensure_ascii=False))
-
-            if self.cancel_event.is_set():
-                self.turn_state.to(CANCELLING, "流式结束后发现已取消")
-                # 用户点了停止：已生成的半截文字直接作为回答收尾。
-                # 不能把带 tool_calls 的"悬空"assistant 消息留在历史里
-                # （下一轮请求会 400），所以这里只追加纯文本回答。
-                yield from self._tail_stopped(assistant_msg, usage_total, metrics)
-                return
-
-            if (yield from self._apply_turn_inputs()):
-                self.history.append({"role":"assistant","content":assistant_msg.get("content"),"_completion_candidate":True})
-                self.history.append({"role":"user","_synthetic":True,"content":"用户补充已纳入，请按最新补充重新判断。此前候选回复和未派发工具不代表已执行。"})
-                continue
-            if self._completion_final and assistant_msg.get("tool_calls"):
-                if self.input_controller is not None and not self.input_controller.commit():
-                    continue
-                yield from self._tail_answer(assistant_msg,usage_total,metrics)
-                return
-            tool_calls = assistant_msg.get("tool_calls")
-            if not tool_calls:
-                is_empty_reply = not (assistant_msg.get("content") or "").strip()
-                if (
-                    assistant_msg.get("_truncated")
-                    and is_empty_reply
-                    and not self._completion_final
-                    and round_no < hard_limit
-                    and truncated_recoveries < MAX_TRUNCATED_RECOVERIES
-                ):
-                    truncated_recoveries += 1
-                    log.warning("第 %d 轮因 %s 截断返回空内容（无工具调用），启动第 %d/%d 次续推恢复…",
-                                round_no, assistant_msg.get("_truncated"),
-                                truncated_recoveries, MAX_TRUNCATED_RECOVERIES)
-                    self.history.append({
-                        "role": "user",
-                        "_synthetic": True,
-                        "content": (
-                            "（系统提醒：你上一轮在思考阶段达到 max_tokens 上限被截断，尚未输出任何正文或工具调用。"
-                            "请显著精简内部思考，直接发出下一步工具调用或给出明确结论。）"
-                        ),
-                    })
-                    continue
-                if self.completion_policy is not None:
-                    decision = yield from self.completion_policy.before_answer(
-                        self, assistant_msg, can_repair=round_no < hard_limit)
-                    if self.cancel_event.is_set():
-                        yield from self._tail_stopped(assistant_msg, usage_total, metrics)
-                        return
-                    if decision:
-                        from services.final_answer import invalid_reply
-                        if not invalid_reply(assistant_msg) and not assistant_msg.get("_truncated"):
-                            self._final_candidate = dict(assistant_msg)
-                        self.history.append({**assistant_msg, "_completion_candidate": True})
-                        text = assistant_msg.get("content") or ""
-                        if text:
-                            self._trace({"type": "process_text", "round": round_no, "text": text})
-                        self.history.append({"role":"system", "content":decision["feedback"],"_completion_feedback":True})
-                        self._completion_final = decision["final"]
-                        continue
-                if self.input_controller is not None and not self.input_controller.commit():
-                    self.history.append({**assistant_msg,"_completion_candidate":True})
-                    continue
-                yield from self._tail_answer(assistant_msg, usage_total, metrics)
-                return
-
-            # 情况 b：模型请求调用工具
-            # 关键：这条"要求调用工具"的 assistant 消息必须原样进历史。
-            # 否则下一轮历史里就出现了"没有提问却冒出 tool 结果"的悬空消息，
-            # 大多数服务端会直接报 400。
-            # 顺带把它的正文记为过程说明（process_text）进 trace：这类文字是
-            # "我接下来要做什么"，不是最终答案——实时视图把它降级进执行过程
-            # 折叠面板，回放也必须落在同一处（否则刷新后它又变回一张正文卡，
-            # 与实时观感割裂）。落 trace 而非只在内存：回放靠 trace 重建过程。
-            _ptext = (assistant_msg.get("content") or "").strip()
-            if _ptext:
-                self._trace({"type": "process_text", "round": round_no, "text": _ptext})
-            self.history.append(assistant_msg)
-            for call in tool_calls:
-                self._log(f"🤖 LLM 请求调用: {call['function']['name']}({call['function']['arguments']})", "cyan")
-                arguments = call["function"].get("arguments") or "{}"
-                self._trace({"type": "tool_call", "name": call["function"]["name"], "arguments": arguments})
-                yield "tool_call", {"name": call["function"]["name"], "arguments": arguments}
-
-            # 执行工具：连续只读工具并行、写操作串行，结果按请求顺序回填
-            # （分组调度规则与正确性论证见 _execute_tool_calls）
-            # denied_before：本轮执行【之前】就已被拒的调用指纹——只有"上一轮
-            # 被拒、这一轮又原样出现"才算重试；本轮刚被拒的那次不算（否则会在
-            # 被拒的同一轮就误报一次重试提醒）。
-            denied_before = set(self._denied_sigs)
-            self.turn_state.to(TOOL_RUNNING, f"{len(tool_calls)} 个工具调用")
-            yield from self._execute_tool_calls(tool_calls)
-
-            # 防失控提醒：不是砍停——检测到死循环苗头 / 轮数接近上限时注入合成
-            # user 提醒，让模型下一轮自己纠偏（触发规则与预算见 _maybe_remind；
-            # 提醒静默进历史，不发任何事件）。
-            self._maybe_remind(tool_calls, round_no, denied_before)
-
-            if self._round_had_progress:
-                last_progress_round = round_no
-
-            # 软限续轮（1a）：跑到 soft_limit 时——最近 ROUND_EXTEND_PROGRESS_WINDOW 轮内
-            # 有实质进展（改了文件等）且还有续轮额度，就续 ROUND_EXTEND_STEP 轮并提醒模型收敛，
-            # 避免第 soft_limit 轮恰好在跑测试或读报错时被误判无进展强行截停；
-            # 否则【立即 break 交收尾轮】，绝不能继续跑到 hard_limit。
-            if round_no >= soft_limit:
-                recent_progress = (
-                    last_progress_round > 0
-                    and (round_no - last_progress_round) < ROUND_EXTEND_PROGRESS_WINDOW
-                )
-                if extensions_left > 0 and recent_progress:
-                    extensions_left -= 1
-                    soft_limit += ROUND_EXTEND_STEP
-                    self._budget_remind_rounds.update({soft_limit - 10, soft_limit - 4})
-                    self._inject_reminder(ROUND_EXTEND_REMIND_TEXT.format(
-                        round_no=round_no, new_limit=soft_limit),
-                        "round_extend", {"round": round_no, "new_limit": soft_limit},
-                        structural=True)
-                    log.info("第 %d 轮有实质进展，轮数上限续至 %d（剩余续轮 %d 次）",
-                             round_no, soft_limit, extensions_left)
-                else:
-                    break  # 到软限且无可续 → 交收尾轮（行为与旧版完全一致）
-
         # 走到循环外只有两种情况：被用户停止，或跑满硬顶（含续轮后的 soft_limit）
         if self.cancel_event.is_set():
             log.info("生成被用户停止（未在流式阶段截住）")
@@ -1113,7 +930,242 @@ class Agent:
                     yield from self._tail_stopped(None,usage_total,metrics)
                     return
                 yield from self._apply_turn_inputs()
-        yield from self._wrap_up_round(usage_total, metrics, effective_max=soft_limit)
+        yield from self._wrap_up_round(usage_total, metrics, effective_max=_lp["soft_limit"])
+
+    def _seg_round_head(self, round_no: int, usage_total: dict, metrics: dict):
+        """轮首段：日志上下文 / 取消检查 / 补充输入 / in-loop 压缩 / round 事件。
+        返回 "break" 表示 legacy 的循环头取消跳出（历史以上一条 tool 消息结尾，
+        依然合法），其余返回 None。"""
+        set_log_context(turn=round_no)  # 日志上下文里的轮次（LOG_CONTEXT=1 才生效）
+        self._round_had_progress = False  # 本轮是否发生实质进展（见下）
+        if self.cancel_event.is_set():
+            # 工具结果刚入完历史就被叫停：历史以上一条 tool 消息结尾，依然合法
+            return "break"
+        yield from self._apply_turn_inputs()
+
+        # 循环内主动上下文压缩（In-loop Compaction）：长程多步任务在回合中途
+        # 就可能逼近 context_window，不能等到回合结束才压；先分级清理旧工具
+        # 输出，仍超阈值再做摘要并通知前端。
+        if round_no > 1 and self.context_window and not self.cancel_event.is_set():
+            compacted = self._maybe_compact()
+            if compacted:
+                metrics["context"] = compacted["context"]
+                self._trace({"type": "compacted", "round": round_no, **compacted})
+                yield "compacted", compacted
+
+        self._log(f"── 第 {round_no} 轮：请求 LLM ──", "gray")
+        self.turn_state.to(REQUESTING, "新一轮请求")
+        self._trace({"type": "round", "round": round_no})
+        yield "round", {"round": round_no}
+        return None
+
+    def _seg_request(self, round_no: int, usage_total: dict, metrics: dict):
+        """请求段：流式拿模型回复。瞬断退避重试 / 400 溢出反应式压缩 / 截断
+        恢复提醒的内部循环留在本段内（P1 决策二：不拆成图边）。返回 assistant_msg。"""
+        _lp = self._loop
+        stream_retries = 0
+        allow_thinking = self._should_enable_thinking(
+            round_no, None if self._completion_final else self._tool_schemas()
+        )
+        while True:
+            messages = [{"role": "system", "content": self._system_content()},
+                        *self._messages_for_model()]
+            log.debug("第 %d 轮请求 payload:\n%s", round_no,
+                      json.dumps(messages, ensure_ascii=False, indent=2))
+            self.turn_state.to(STREAMING, "开始接收增量")
+            try:
+                assistant_msg = yield from self._consume_stream(
+                    messages, None if self._completion_final else self._tool_schemas(),
+                    usage_total, metrics, round_no, allow_thinking=allow_thinking)
+                break
+            except Exception as exc:
+                if (
+                    not self.cancel_event.is_set()
+                    and stream_retries < MAX_STREAM_RETRIES
+                    and _is_transient_stream_error(exc)
+                ):
+                    delay = STREAM_RETRY_BACKOFFS[min(stream_retries, len(STREAM_RETRY_BACKOFFS) - 1)]
+                    stream_retries += 1
+                    self.reasoning_live.pop(round_no, None)
+                    log.warning("第 %d 轮流式连接瞬断（%s），%.1fs 后进行第 %d/%d 次重试…",
+                                round_no, exc, delay, stream_retries, MAX_STREAM_RETRIES)
+                    self.turn_state.to(REQUESTING, f"流式断流，第 {stream_retries} 次重试")
+                    if self.cancel_event.wait(delay):
+                        raise
+                    continue
+                if (
+                    not self.cancel_event.is_set()
+                    and _lp["truncated_recoveries"] < MAX_TRUNCATED_RECOVERIES
+                    and _is_truncated_tool_error(exc)
+                ):
+                    _lp["truncated_recoveries"] += 1
+                    self.reasoning_live.pop(round_no, None)
+                    log.warning("第 %d 轮工具调用参数被截断（%s），启动第 %d/%d 次恢复提醒…",
+                                round_no, exc, _lp["truncated_recoveries"], MAX_TRUNCATED_RECOVERIES)
+                    self.history.append({
+                        "role": "user",
+                        "_synthetic": True,
+                        "content": (
+                            "（系统提醒：你上一轮的输出达到 max_tokens 上限，导致工具调用参数未输出完而被放弃。"
+                            "请大幅精简思考内容，并将单次编辑或写入拆分成更小的步骤后重新发出工具调用。）"
+                        ),
+                    })
+                    self.turn_state.to(REQUESTING, "工具参数截断后重试本轮请求")
+                    continue
+                if (
+                    self.cancel_event.is_set()
+                    or _lp["overflow_recoveries"] >= MAX_OVERFLOW_RECOVERIES
+                    or not _is_context_overflow_error(exc)
+                ):
+                    raise
+                _lp["overflow_recoveries"] += 1
+                log.warning("第 %d 轮触发上下文溢出（%s），启动第 %d/%d 次反应式压缩自愈…",
+                            round_no, exc, _lp["overflow_recoveries"], MAX_OVERFLOW_RECOVERIES)
+                cleared = self._clear_old_tool_results(keep_recent=2)
+                compacted = self._maybe_compact(force=True)
+                if compacted:
+                    metrics["context"] = compacted["context"]
+                    self._trace({"type": "compacted", "round": round_no, "reactive": True, **compacted})
+                    yield "compacted", compacted
+                if not cleared and not compacted:
+                    raise
+                self.turn_state.to(REQUESTING, "溢出压缩后重试本轮请求")
+        log.debug("LLM 原始返回: %s", json.dumps(assistant_msg, ensure_ascii=False))
+        return assistant_msg
+
+    def _seg_digest(self, round_no: int, assistant_msg: dict, usage_total: dict, metrics: dict):
+        """消化段：流结束后的全部分岔——取消收尾 / 补充输入 / 完成后判断 /
+        无工具回答（legacy 循环体的中后段原样搬入）。返回动作：
+        "return"（终态事件已产出，_run 直接返回）、"continue"（下一轮）、
+        "tools"（有工具调用，交工具段执行）。"""
+        _lp = self._loop
+        if self.cancel_event.is_set():
+            self.turn_state.to(CANCELLING, "流式结束后发现已取消")
+            # 用户点了停止：已生成的半截文字直接作为回答收尾。
+            # 不能把带 tool_calls 的"悬空"assistant 消息留在历史里
+            # （下一轮请求会 400），所以这里只追加纯文本回答。
+            yield from self._tail_stopped(assistant_msg, usage_total, metrics)
+            return "return"
+
+        if (yield from self._apply_turn_inputs()):
+            self.history.append({"role":"assistant","content":assistant_msg.get("content"),"_completion_candidate":True})
+            self.history.append({"role":"user","_synthetic":True,"content":"用户补充已纳入，请按最新补充重新判断。此前候选回复和未派发工具不代表已执行。"})
+            return "continue"
+        if self._completion_final and assistant_msg.get("tool_calls"):
+            if self.input_controller is not None and not self.input_controller.commit():
+                return "continue"
+            yield from self._tail_answer(assistant_msg,usage_total,metrics)
+            return "return"
+        tool_calls = assistant_msg.get("tool_calls")
+        if not tool_calls:
+            is_empty_reply = not (assistant_msg.get("content") or "").strip()
+            if (
+                assistant_msg.get("_truncated")
+                and is_empty_reply
+                and not self._completion_final
+                and round_no < _lp["hard_limit"]
+                and _lp["truncated_recoveries"] < MAX_TRUNCATED_RECOVERIES
+            ):
+                _lp["truncated_recoveries"] += 1
+                log.warning("第 %d 轮因 %s 截断返回空内容（无工具调用），启动第 %d/%d 次续推恢复…",
+                            round_no, assistant_msg.get("_truncated"),
+                            _lp["truncated_recoveries"], MAX_TRUNCATED_RECOVERIES)
+                self.history.append({
+                    "role": "user",
+                    "_synthetic": True,
+                    "content": (
+                        "（系统提醒：你上一轮在思考阶段达到 max_tokens 上限被截断，尚未输出任何正文或工具调用。"
+                        "请显著精简内部思考，直接发出下一步工具调用或给出明确结论。）"
+                    ),
+                })
+                return "continue"
+            if self.completion_policy is not None:
+                decision = yield from self.completion_policy.before_answer(
+                    self, assistant_msg, can_repair=round_no < _lp["hard_limit"])
+                if self.cancel_event.is_set():
+                    yield from self._tail_stopped(assistant_msg, usage_total, metrics)
+                    return "return"
+                if decision:
+                    from services.final_answer import invalid_reply
+                    if not invalid_reply(assistant_msg) and not assistant_msg.get("_truncated"):
+                        self._final_candidate = dict(assistant_msg)
+                    self.history.append({**assistant_msg, "_completion_candidate": True})
+                    text = assistant_msg.get("content") or ""
+                    if text:
+                        self._trace({"type": "process_text", "round": round_no, "text": text})
+                    self.history.append({"role":"system", "content":decision["feedback"],"_completion_feedback":True})
+                    self._completion_final = decision["final"]
+                    return "continue"
+            if self.input_controller is not None and not self.input_controller.commit():
+                self.history.append({**assistant_msg,"_completion_candidate":True})
+                return "continue"
+            yield from self._tail_answer(assistant_msg, usage_total, metrics)
+            return "return"
+        return "tools"
+
+    def _seg_tools(self, round_no: int, assistant_msg: dict, usage_total: dict, metrics: dict):
+        """工具段：assistant 消息入历史 + 工具调用事件 + 分组执行 + 防失控提醒
+        + 软限续轮判断（legacy 循环体的工具分支原样搬入）。返回 "continue"
+        （下一轮）或 "break"（软限到顶，交收尾轮）。"""
+        _lp = self._loop
+        tool_calls = assistant_msg.get("tool_calls")
+        # 情况 b：模型请求调用工具
+        # 关键：这条"要求调用工具"的 assistant 消息必须原样进历史。
+        # 否则下一轮历史里就出现了"没有提问却冒出 tool 结果"的悬空消息，
+        # 大多数服务端会直接报 400。
+        # 顺带把它的正文记为过程说明（process_text）进 trace：这类文字是
+        # "我接下来要做什么"，不是最终答案——实时视图把它降级进执行过程
+        # 折叠面板，回放也必须落在同一处（否则刷新后它又变回一张正文卡，
+        # 与实时观感割裂）。落 trace 而非只在内存：回放靠 trace 重建过程。
+        _ptext = (assistant_msg.get("content") or "").strip()
+        if _ptext:
+            self._trace({"type": "process_text", "round": round_no, "text": _ptext})
+        self.history.append(assistant_msg)
+        for call in tool_calls:
+            self._log(f"🤖 LLM 请求调用: {call['function']['name']}({call['function']['arguments']})", "cyan")
+            arguments = call["function"].get("arguments") or "{}"
+            self._trace({"type": "tool_call", "name": call["function"]["name"], "arguments": arguments})
+            yield "tool_call", {"name": call["function"]["name"], "arguments": arguments}
+
+        # 执行工具：连续只读工具并行、写操作串行，结果按请求顺序回填
+        # （分组调度规则与正确性论证见 _execute_tool_calls）
+        # denied_before：本轮执行【之前】就已被拒的调用指纹——只有"上一轮
+        # 被拒、这一轮又原样出现"才算重试；本轮刚被拒的那次不算（否则会在
+        # 被拒的同一轮就误报一次重试提醒）。
+        denied_before = set(self._denied_sigs)
+        self.turn_state.to(TOOL_RUNNING, f"{len(tool_calls)} 个工具调用")
+        yield from self._execute_tool_calls(tool_calls)
+
+        # 防失控提醒：不是砍停——检测到死循环苗头 / 轮数接近上限时注入合成
+        # user 提醒，让模型下一轮自己纠偏（触发规则与预算见 _maybe_remind；
+        # 提醒静默进历史，不发任何事件）。
+        self._maybe_remind(tool_calls, round_no, denied_before)
+
+        if self._round_had_progress:
+            _lp["last_progress_round"] = round_no
+
+        # 软限续轮（1a）：跑到 soft_limit 时——最近 ROUND_EXTEND_PROGRESS_WINDOW 轮内
+        # 有实质进展（改了文件等）且还有续轮额度，就续 ROUND_EXTEND_STEP 轮并提醒模型收敛，
+        # 避免第 soft_limit 轮恰好在跑测试或读报错时被误判无进展强行截停；
+        # 否则【立即 break 交收尾轮】，绝不能继续跑到 hard_limit。
+        if round_no >= _lp["soft_limit"]:
+            recent_progress = (
+                _lp["last_progress_round"] > 0
+                and (round_no - _lp["last_progress_round"]) < ROUND_EXTEND_PROGRESS_WINDOW
+            )
+            if _lp["extensions_left"] > 0 and recent_progress:
+                _lp["extensions_left"] -= 1
+                _lp["soft_limit"] += ROUND_EXTEND_STEP
+                self._budget_remind_rounds.update({_lp["soft_limit"] - 10, _lp["soft_limit"] - 4})
+                self._inject_reminder(ROUND_EXTEND_REMIND_TEXT.format(
+                    round_no=round_no, new_limit=_lp["soft_limit"]),
+                    "round_extend", {"round": round_no, "new_limit": _lp["soft_limit"]},
+                    structural=True)
+                log.info("第 %d 轮有实质进展，轮数上限续至 %d（剩余续轮 %d 次）",
+                         round_no, _lp["soft_limit"], _lp["extensions_left"])
+            else:
+                return "break"  # 到软限且无可续 → 交收尾轮（行为与旧版完全一致）
+        return "continue"
 
     def _apply_turn_inputs(self):
         count = self.input_controller.apply(self) if self.input_controller is not None else 0
