@@ -10,6 +10,7 @@
 
   var STORAGE_COLLAPSED_KEY = "intentGuardCollapsedV1";
   var STORAGE_DISMISSED_KEY = "intentGuardDismissedV1";
+  var STORAGE_POS_KEY = "intentGuardPosV1";
   var MAX_PERSISTED_SESSIONS = 120;
 
   function readStorageMap(storage, key) {
@@ -127,6 +128,90 @@
   var slotEl = null;
   var cardEl = null;
   var pillEl = null;
+  var savedPos = null;
+  var suppressPillClickUntil = 0;
+
+  function loadSavedPos() {
+    try {
+      var raw = localStorage.getItem(STORAGE_POS_KEY);
+      if (!raw) return null;
+      var p = JSON.parse(raw);
+      if (p && typeof p.left === "number" && typeof p.top === "number") return p;
+    } catch (_) {}
+    return null;
+  }
+
+  function persistPos(pos) {
+    savedPos = pos;
+    try {
+      if (!pos) localStorage.removeItem(STORAGE_POS_KEY);
+      else localStorage.setItem(STORAGE_POS_KEY, JSON.stringify(pos));
+    } catch (_) {}
+  }
+
+  function applySlotPos(main, pos) {
+    if (!slotEl || !main) return;
+    if (!pos) {
+      slotEl.style.left = "";
+      slotEl.style.top = "";
+      slotEl.style.right = "";
+      return;
+    }
+    var w = slotEl.offsetWidth || 244;
+    var h = slotEl.offsetHeight || 40;
+    var maxL = Math.max(8, main.clientWidth - w - 8);
+    var maxT = Math.max(56, main.clientHeight - h - 12);
+    var left = Math.max(8, Math.min(maxL, Math.round(pos.left)));
+    var top = Math.max(56, Math.min(maxT, Math.round(pos.top)));
+    slotEl.style.left = left + "px";
+    slotEl.style.top = top + "px";
+    slotEl.style.right = "auto";
+  }
+
+  function bindSlotDrag(main, handleEl, isPill) {
+    handleEl.addEventListener("pointerdown", function (e) {
+      if (e.button !== 0) return;
+      if (e.target.closest("button:not(.intent-pill)")) return;
+      var startX = e.clientX;
+      var startY = e.clientY;
+      var mainRect = main.getBoundingClientRect();
+      var slotRect = slotEl.getBoundingClientRect();
+      var origLeft = slotRect.left - mainRect.left;
+      var origTop = slotRect.top - mainRect.top;
+      var moved = false;
+      var lastPos = null;
+
+      function onMove(ev) {
+        var dx = ev.clientX - startX;
+        var dy = ev.clientY - startY;
+        if (!moved) {
+          if (Math.hypot(dx, dy) < 5) return;
+          moved = true;
+          slotEl.classList.add("is-dragging");
+        }
+        ev.preventDefault();
+        lastPos = { left: origLeft + dx, top: origTop + dy };
+        applySlotPos(main, lastPos);
+      }
+
+      function onUp() {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        slotEl.classList.remove("is-dragging");
+        if (moved && lastPos) {
+          if (isPill) suppressPillClickUntil = Date.now() + 220;
+          var r = slotEl.getBoundingClientRect();
+          var mr = main.getBoundingClientRect();
+          persistPos({ left: Math.round(r.left - mr.left), top: Math.round(r.top - mr.top) });
+        }
+      }
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+  }
 
   function ensureMounted() {
     if (slotEl) return;
@@ -179,9 +264,20 @@
       render();
     });
     pillEl.addEventListener("click", function () {
+      if (Date.now() < suppressPillClickUntil) return;
       store.setCollapsed(false);
       render();
     });
+    var headEl = slotEl.querySelector(".intent-head");
+    headEl.title = "按住拖动位置；双击复位到右上角";
+    bindSlotDrag(main, headEl, false);
+    bindSlotDrag(main, pillEl, true);
+    headEl.addEventListener("dblclick", function (e) {
+      if (e.target.closest("button")) return;
+      persistPos(null);
+      applySlotPos(main, null);
+    });
+    savedPos = loadSavedPos();
     slotEl.querySelector(".intent-ignore-btn").addEventListener("click", function () {
       store.dismissActive();
       render();
@@ -202,6 +298,7 @@
       var paneOpen = !!(pane && !pane.classList.contains("hidden"));
       autoCompact = paneOpen || main.clientWidth < 1120;
       render();
+      if (savedPos) applySlotPos(main, savedPos);
     }
     if (typeof ResizeObserver !== "undefined") {
       new ResizeObserver(checkWidth).observe(main);
@@ -255,6 +352,10 @@
     if (isDrift) {
       slotEl.querySelector(".intent-drift-reason").textContent =
         st.drift_reason || "当前执行方向与用户核心意图可能存在偏差。";
+    }
+    if (savedPos) {
+      var main = document.querySelector("main.main");
+      if (main) applySlotPos(main, savedPos);
     }
   }
 

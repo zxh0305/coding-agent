@@ -1950,6 +1950,12 @@ button.m-crumb:hover { background: var(--fill-hover); color: var(--fg); }
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 8px 11px; border-bottom: 1px solid var(--line);
   background: var(--sidebar-c);
+  cursor: grab; user-select: none; -webkit-user-select: none;
+}
+.intent-guard-slot.is-dragging .intent-head,
+.intent-guard-slot.is-dragging .intent-pill { cursor: grabbing; }
+.intent-guard-slot.is-dragging .intent-card {
+  box-shadow: 0 14px 32px -6px rgba(0, 0, 0, .22), 0 4px 10px rgba(0, 0, 0, .08);
 }
 .intent-card.is-drift .intent-head {
   background: rgba(245, 158, 11, .16);
