@@ -40,6 +40,8 @@
   var frameH = 800;
   var currentUrl = "";
   var currentTitle = "";
+  var currentScope = "session";
+  var currentWsName = "";
   var isOpen = false;
   var isManual = false;
   var mobileMode = false;
@@ -65,8 +67,22 @@
     return true;
   }
 
-  // ---------- 最近访问（按会话隔离存储在 localStorage） ----------
+  // ---------- 最近访问（按工作区共享，无工作区则按会话隔离） ----------
+  function activeWorkspace() {
+    try {
+      var sid = activeSid();
+      if (!sid) return "";
+      if (typeof sessionList !== "undefined" && sessionList && Array.isArray(sessionList.cache)) {
+        var meta = sessionList.cache.find(function (s) { return s.id === sid; });
+        if (meta && meta.workspace) return String(meta.workspace);
+      }
+    } catch (_) {}
+    return "";
+  }
+
   function recentKey() {
+    var ws = activeWorkspace();
+    if (ws) return RECENT_KEY + ":ws:" + ws;
     var sid = activeSid();
     return sid ? (RECENT_KEY + ":" + sid) : RECENT_KEY;
   }
@@ -259,6 +275,8 @@
   function handleState(st) {
     isOpen = !!st.open;
     isManual = !!st.manual;
+    if (st.scope) currentScope = st.scope;
+    if (typeof st.workspace_name === "string") currentWsName = st.workspace_name;
     if (st.url) {
       currentUrl = st.url;
       if (document.activeElement !== addrEl && addrEl) addrEl.value = st.url;
@@ -297,10 +315,20 @@
     if (isOpen) {
       ctrlBarEl.classList.toggle("is-manual", isManual);
       ctrlDotEl.className = "bv-ctrl-dot" + (isManual ? " manual" : "");
+      var scopePrefix = currentScope === "workspace"
+        ? ("工作区" + (currentWsName ? "「" + currentWsName + "」" : "") + "共享登录态")
+        : "当前会话独立沙箱";
       ctrlTextEl.textContent = isManual
         ? "你正在接管浏览器（Agent 浏览器操作暂停等待）"
-        : "沙箱浏览器运行中 · 点击画面可直接操作";
+        : (scopePrefix + " · 点击画面可直接操作");
       ctrlBtnEl.textContent = isManual ? "交回 Agent" : "接管操作";
+    }
+    var hintEl = panelEl ? panelEl.querySelector(".bv-home-hint") : null;
+    if (hintEl) {
+      var ws = activeWorkspace();
+      hintEl.textContent = ws
+        ? "沙箱浏览器独立运行（headless），与本机 Chrome 隔离；同一项目工作区下的会话共享登录态。"
+        : "沙箱浏览器独立运行（headless），与本机 Chrome 完全隔离；未绑定工作区的会话各自独立。";
     }
     var chip = $("browser-chip");
     if (chip) { chip.hidden = !isOpen; chip.disabled = !isOpen; }
@@ -566,6 +594,8 @@
       inspectMode = false;
       currentUrl = "";
       currentTitle = "";
+      currentScope = "session";
+      currentWsName = "";
       if (addrEl) addrEl.value = "";
       if (inspectBtnEl) inspectBtnEl.classList.remove("active");
       if (inspectBoxEl) inspectBoxEl.classList.add("hidden");

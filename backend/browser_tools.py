@@ -135,12 +135,40 @@ NAV_TIMEOUT_MS = 20000
 ACTION_TIMEOUT_MS = 8000
 
 
+def browser_scope_for(sid: str) -> tuple[str, str, str]:
+    """解析沙箱浏览器的隔离作用域，返回 (manager_key, scope, workspace_name)。
+
+    规则：
+    - 同一用户、同一项目工作区下的多个会话共享同一个浏览器实例与登录态
+      （key = ws-<sha256(user_id + '\\0' + realpath(workspace))[:16]>）；
+    - 不同用户之间、不同工作区之间严格隔离；
+    - 未绑定工作区的独立会话按 sid 隔离。
+    """
+    try:
+        import db
+        uid, ws = db.session_owner_workspace(sid)
+    except Exception:
+        uid, ws = None, None
+    ws_clean = (ws or "").strip()
+    if uid is not None and ws_clean:
+        import hashlib
+        import os
+        norm = os.path.realpath(ws_clean)
+        digest = hashlib.sha256(f"{uid}\0{norm}".encode("utf-8")).hexdigest()[:16]
+        return f"ws-{digest}", "workspace", Path(norm).name or norm
+    return sid, "session", ""
+
+
 def manager_for(sid: str) -> "BrowserManager":
-    """取（或创建）一个会话的浏览器管理器。显式关闭或空闲回收 Chromium；管理器可跨回合复用。"""
+    """取（或创建）会话对应的浏览器管理器。同一用户同一工作区共享同一实例与登录态。"""
+    key, scope, ws_name = browser_scope_for(sid)
     with _MANAGERS_LOCK:
-        if sid not in _MANAGERS:
-            _MANAGERS[sid] = BrowserManager(sid)
-        return _MANAGERS[sid]
+        mgr = _MANAGERS.get(key)
+        if mgr is None:
+            mgr = BrowserManager(key, scope=scope, workspace_name=ws_name)
+            _MANAGERS[key] = mgr
+        mgr._bound_sids.add(sid)
+        return mgr
 
 
 PROFILES_BASE = config.DATA_DIR / "browser-profiles"
@@ -172,10 +200,18 @@ def cleanup_stale_profiles(keep_days: int) -> int:
 
 
 def close_session(sid: str) -> None:
-    """Close Chromium on its actor thread while keeping the manager reusable."""
+    """Close per-session Chromium when a session is deleted.
+
+    For workspace-shared browsers, only unbind this session so other sessions
+    in the same workspace keep their live browser and login state.
+    """
+    key, scope, _ = browser_scope_for(sid)
     with _MANAGERS_LOCK:
-        mgr = _MANAGERS.get(sid)
-    if mgr:
+        mgr = _MANAGERS.get(key)
+    if not mgr:
+        return
+    mgr._bound_sids.discard(sid)
+    if scope == "session":
         mgr.close()
 
 
@@ -218,12 +254,15 @@ def _serialized(method):
 class BrowserManager:
     """一个会话的 Chromium 生命周期。惰性启动（第一次工具调用才拉起浏览器）。"""
 
-    def __init__(self, sid: str, *, headless=True):
+    def __init__(self, sid: str, *, headless=True, scope: str = "session", workspace_name: str = ""):
         # 默认无头：agent 操作浏览器时**不得**在任何情况下弹出可见窗口抢占用户
         # 的焦点（用户明确表示不要可见窗口模式）。曾经默认 headless=False，
         # 结果每开一次浏览器就在用户桌面上弹一个 Chrome，打断正常工作。
         # 确实需要人眼观察时，由用户显式要求而非默认行为。
         self.sid = sid
+        self.scope = scope
+        self.workspace_name = workspace_name
+        self._bound_sids: set[str] = set()
         self.headless = headless
         self._last_action = time.monotonic()
         self._epoch = 0
@@ -269,7 +308,8 @@ class BrowserManager:
     def state(self):
         with self._dispatch_lock:
             if self._worker is None:
-                return {"open":False,"url":"","manual":False,"mode":"window","title":""}
+                return {"open":False,"url":"","manual":False,"mode":"sandbox","title":"",
+                        "scope":self.scope,"workspace_name":self.workspace_name}
         return self._call(self._state)
 
     def _state(self):
@@ -278,7 +318,8 @@ class BrowserManager:
         if not live:
             self._manual=False;self._released.set()
         return {"open":live,"url":page.url if live else "", "manual":self._manual,
-                "mode":"sandbox","title":page.title() if live else ""}
+                "mode":"sandbox","title":page.title() if live else "",
+                "scope":self.scope,"workspace_name":self.workspace_name}
 
     def is_open(self) -> bool:
         p = self._page
@@ -313,7 +354,9 @@ class BrowserManager:
     def capture_frame(self, quality: int = 72) -> dict:
         with self._dispatch_lock:
             if self._worker is None or not self.is_open():
-                return {"open": False, "url": "", "title": "", "manual": False, "logs": list(self._logs[-30:])}
+                return {"open": False, "url": "", "title": "", "manual": False,
+                        "scope": self.scope, "workspace_name": self.workspace_name,
+                        "logs": list(self._logs[-30:])}
         return self._call(self._capture_frame, quality)
 
     def _capture_frame(self, quality: int) -> dict:
@@ -322,7 +365,9 @@ class BrowserManager:
         if page is None or page.is_closed():
             self._manual = False
             self._released.set()
-            return {"open": False, "url": "", "title": "", "manual": False, "logs": list(self._logs[-30:])}
+            return {"open": False, "url": "", "title": "", "manual": False,
+                    "scope": self.scope, "workspace_name": self.workspace_name,
+                    "logs": list(self._logs[-30:])}
         try:
             jpg = page.screenshot(type="jpeg", quality=max(30, min(92, int(quality))))
             vp = page.viewport_size or VIEWPORT
@@ -334,6 +379,8 @@ class BrowserManager:
                 "width": vp.get("width", VIEWPORT["width"]),
                 "height": vp.get("height", VIEWPORT["height"]),
                 "manual": self._manual,
+                "scope": self.scope,
+                "workspace_name": self.workspace_name,
                 "logs": list(self._logs[-30:]),
             }
         except Exception:
@@ -345,6 +392,8 @@ class BrowserManager:
                 "width": VIEWPORT["width"],
                 "height": VIEWPORT["height"],
                 "manual": self._manual,
+                "scope": self.scope,
+                "workspace_name": self.workspace_name,
                 "logs": list(self._logs[-30:]),
             }
 
@@ -565,7 +614,10 @@ class BrowserManager:
         try:
             from services import browser as service
             if service._event_bus is not None:
-                service._event_bus(self.sid).publish({"type":"browser_state",**self._state(),"note":note})
+                payload = {"type": "browser_state", **self._state(), "note": note}
+                targets = list(self._bound_sids) or [self.sid]
+                for target_sid in targets:
+                    service._event_bus(target_sid).publish(payload)
         except Exception:
             # 推状态失败不该让浏览器操作失败，但也不能完全无声：
             # 事件总线是前端看到浏览器进度的唯一通道，静默就只能靠猜

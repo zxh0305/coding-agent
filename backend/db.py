@@ -680,6 +680,15 @@ def session_owner(sid: str) -> int | None:
     return row["user_id"] if row else None
 
 
+def session_owner_workspace(sid: str) -> tuple[int | None, str | None]:
+    """返回会话的 (user_id, workspace)，供沙箱浏览器按「用户+工作区」共享登录态使用。"""
+    with _conn() as conn:
+        row = conn.execute("SELECT user_id, workspace FROM sessions WHERE id=?", (sid,)).fetchone()
+    if not row:
+        return None, None
+    return row["user_id"], row["workspace"]
+
+
 def set_session_title(sid: str, title: str, manual: bool = False) -> None:
     """写标题。manual=True 表示【用户亲自改名】：同时置 title_manual=1，此后
     首轮结束的 AI 标题总结不再动它（AI 总结只覆盖自动生成的标题）。
@@ -2014,14 +2023,27 @@ def cleanup_orphan_attachments() -> int:
         DB_PATH.parent / "browser-shots", DB_PATH.parent / "browser-profiles",
     ]
     with _conn() as conn:
-        rows = conn.execute("SELECT id FROM sessions").fetchall()
+        rows = conn.execute("SELECT id, user_id, workspace FROM sessions").fetchall()
     alive = {r["id"] for r in rows}
+    # 共享工作区浏览器 profile（ws-<sha256[:16]>）按 (user_id, workspace) 存盘，
+    # 不在 sessions.id 中，但只要该工作区还有存活会话就必须保留登录态。
+    import hashlib
+    alive_ws_keys: set[str] = set()
+    for r in rows:
+        ws = (r["workspace"] or "").strip()
+        uid = r["user_id"]
+        if ws and uid is not None:
+            norm = os.path.realpath(ws)
+            alive_ws_keys.add("ws-" + hashlib.sha256(f"{uid}\0{norm}".encode("utf-8")).hexdigest()[:16])
     removed = 0
     for root in roots:
         if not root.is_dir():
             continue
+        is_profile_root = root.name == "browser-profiles"
         for d in root.iterdir():
             if not d.is_dir() or d.name in alive:
+                continue
+            if is_profile_root and d.name in alive_ws_keys:
                 continue
             shutil.rmtree(d, ignore_errors=True)
             removed += 1
