@@ -3,3 +3,9 @@
 fastapi>=0.115
 uvicorn[standard]>=0.32
 httpx>=0.27
+# P1 编排骨架（LangGraph 迁移，见 docs/langgraph-migration-plan-2026-12.md）：
+# 钉死版本——框架 API 在 1.x 内稳定但小版本间有 yank 记录，升级须过全量回归。
+# 当前 AGENT_ORCHESTRATION 默认 legacy，未走图路径时这组依赖只是闲置。
+langgraph==1.3.6
+langgraph-checkpoint==4.4.2
+langgraph-checkpoint-sqlite==3.2.0

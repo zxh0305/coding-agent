@@ -679,6 +679,25 @@ class Agent:
 
     # ------------------------------------------------------------------
 
+    def _turn_events(self, user_input: str, user_message: dict | None):
+        """回合事件流的双模式分发（AGENT_ORCHESTRATION 开关，见 agent_graph）。
+
+        图路径（langgraph）与 legacy 路径产出的必须是同一份事件契约——前端
+        零改动是迁移底线。图未实现（M1 落地前）或 langgraph 未安装时回退
+        legacy 循环并告警：翻开关永远不能把运行时翻挂。
+        """
+        from agent_graph.orchestration import orchestration_mode
+        if orchestration_mode() == "langgraph":
+            try:
+                from agent_graph.graph import run_turn_graph
+                yield from run_turn_graph(self, user_input, user_message)
+                return
+            except NotImplementedError:
+                log.warning("AGENT_ORCHESTRATION=langgraph 但图节点未实现（M1 落地前），本回合回退 legacy 循环")
+            except ImportError:
+                log.warning("AGENT_ORCHESTRATION=langgraph 但 langgraph 未安装，本回合回退 legacy 循环")
+        yield from self._run(user_input, user_message)
+
     def run(self, user_input: str, user_message: dict | None = None, *, cancel_event=None):
         """生成器版核心循环：边跑边产出事件，供 Web 流式接口实时推给前端。
 
@@ -719,7 +738,7 @@ class Agent:
         set_log_context(sid=self.ctx.session_id or "", turn="")
         stopped = False
         try:
-            for kind, payload in self._run(user_input, user_message):
+            for kind, payload in self._turn_events(user_input, user_message):
                 if kind == "done":
                     stopped = bool(payload.get("stopped"))  # 记下结局，循环外决定是否压缩
                 yield kind, payload
