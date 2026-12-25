@@ -1,5 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { PanelRight, Terminal, FolderTree, GitCompare, BookOpen } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  PanelRight,
+  PanelLeftOpen,
+  Terminal,
+  FolderTree,
+  GitCompare,
+  BookOpen,
+  Folder,
+} from "lucide-react";
 import { useChatStore } from "./stores/chatStore";
 import {
   apiFetch,
@@ -17,6 +25,7 @@ import { Composer, type ModelOption } from "./components/composer/Composer";
 import { SidePane } from "./components/sidepane/SidePane";
 import { CommandPalette } from "./components/CommandPalette";
 import { LoginView } from "./components/LoginView";
+import { WorkspacePickerModal } from "./components/WorkspacePickerModal";
 import type { PermissionRequest } from "./components/chat/PermissionCard";
 
 export const App: React.FC = () => {
@@ -48,6 +57,21 @@ export const App: React.FC = () => {
   } | null>(null);
   const [contextPercent, setContextPercent] = useState<number | null>(null);
   const [pendingPermission, setPendingPermission] = useState<PermissionRequest | null>(null);
+  const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  const recentWorkspaces = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const s of sessions) {
+      const ws = (s.workspace || "").trim();
+      if (ws && !seen.has(ws)) {
+        seen.add(ws);
+        out.push(ws);
+      }
+    }
+    return out;
+  }, [sessions]);
 
   const esRef = useRef<EventSource | null>(null);
   const liveTurnIdRef = useRef<string>("live-1");
@@ -275,6 +299,19 @@ export const App: React.FC = () => {
     refreshMeta(activeSessionId);
   };
 
+  const handleSelectWorkspace = async (path: string) => {
+    await apiFetch("/api/workspace", {
+      method: "POST",
+      body: JSON.stringify({
+        path,
+        ...(activeSessionId ? { session_id: activeSessionId } : {}),
+      }),
+    });
+    setWorkspace(path);
+    refreshSessions();
+    refreshMeta(activeSessionId);
+  };
+
   const handleDeleteSession = async (sid: string) => {
     await apiFetch(`/api/sessions?session_id=${encodeURIComponent(sid)}`, {
       method: "DELETE",
@@ -314,22 +351,35 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-full w-full flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--fg)]">
-      <Sidebar
-        username={user.username}
-        sessions={sessions}
-        activeSessionId={activeSessionId}
-        theme={theme}
-        onNewChat={() => setActiveSession(null)}
-        onSelectSession={(id) => setActiveSession(id)}
-        onDeleteSession={handleDeleteSession}
-        onToggleTheme={() => setTheme(theme === "dark" ? "light" : "dark")}
-        onOpenCmd={() => setCmdOpen(true)}
-        onLogout={() => logout().then(() => setUser(null))}
-      />
+      {!sidebarCollapsed && (
+        <Sidebar
+          username={user.username}
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          theme={theme}
+          onNewChat={() => setActiveSession(null)}
+          onSelectSession={(id) => setActiveSession(id)}
+          onDeleteSession={handleDeleteSession}
+          onToggleTheme={() => setTheme(theme === "dark" ? "light" : "dark")}
+          onOpenCmd={() => setCmdOpen(true)}
+          onCollapse={() => setSidebarCollapsed(true)}
+          onLogout={() => logout().then(() => setUser(null))}
+        />
+      )}
 
       <main className="flex-1 min-w-0 h-full flex flex-col relative overflow-hidden bg-[var(--bg-canvas)]">
         <header className="h-12 shrink-0 flex items-center justify-between gap-3 px-4 border-b border-[var(--border)] bg-[var(--bg-canvas)]">
           <div className="flex items-center gap-2 min-w-0">
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(false)}
+                title="展开侧边栏"
+                className="p-1.5 rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--bg-subtle)] cursor-pointer shrink-0"
+              >
+                <PanelLeftOpen className="w-4 h-4" />
+              </button>
+            )}
             <h1 className="text-[14px] font-medium text-[var(--fg)] truncate">
               {activeSession?.title || "新任务"}
             </h1>
@@ -344,6 +394,19 @@ export const App: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {workspace && (
+              <button
+                type="button"
+                onClick={() => setWorkspacePickerOpen(true)}
+                title={`切换工作区：${workspace}`}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 mr-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-subtle)] text-[12px] text-[var(--fg-muted)] hover:text-[var(--fg)] hover:border-[var(--border-strong)] cursor-pointer max-w-[180px]"
+              >
+                <Folder className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {workspace.split("/").filter(Boolean).pop() || workspace}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSideTab("terminal")}
@@ -407,6 +470,7 @@ export const App: React.FC = () => {
           onSend={handleSend}
           onStop={handleStop}
           onSelectModel={handleSelectModel}
+          onOpenWorkspacePicker={() => setWorkspacePickerOpen(true)}
         />
       </main>
 
@@ -418,6 +482,14 @@ export const App: React.FC = () => {
         theme={theme}
         onChangeTab={(t) => setSideTab(t)}
         onClose={() => toggleSidePane(false)}
+      />
+
+      <WorkspacePickerModal
+        open={workspacePickerOpen}
+        currentWorkspace={workspace}
+        recentWorkspaces={recentWorkspaces}
+        onSelect={handleSelectWorkspace}
+        onClose={() => setWorkspacePickerOpen(false)}
       />
 
       <CommandPalette

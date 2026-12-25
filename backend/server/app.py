@@ -219,16 +219,19 @@ def create_app(
             media_type=upstream.headers.get("content-type"),
         )
 
-    # 双轨静态托管：优先 web/dist，未构建时回退旧 frontend/
-    static_root = WEB_DIST_DIR if (WEB_DIST_DIR / "index.html").exists() else LEGACY_FRONTEND_DIR
-    if static_root.exists():
+    # 默认托管成熟完整的 frontend/（保留全部工作流与中文 Markdown 稳定性），
+    # 同时在 /v2 下挂载实验性 React 前端（web/dist），绝不让未达 100% 对等的新前端破坏日常使用。
+    if (WEB_DIST_DIR / "index.html").exists():
+        app.mount("/v2", StaticFiles(directory=str(WEB_DIST_DIR), html=True), name="static_v2")
+
+    if LEGACY_FRONTEND_DIR.exists():
         @app.get("/")
         async def index_page():
-            idx = static_root / "index.html"
+            idx = LEGACY_FRONTEND_DIR / "index.html"
             if not idx.exists():
                 raise HTTPException(404, "index.html not found")
             return FileResponse(idx)
 
-        app.mount("/", StaticFiles(directory=str(static_root)), name="static")
+        app.mount("/", StaticFiles(directory=str(LEGACY_FRONTEND_DIR)), name="static")
 
     return app
