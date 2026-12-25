@@ -3832,14 +3832,12 @@ function flushStreamBuffers() {
     const b = ensureLiveMsg(mid);
     b.text += text;
     b.el.dataset.liveText = b.text;
-    // 流式期间节流渲染 Markdown（约 80ms 一次），避免全程裸露 ## / ** / 表格竖线；
+    // 分块增量渲染：已闭合块冻结不动，仅尾块按 rAF（60fps）即时渲染，彻底消除 80ms 顿挫感；
     // done 时仍会用权威正文做最后一次完整定稿渲染。
-    const now = performance.now();
-    if (now - lastLiveMdAt >= 80) {
-      lastLiveMdAt = now;
+    if (typeof renderStreamingMarkdown === "function") {
+      renderStreamingMarkdown(b.el, b.text);
+    } else {
       renderIntoBubble(b.el, b.text);
-    } else if (!b.el.querySelector(".md-p, .md-h, .md-pre, .md-table")) {
-      b.el.textContent = b.text;
     }
   }, (text) => { pendingThinkText = text; })) {
     // 实时正文直接住在主对话流 #chat：跟随时贴底，用户上滚看历史不强拽。
