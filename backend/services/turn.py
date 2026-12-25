@@ -50,7 +50,8 @@ _spawn_title_generation = None
 
 
 def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
-               nonce: str, atts: list, before_start=None) -> None:
+               nonce: str, atts: list, before_start=None, *,
+               resume: bool = False, resume_user_mid: str | None = None) -> None:
     bus = _event_bus(sid)
     with _session_lock(sid):
         # 排队期间任务可能已被删除：直接放弃（会话行没了，落盘也会跳过）
@@ -79,7 +80,8 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
             # 对象追加进 history，收尾整段落盘、turn_end 提取的 user_mid 都与
             # 此处一致（原逻辑等收尾时才由 save_messages 分配，那时 turn_start
             # 早已发完，带不了 mid）。
-            user_mid = user_message.get("_mid") or uuid.uuid4().hex
+            user_mid = (resume_user_mid if resume and resume_user_mid
+                        else (user_message.get("_mid") or uuid.uuid4().hex))
             user_message["_mid"] = user_mid
             # 回合状态机落库（session_turns）：进程若在这一回合中途退出，
             # 下次启动会把这条 running 改判 interrupted，列表能显示"上次被
@@ -95,7 +97,9 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
             # 被掏空——随后 agent._run 提取 ctx.images 时 content 已是桩字符串，
             # analyze_image 永远报"没有附带图片"。拷贝让替换只毁副本，原 dict 完整
             # 进入 agent 历史；收尾整段落盘时本消息已按桩内容记过指纹，幂等跳过。
-            db.save_messages(sid, [dict(user_message)], {})
+            # resume=True 时该 user_message 已在库里，跳过重复落盘。
+            if not resume:
+                db.save_messages(sid, [dict(user_message)], {})
             from services.conversation_inputs import TurnInputs
             agent.input_controller = TurnInputs(sid,user_mid,agent.ctx.workspace)
             def save_project_context(context):
@@ -202,7 +206,11 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                 "web_fetch", "web_search", "read_memory", "list_memory",
             }
             try:
-                for kind, payload in agent.run(plain, user_message):
+                _turn_stream = (
+                    agent.run(plain, user_message, user_mid=user_mid, resume=True)
+                    if resume else agent.run(plain, user_message)
+                )
+                for kind, payload in _turn_stream:
                     # 诊断：轮与工具的边界事件（只记结构化字段，不记正文）
                     if kind == "round":
                         new_round = payload.get("round") or 0
@@ -211,6 +219,13 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                             diag.round_end(cur_round)
                         cur_round = new_round
                         diag.round_start(cur_round)
+                        # 轮间增量落盘（M2a 续跑基石）：save_messages 增量幂等，
+                        # 保证上一轮已完成的消息在进程突发崩溃前已安全落库。
+                        if new_round > 1:
+                            try:
+                                db.save_messages(sid, agent.history, agent.saved)
+                            except Exception:
+                                log.exception("[会话 %s] 轮间历史增量落盘失败（忽略）", sid)
                     elif kind == "answer_delta":
                         diag.llm_first_token(cur_round)
                     elif kind == "tool_call":
@@ -223,6 +238,12 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                         diag.tool_end(str(payload.get("name") or ""),
                                       ok=not payload.get("error"),
                                       call_id=payload.get("id") or payload.get("call_id"))
+                        # 工具结果增量落盘：同轮多个工具中途崩溃时，已完成的结果
+                        # 已进库，重启后 crash_tail.balance_tail 只需配平未完成调用。
+                        try:
+                            db.save_messages(sid, agent.history, agent.saved)
+                        except Exception:
+                            log.exception("[会话 %s] 工具结果增量落盘失败（忽略）", sid)
                     if kind == "round":
                         seg_mid = uuid.uuid4().hex[:12]
                         # 轮号落库：中断后能告诉用户"跑到第几轮"（每轮一次小写，

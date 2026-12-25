@@ -91,7 +91,11 @@ class TurnInputs:
     def __init__(self,sid,mid,workspace=None):
         self.sid,self.mid=sid,mid
         with db._conn() as conn:
-            conn.execute("INSERT INTO turn_input_gates(session_id,user_mid,workspace) VALUES(?,?,?)",(sid,mid,str(workspace) if workspace is not None else None))
+            conn.execute(
+                "INSERT INTO turn_input_gates(session_id,user_mid,workspace) VALUES(?,?,?) "
+                "ON CONFLICT(session_id,user_mid) DO UPDATE SET state='open', workspace=excluded.workspace",
+                (sid,mid,str(workspace) if workspace is not None else None),
+            )
 
     def apply(self,agent):
         if agent.cancel_event.is_set(): return 0

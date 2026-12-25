@@ -20,13 +20,17 @@ M2 待落地：SqliteSaver checkpointer + 权限 interrupt（execute_tools 段�
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
 
 from langgraph.graph import END, START, StateGraph
 
+from agent_graph.checkpointer import get_checkpointer, make_thread_id
 from agent_graph.state import CHECKPOINT_VERSION, CURSOR_KEYS, TurnGraphState
+
+log = logging.getLogger("agent_graph")
 
 
 class _EventSink:
@@ -78,11 +82,13 @@ def _sync_out(agent, route: str) -> dict:
     return out
 
 
-def build_turn_graph(agent):
-    """装配单回合的图（节点闭包绑定本回合的 agent；M2 起在此挂 checkpointer）。"""
+def build_turn_graph(agent, *, checkpointer=None):
+    """装配单回合的图（节点闭包绑定本回合的 agent；M2a 起可挂 SqliteSaver）。"""
 
     def node_prepare(state: TurnGraphState) -> dict:
         _sync_in(state, agent)
+        if agent._loop["round_no"] >= agent._loop["hard_limit"]:
+            return _sync_out(agent, "wrap_up")
         # legacy 循环骨架的轮次自增在图路径由 prepare 节点承担（循环头 = 每次进入 prepare）
         agent._loop["round_no"] += 1
         ret = _collect(agent, agent._seg_round_head(
@@ -146,36 +152,87 @@ def build_turn_graph(agent):
     g.add_node("tools", node_tools)
     g.add_node("wrap_up", node_wrap_up)
     g.add_edge(START, "prepare")
-    g.add_edge("prepare", "request")
+    g.add_conditional_edges("prepare", lambda s: s["route"],
+                            {"request": "request", "wrap_up": "wrap_up"})
     g.add_edge("request", "digest")
     g.add_conditional_edges("digest", lambda s: s["route"],
                             {"prepare": "prepare", "tools": "tools", "done": END})
     g.add_conditional_edges("tools", lambda s: s["route"],
                             {"prepare": "prepare", "wrap_up": "wrap_up"})
     g.add_edge("wrap_up", END)
-    return g.compile()
+    return g.compile(checkpointer=checkpointer)
 
 
-def run_turn_graph(agent, user_input: str, user_message: dict | None):
+def run_turn_graph(
+    agent,
+    user_input: str,
+    user_message: dict | None,
+    *,
+    user_mid: str | None = None,
+    resume: bool = False,
+    checkpointer=None,
+):
     """回合事件流的图入口（Agent._turn_events 调用；yield 事件契约不变）。
 
     图跑在专用线程（graph.stream 驱动节点），事件经 _EventSink 队列**实时**
     转发给本生成器的消费者——权限等待阻塞在节点内部时，permission_request
     / tool_call 已先一步到达前端（按节点粒度缓冲会让 UI 在等待期间饿死，
     实测教训）。异常经队列转发到消费者线程重抛，语义与 legacy 一致。
-    M2 落地点：compile 时挂 SqliteSaver；权限 interrupt 从 tools 段内抛出，
-    这里以 Command(resume=decision) 续跑。
+
+    M2a：compile 挂 SqliteSaver（thread_id = `sid:user_mid`）；`resume=True`
+    时跳过 user_message 追加与旧工具结果清理，从 checkpoint 恢复循环游标，
+    注入中断提醒后从 prepare 续跑（round_no 接续、无重复 tool_call）。
     """
     sink = _EventSink()
     agent._event_collector = sink
-    # 回合级初始化与 legacy 同一段方法：历史/记忆快照/提醒状态/游标一次就位
-    agent._turn_usage, agent._turn_metrics = agent._seg_turn_setup(user_input, user_message)
+    # 回合级初始化与 legacy 同一段方法：历史/记忆快照/提醒状态/游标一次就位；
+    # resume=True 跳过追加 user_message 与清理旧工具结果（由库重建历史就位）。
+    agent._turn_usage, agent._turn_metrics = agent._seg_turn_setup(
+        user_input, user_message, resume=resume)
     agent._pending_msg = None
 
+    saver = checkpointer if checkpointer is not None else getattr(agent, "_checkpointer", None)
+    if saver is None:
+        try:
+            saver = get_checkpointer()
+        except Exception:
+            log.warning("初始化 SqliteSaver 失败，本回合降级为无 checkpointer 运行", exc_info=True)
+            saver = None
+
+    mid = user_mid or (user_message or {}).get("_mid")
+    thread_id = make_thread_id(agent.ctx.session_id, mid)
+    graph = build_turn_graph(agent, checkpointer=saver)
+    config = {"configurable": {"thread_id": thread_id}}
+
+    if resume:
+        restored_round = None
+        if saver is not None:
+            try:
+                snap = graph.get_state(config)
+                values = (snap.values or {}) if snap is not None else {}
+                if values.get("checkpoint_version") == CHECKPOINT_VERSION and values.get("round_no") is not None:
+                    for key in CURSOR_KEYS:
+                        if values.get(key) is not None:
+                            agent._loop[key] = values[key]
+                    restored_round = agent._loop["round_no"]
+            except Exception:
+                log.warning("续跑读取 checkpoint 失败（thread_id=%s），按默认游标继续",
+                            thread_id, exc_info=True)
+        if restored_round is not None:
+            reminder = (
+                f"（系统提醒：上次执行在第 {restored_round} 轮中断，服务已重启恢复。"
+                "请基于已有对话历史与工作区现状继续完成任务，避免重复已完成的写入操作。）"
+            )
+        else:
+            reminder = (
+                "（系统提醒：上次执行意外中断，服务已重启恢复。"
+                "请基于已有对话历史与工作区现状继续完成任务，避免重复已完成的写入操作。）"
+            )
+        agent.history.append({"role": "user", "_synthetic": True, "content": reminder})
+
     state: TurnGraphState = {key: agent._loop[key] for key in CURSOR_KEYS}
+    state["checkpoint_version"] = CHECKPOINT_VERSION
     state["route"] = "prepare"
-    graph = build_turn_graph(agent)
-    config = {"configurable": {"thread_id": agent.ctx.session_id or "turn"}}
 
     def _drive():
         try:

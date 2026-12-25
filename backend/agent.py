@@ -679,7 +679,14 @@ class Agent:
 
     # ------------------------------------------------------------------
 
-    def _turn_events(self, user_input: str, user_message: dict | None):
+    def _turn_events(
+        self,
+        user_input: str,
+        user_message: dict | None,
+        *,
+        user_mid: str | None = None,
+        resume: bool = False,
+    ):
         """回合事件流的双模式分发（AGENT_ORCHESTRATION 开关，见 agent_graph）。
 
         图路径（langgraph）与 legacy 路径产出的必须是同一份事件契约——前端
@@ -690,15 +697,27 @@ class Agent:
         if orchestration_mode() == "langgraph":
             try:
                 from agent_graph.graph import run_turn_graph
-                yield from run_turn_graph(self, user_input, user_message)
+                yield from run_turn_graph(
+                    self, user_input, user_message, user_mid=user_mid, resume=resume)
                 return
             except NotImplementedError:
                 log.warning("AGENT_ORCHESTRATION=langgraph 但图节点未实现（M1 落地前），本回合回退 legacy 循环")
             except ImportError:
                 log.warning("AGENT_ORCHESTRATION=langgraph 但 langgraph 未安装，本回合回退 legacy 循环")
-        yield from self._run(user_input, user_message)
+        if resume:
+            yield from self._run(user_input, user_message, resume=True)
+        else:
+            yield from self._run(user_input, user_message)
 
-    def run(self, user_input: str, user_message: dict | None = None, *, cancel_event=None):
+    def run(
+        self,
+        user_input: str,
+        user_message: dict | None = None,
+        *,
+        cancel_event=None,
+        user_mid: str | None = None,
+        resume: bool = False,
+    ):
         """生成器版核心循环：边跑边产出事件，供 Web 流式接口实时推给前端。
 
         user_message：完整的用户消息（OpenAI 格式，content 可以是带图片/文件的
@@ -738,7 +757,9 @@ class Agent:
         set_log_context(sid=self.ctx.session_id or "", turn="")
         stopped = False
         try:
-            for kind, payload in self._turn_events(user_input, user_message):
+            for kind, payload in self._turn_events(
+                user_input, user_message, user_mid=user_mid, resume=resume
+            ):
                 if kind == "done":
                     stopped = bool(payload.get("stopped"))  # 记下结局，循环外决定是否压缩
                 yield kind, payload
@@ -781,16 +802,21 @@ class Agent:
         """
         return self.permissions.resolve(request_id, decision)
 
-    def _seg_turn_setup(self, user_input: str, user_message: dict | None):
+    def _seg_turn_setup(self, user_input: str, user_message: dict | None, *, resume: bool = False):
         """回合级初始化段（原 _run 前半段原样搬入，legacy 与 agent_graph 图路径
         共用同一份）。返回 (usage_total, metrics)；循环游标装进 self._loop——
         分段后轮次/预算不能再是 _run 的局部变量，图路径的状态快照/恢复也读写
-        同一份结构。"""
+        同一份结构。
+
+        resume=True（M2a 中断续跑）：历史已由库重建（含本回合 user_message 与
+        中断前落盘的工具轮），跳过追加 user_message、清理旧工具结果与标记
+        _completion_feedback 过期；其余每回合瞬态运行属性照常初始化。"""
         from skills import context as skill_context
         self._completion_final = False
-        for message in self.history:
-            if message.get("_completion_feedback"):
-                message["_superseded"] = True
+        if not resume:
+            for message in self.history:
+                if message.get("_completion_feedback"):
+                    message["_superseded"] = True
         self._mutation_possible = False
         self._final_candidate = None
         self._project_digest = None
@@ -802,7 +828,8 @@ class Agent:
         self._skill_context = skill_context((user_message or {}).get("_skills", []))
         self.trace = []  # 每次提问重新记录过程轨迹
         self.reasoning_live = {}  # 进行中快照的推理缓冲同步重置（见 __init__ 注释）
-        self.history.append(user_message or {"role": "user", "content": user_input})
+        if not resume:
+            self.history.append(user_message or {"role": "user", "content": user_input})
         # 回合开始的两个"前缀稳定"动作，各自只在本回合做这一次——之后本回合
         # 的全部请求前缀逐字节不变，这是供应商自动前缀缓存能命中的前提：
         # ① 记忆索引快照：回合内模型写记忆 / 提取线程落盘都不再改 system
@@ -814,7 +841,8 @@ class Agent:
         #    都少带几万字符——长任务下稳赚。回合内不再重复清理：边界每轮前移
         #    会把"上一轮还是原文"的消息改成占位符，前缀逐轮失效，得不偿失。
         self._memory_snapshot = self._memory_blocks()
-        self._clear_old_tool_results()
+        if not resume:
+            self._clear_old_tool_results()
         # 提取本轮附带的图片（OpenAI content 数组里的 image_url 部分），挂进工具上下文。
         # 主模型看不见像素；analyze_image 工具借"视觉模型"看图时用的就是这份数据。
         # 防御：调用方传来的 user_message 若已是 _artifact 摘要桩（如旧版本在回合
@@ -884,7 +912,7 @@ class Agent:
             "overflow_recoveries": 0, "truncated_recoveries": 0,
         }
         return usage_total, metrics
-    def _run(self, user_input: str, user_message: dict | None = None):
+    def _run(self, user_input: str, user_message: dict | None = None, *, resume: bool = False):
         """run() 的实际循环体（run 只负责停止开关的生命周期）。
 
         P1 分段改造（agent_graph 图路径调用同一段方法）：轮次推进拆成
@@ -895,7 +923,7 @@ class Agent:
         初始化），两条路径读写同一份结构；事件序列与改造前逐条一致——由
         tests/test_agent_graph_diff.py 双模式对拍兜底。
         """
-        usage_total, metrics = self._seg_turn_setup(user_input, user_message)
+        usage_total, metrics = self._seg_turn_setup(user_input, user_message, resume=resume)
         _lp = self._loop
         while _lp["round_no"] < _lp["hard_limit"]:
             _lp["round_no"] += 1

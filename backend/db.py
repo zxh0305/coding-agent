@@ -1167,6 +1167,29 @@ def turn_seen(sid: str, user_mid: str) -> None:
                      (sid, user_mid))
 
 
+def running_turns() -> list[dict]:
+    """返回当前处于 running 状态的回合列表（启动恢复用，须在
+    mark_running_turns_interrupted() 之前调用）。"""
+    with _conn() as conn:
+        rows = conn.execute(
+            "SELECT t.session_id, t.user_mid, t.rounds, s.user_id "
+            "FROM session_turns t "
+            "JOIN sessions s ON s.id = t.session_id "
+            "WHERE t.state='running' "
+            "ORDER BY t.started ASC"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def finish_interrupted_submission(sid: str, user_mid: str) -> None:
+    """中断续跑收尾后把对应 submission_queue 的 interrupted 行归档为 finished。"""
+    with _conn() as conn:
+        conn.execute(
+            "UPDATE submission_queue SET state='finished', payload=NULL, reason='', "
+            "revision=revision+1 WHERE session_id=? AND mid=? AND state='interrupted'",
+            (sid, user_mid))
+
+
 def mark_running_turns_interrupted() -> int:
     """启动时调用：把所有残留的 running 改判 interrupted，返回改了几条。
 

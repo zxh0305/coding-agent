@@ -138,6 +138,68 @@ def resume_submissions():
             busref.log.exception("恢复提交失败，会话 %s", entry["session_id"])
 
 
+def resume_interrupted_turns(interrupted: list[dict], *, checkpointer=None) -> list[tuple[str, str]]:
+    """M2a 重启续跑入口：仅在 AGENT_ORCHESTRATION=langgraph 且存在未终结
+    checkpoint 时，对本次启动刚改判 interrupted 的回合按库重建历史 + checkpoint
+    游标自动续跑；游标丢失或 legacy 模式一律静默跳过（退化为现状 interrupted）。
+
+    返回实际拉起续跑的 (sid, user_mid) 列表。
+    """
+    from agent_graph.orchestration import LANGGRAPH, orchestration_mode
+    if orchestration_mode() != LANGGRAPH or not interrupted:
+        return []
+    from agent_graph.checkpointer import load_resumable_cursor
+
+    scheduled: list[tuple[str, str]] = []
+    for entry in interrupted:
+        sid = entry.get("session_id")
+        user_mid = entry.get("user_mid")
+        uid = entry.get("user_id")
+        if not sid or not user_mid or uid is None:
+            continue
+        info = load_resumable_cursor(sid, user_mid, checkpointer=checkpointer)
+        if info is None:
+            continue
+
+        def _worker(_sid=sid, _mid=user_mid, _uid=uid, _ckpt=checkpointer):
+            try:
+                _, agent = get_session(_sid, _uid)
+                if _ckpt is not None:
+                    agent._checkpointer = _ckpt
+                user_msg = next(
+                    (m for m in reversed(agent.history)
+                     if m.get("_mid") == _mid and m.get("role") == "user"),
+                    None,
+                )
+                if user_msg is None:
+                    user_msg = {"role": "user", "content": "", "_mid": _mid}
+                content = user_msg.get("content")
+                plain = str(user_msg.get("_input_text")
+                            or (content if isinstance(content, str) else ""))
+                busref._run_round(
+                    _sid, agent, plain, dict(user_msg), "", [],
+                    resume=True, resume_user_mid=_mid,
+                )
+                try:
+                    db.finish_interrupted_submission(_sid, _mid)
+                    _publish_queue(_sid)
+                except Exception:
+                    busref.log.exception("续跑收尾清理队列状态失败，会话 %s", _sid)
+            except Exception:
+                busref.log.exception("中断回合续跑失败，会话 %s (user_mid=%s)", _sid, _mid)
+
+        thread = threading.Thread(
+            target=_worker, daemon=True, name="resume-" + sid[:8]
+        )
+        thread.start()
+        scheduled.append((sid, user_mid))
+        busref.log.info(
+            "会话 %s 回合 %s 命中 checkpoint（第 %s 轮，next=%s），已拉起后台续跑",
+            sid, user_mid[:8], info["cursor"].get("round_no"), info.get("next"),
+        )
+    return scheduled
+
+
 class SessionRoutes:
     # ---------- 问答：命令接口（POST 立即返回）+ 常驻事件流（GET events） ----------
 

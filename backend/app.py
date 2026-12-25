@@ -490,7 +490,9 @@ def boot(console: bool = True) -> str:
     load_env_file(str(ENV_FILE))   # 读 .env（首库播种 / 默认供应商 / 默认工作区用）
     db.init_db()                   # 建表 + 播种（已初始化则跳过）
     # 回合状态机：此刻内存里没有任何回合在跑，库里还挂着 running 的只可能是
-    # 上次进程退出时没来得及收尾的——改判 interrupted，列表不再谎报"运行中"。
+    # 上次进程退出时没来得及收尾的——先抓清单供 langgraph 模式按 checkpoint
+    # 续跑，再统一改判 interrupted，列表不再谎报"运行中"。
+    pending_running = db.running_turns()
     n_ints = db.mark_running_turns_interrupted()
     if n_ints:
         print(f"⚠️ {n_ints} 个回合在进程退出时仍在运行，已标记为中断", flush=True)
@@ -516,8 +518,11 @@ def boot(console: bool = True) -> str:
     if m:
         print(f"🧹 已回收 {m} 个过期日志文件", flush=True)
     log_file = setup_logging(console=console)
-    # 恢复上次进程退出时尚未被 worker 认领的提交（与 legacy 启动一致）
-    from routes.sessions import resume_submissions
+    # 恢复中断回合（langgraph + 命中 checkpoint）与上次进程退出时尚未被 worker 认领的提交
+    from routes.sessions import resume_interrupted_turns, resume_submissions
+    resumed = resume_interrupted_turns(pending_running)
+    if resumed:
+        print(f"🔄 已按 checkpoint 续跑 {len(resumed)} 个中断回合", flush=True)
     resume_submissions()
     return log_file
 
