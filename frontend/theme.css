@@ -1646,6 +1646,23 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 :root { --pane-w: 460px; }
 .side-pane { flex: 0 0 auto; width: var(--pane-w); min-width: 260px; height: 100vh; display: flex; flex-direction: column; background: var(--panel-c); border-left: 1px solid var(--line); overflow: hidden; }
 .side-pane.hidden { display: none; }
+/* 右侧边栏全屏：自动铺满主区（任务栏展开时顶到任务栏，任务栏收起时铺满整窗） */
+#layout.spane-fullscreen > main.main { display: none !important; }
+#layout.spane-fullscreen > .side-pane {
+  flex: 1 1 auto !important; width: auto !important; max-width: none !important;
+  min-width: 0;
+}
+#layout.spane-fullscreen .spane-resizer { display: none; }
+.spane-back-btn {
+  flex: none; height: 26px; padding: 0 10px; margin-right: 4px;
+  border: 1px solid var(--line-2); border-radius: var(--r-full);
+  background: var(--canvas); color: var(--fg-2); font-size: var(--fs-12); font-weight: 500;
+  cursor: pointer; transition: background var(--dur-fast), color var(--dur-fast);
+}
+.spane-back-btn:hover { background: var(--fill-hover); color: var(--fg); }
+.spane-back-btn.hidden { display: none; }
+.spane-tab-fs.active { background: var(--fill-active); color: var(--fg); }
+.side-pane.is-fullscreen .docs-panel .docs-view { max-width: 960px; margin: 0 auto; width: 100%; }
 /* 高 52px：与主区 .top-bar（52px）底边线完全对齐 */
 .spane-tabs { display: flex; align-items: center; gap: 2px; height: 52px; padding: 0 16px 0 8px; border-bottom: 1px solid var(--line); flex: none; min-width: 0; }
 .spane-tab { display: inline-flex; align-items: center; gap: 6px; height: 30px; max-width: 168px; padding: 0 4px 0 10px; border: 0; border-radius: var(--r-md); background: transparent; color: var(--fg-3); font-size: var(--fs-12); font-weight: 500; cursor: pointer; white-space: nowrap; flex: none; }

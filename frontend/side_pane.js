@@ -57,7 +57,7 @@
     } catch { pre.textContent = content; }
   }
 
-  const state = { tabs: [], active: null, recent: [], open: false };
+  const state = { tabs: [], active: null, recent: [], open: false, fullscreen: false };
   let pane, tabsEl, bodyEl;
 
   // ---------- 请求：工作区与会话工具同源（新任务态把预选/默认目录带给服务端） ----------
@@ -848,9 +848,18 @@
     }
     const add = iconBtn("plus", "新标签页", "new");
     add.classList.add("spane-tab-add");
+    const back = node("button", "spane-back-btn" + (state.fullscreen ? "" : " hidden"), "返回对话");
+    back.type = "button"; back.dataset.act = "exit-fs"; back.title = "返回分屏对话（Esc）";
+    const fs = node("button", "spane-ibtn spane-tab-fs" + (state.fullscreen ? " active" : ""));
+    fs.type = "button"; fs.dataset.act = "toggle-fs";
+    fs.title = state.fullscreen ? "还原分屏（Esc）" : "全屏展开";
+    fs.setAttribute("aria-label", fs.title);
+    fs.innerHTML = state.fullscreen
+      ? '<svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>'
+      : '<svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
     const shut = iconBtn("panel-right-close", "收起侧栏", "close-pane");
     shut.classList.add("spane-tab-shut");
-    tabsEl.append(strip, add, shut);
+    tabsEl.append(strip, add, back, fs, shut);
     const activeBtn = strip.querySelector(".spane-tab.active");
     if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
       activeBtn.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -957,7 +966,24 @@
     syncSideToggle(true);
     render(); persist();
   }
+  function applyFullscreenDom() {
+    const on = !!(state.open && state.fullscreen);
+    const layout = el("layout");
+    if (layout) layout.classList.toggle("spane-fullscreen", on);
+    if (pane) pane.classList.toggle("is-fullscreen", on);
+    requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+  }
+  function setFullscreen(on) {
+    if (!state.open && on) return;
+    const next = !!on;
+    if (state.fullscreen === next) return;
+    state.fullscreen = next;
+    applyFullscreenDom();
+    render();
+  }
   function close() {
+    state.fullscreen = false;
+    applyFullscreenDom();
     pane.classList.add("hidden");
     state.open = false;
     syncSideToggle(false);
@@ -1012,6 +1038,7 @@
     }
     // 左缘拖宽：复用上面的 clampPaneW，允许拖到接近满宽；写回 --pane-w 并持久化。
     pane.querySelector(".spane-resizer").addEventListener("pointerdown", e => {
+      if (state.fullscreen) return;
       e.preventDefault();
       const startX = e.clientX, startW = pane.getBoundingClientRect().width;
       document.body.classList.add("spane-resizing");
@@ -1030,7 +1057,7 @@
       document.addEventListener("pointerup", up);
     });
     window.addEventListener("resize", () => {
-      if (!state.open) return;
+      if (!state.open || state.fullscreen) return;
       const cur = Math.round(pane.getBoundingClientRect().width);
       if (cur > clampPaneW(cur)) {
         document.documentElement.style.setProperty("--pane-w", clampPaneW(cur) + "px");
@@ -1039,11 +1066,24 @@
     tabsEl.addEventListener("click", e => {
       const act = e.target.closest("[data-act]")?.dataset.act;
       if (act === "new") return openLauncher();
+      if (act === "toggle-fs") return setFullscreen(!state.fullscreen);
+      if (act === "exit-fs") return setFullscreen(false);
       if (act === "close-pane") return close();
       const b = e.target.closest(".spane-tab");
       if (!b) return;
       if (e.target.closest(".spane-tab-x")) return closeTab(b.dataset.id);
       state.active = b.dataset.id; show();
+    });
+    tabsEl.addEventListener("dblclick", e => {
+      if (e.target.closest("button")) return;
+      setFullscreen(!state.fullscreen);
+    });
+    window.addEventListener("keydown", e => {
+      if (e.key !== "Escape" || !state.open || !state.fullscreen) return;
+      const tag = (document.activeElement && document.activeElement.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || document.activeElement?.classList?.contains("xterm-helper-textarea")) return;
+      e.preventDefault();
+      setFullscreen(false);
     });
     // 中键关标签（与浏览器习惯一致），右键弹标签菜单
     tabsEl.addEventListener("auxclick", e => {
@@ -1066,6 +1106,8 @@
     open(kind) { ensureDom(); kind ? open(kind) : state.tabs.length ? show() : openLauncher(); },
     close() { if (state.open) close(); },
     isOpen: () => state.open,
+    isFullscreen: () => state.fullscreen,
+    setFullscreen(on) { ensureDom(); setFullscreen(on); },
     // 收编标签的开关/关闭（app.js 的文档栏 / 浏览器栏开关走这两个）。
     // 返回 true = SidePane 接管了；app.js 据此跳过旧的三栏直开逻辑。
     toggleHosted(kind) {
