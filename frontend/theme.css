@@ -1849,10 +1849,11 @@ html[data-theme="dark"] .intent-drift-title { color: #fbbf24; }
 }
 html[data-theme="dark"] .intent-pill.is-drift { color: #fbbf24; }
 
-/* ---------- 30. 输入框上方 ZCode 风格双胶囊（任务清单 + 文件变更） ---------- */
+/* ---------- 30. 输入框外部上方 ZCode 风格双胶囊（任务清单 + 文件变更） ---------- */
 .composer-dock {
-  position: relative; width: 100%; display: flex; flex-direction: column; align-items: center;
-  margin-bottom: 8px; z-index: 26; pointer-events: none;
+  position: relative; width: 100%; max-width: var(--col-max, 820px); margin: 0 auto 8px;
+  display: flex; flex-direction: column; align-items: center;
+  flex: none; z-index: 26; pointer-events: none;
 }
 .composer-dock.hidden { display: none; }
 .dock-pills {

@@ -123,7 +123,8 @@
         '</button>' +
       '</div>';
 
-    composer.insertBefore(dockEl, composer.firstChild);
+    // 挂载在 .composer 外部正上方（兄弟节点），绝不放进输入框圆角框内部
+    composer.parentNode.insertBefore(dockEl, composer);
 
     dockEl.querySelector("#dock-pill-todo").addEventListener("click", function (e) {
       e.stopPropagation();
@@ -166,15 +167,17 @@
     diffBox.classList.remove("hidden");
     headEl.textContent = "Diff 预览 · " + relPath;
 
+    var sid = store.getActive().sid;
     var ws = typeof workspaceFn === "function" ? workspaceFn() : "";
-    var cacheKey = ws + "::" + relPath;
+    var cacheKey = (sid || ws) + "::" + relPath;
     if (diffCache.has(cacheKey)) {
       renderDiffLines(bodyEl, diffCache.get(cacheKey));
       return;
     }
     bodyEl.textContent = "正在加载差异…";
     var qs = new URLSearchParams({ path: relPath });
-    if (ws) qs.set("workspace", ws);
+    if (sid) qs.set("session_id", sid);
+    else if (ws) qs.set("workspace", ws);
     fetchFn("/api/git/file_diff?" + qs.toString())
       .then(function (data) {
         var text = (data && (data.diff || data.content)) || "(无文本差异)";
