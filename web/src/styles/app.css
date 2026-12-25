@@ -1,0 +1,87 @@
+@import "tailwindcss";
+@import "./tokens.css";
+@import "@xterm/xterm/css/xterm.css";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg-canvas);
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Streamdown Markdown 排版与宽表格防撑爆约束 */
+.prose-v2 p {
+  margin: 0.45em 0;
+}
+.prose-v2 h1,
+.prose-v2 h2,
+.prose-v2 h3 {
+  font-weight: 600;
+  margin: 1em 0 0.45em;
+  line-height: 1.35;
+}
+.prose-v2 h1 { font-size: 1.25em; }
+.prose-v2 h2 { font-size: 1.12em; }
+.prose-v2 h3 { font-size: 1.02em; }
+.prose-v2 ul,
+.prose-v2 ol {
+  margin: 0.45em 0;
+  padding-left: 1.4em;
+}
+.prose-v2 li {
+  margin: 0.2em 0;
+}
+.prose-v2 code {
+  font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+  background: var(--bg-muted);
+  padding: 0.12em 0.35em;
+  border-radius: 4px;
+}
+.prose-v2 pre {
+  margin: 0.7em 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+  max-width: 100%;
+}
+.prose-v2 pre code {
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.prose-v2 table {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 0.75em 0;
+  font-size: 12.5px;
+}
+.prose-v2 th,
+.prose-v2 td {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: left;
+  white-space: nowrap;
+}
+.prose-v2 th {
+  background: var(--bg-subtle);
+  font-weight: 600;
+}
+.prose-v2 blockquote {
+  margin: 0.6em 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--border-strong);
+  color: var(--fg-muted);
+}

@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+:root {
+  --canvas: #f8f8f8;
+  --sidebar-c: #f1f1f1;
+  --panel-c: #ffffff;
+  --fg: #141413;
+  --fg-2: color-mix(in srgb, var(--fg) 72%, transparent);
+  --fg-3: color-mix(in srgb, var(--fg) 52%, transparent);
+  --fg-4: color-mix(in srgb, var(--fg) 36%, transparent);
+  --line: color-mix(in srgb, var(--fg) 10%, transparent);
+  --line-2: color-mix(in srgb, var(--fg) 18%, transparent);
+  --fill-soft: color-mix(in srgb, var(--fg) 4%, transparent);
+  --fill-hover: color-mix(in srgb, var(--fg) 6%, transparent);
+  --fill-active: color-mix(in srgb, var(--fg) 10%, transparent);
+  --accent: #2563eb;
+  --success: #16a34a;
+  --warning: #d97706;
+  --danger: #dc2626;
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "PingFang SC", monospace;
+}
+
+[data-theme="dark"] {
+  --canvas: #161616;
+  --sidebar-c: #1c1c1c;
+  --panel-c: #222222;
+  --fg: #ececec;
+  --fg-2: color-mix(in srgb, var(--fg) 72%, transparent);
+  --fg-3: color-mix(in srgb, var(--fg) 52%, transparent);
+  --fg-4: color-mix(in srgb, var(--fg) 36%, transparent);
+  --line: rgb(255 255 255 / 10%);
+  --line-2: rgb(255 255 255 / 18%);
+  --fill-soft: rgb(255 255 255 / 5%);
+  --fill-hover: rgb(255 255 255 / 7%);
+  --fill-active: rgb(255 255 255 / 11%);
+  --accent: #60a5fa;
+  --success: #46bf72;
+  --warning: #ff8a30;
+  --danger: #ff5c5c;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  background: var(--canvas);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.75;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+
+@keyframes pg-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+.shimmer-text {
+  background: linear-gradient(90deg, var(--fg-3) 0%, var(--fg) 50%, var(--fg-3) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: pg-shimmer 1.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shimmer-text { animation: none; background: none; color: var(--fg-2); }
+}

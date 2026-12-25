@@ -37,3 +37,7 @@ docs/agent-architecture-review-2026-12.md
 frontend/assets/*
 !frontend/assets/icon.svg
 !frontend/assets/icon-*.png
+
+# React v2 前端构建产物与依赖
+web/node_modules/
+web/dist/
