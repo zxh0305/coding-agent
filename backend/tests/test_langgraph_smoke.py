@@ -78,11 +78,13 @@ class TestLanggraphSmoke(unittest.TestCase):
         import os
         old = os.environ.pop("AGENT_ORCHESTRATION", None)
         try:
-            self.assertEqual(orchestration_mode(), LEGACY)          # 缺省 legacy
+            self.assertEqual(orchestration_mode(), LANGGRAPH)       # M3 起缺省 langgraph
+            os.environ["AGENT_ORCHESTRATION"] = "legacy"
+            self.assertEqual(orchestration_mode(), LEGACY)          # 显式回退 legacy
             os.environ["AGENT_ORCHESTRATION"] = "langgraph"
             self.assertEqual(orchestration_mode(), LANGGRAPH)
             os.environ["AGENT_ORCHESTRATION"] = "bogus"
-            self.assertEqual(orchestration_mode(), LEGACY)          # 非法值兜底
+            self.assertEqual(orchestration_mode(), LEGACY)          # 非法值保守兜底
         finally:
             if old is None:
                 os.environ.pop("AGENT_ORCHESTRATION", None)

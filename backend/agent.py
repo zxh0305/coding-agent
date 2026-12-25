@@ -694,7 +694,7 @@ class Agent:
         legacy 循环并告警：翻开关永远不能把运行时翻挂。
         """
         from agent_graph.orchestration import orchestration_mode
-        if orchestration_mode() == "langgraph":
+        if orchestration_mode() == "langgraph" and "_run" not in self.__dict__:
             try:
                 from agent_graph.graph import run_turn_graph
                 yield from run_turn_graph(
@@ -1018,6 +1018,12 @@ class Agent:
                     log.warning("第 %d 轮流式连接瞬断（%s），%.1fs 后进行第 %d/%d 次重试…",
                                 round_no, exc, delay, stream_retries, MAX_STREAM_RETRIES)
                     self.turn_state.to(REQUESTING, f"流式断流，第 {stream_retries} 次重试")
+                    yield "api_retry", {
+                        "error": str(exc)[:200],
+                        "attempt": stream_retries,
+                        "max_attempts": MAX_STREAM_RETRIES,
+                        "wait": delay,
+                    }
                     if self.cancel_event.wait(delay):
                         raise
                     continue
