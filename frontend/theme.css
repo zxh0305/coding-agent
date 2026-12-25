@@ -1848,3 +1848,98 @@ html[data-theme="dark"] .intent-drift-title { color: #fbbf24; }
   color: #b45309;
 }
 html[data-theme="dark"] .intent-pill.is-drift { color: #fbbf24; }
+
+/* ---------- 30. 输入框上方 ZCode 风格双胶囊（任务清单 + 文件变更） ---------- */
+.composer-dock {
+  position: relative; width: 100%; display: flex; flex-direction: column; align-items: center;
+  margin-bottom: 8px; z-index: 26; pointer-events: none;
+}
+.composer-dock.hidden { display: none; }
+.dock-pills {
+  pointer-events: auto; display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px;
+}
+.dock-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 11px; border-radius: var(--r-full);
+  border: 1px solid var(--line-2); background: var(--panel-c);
+  color: var(--fg); font-size: var(--fs-12); font-weight: 500;
+  box-shadow: var(--shadow-sm); cursor: pointer; transition: background .15s, border-color .15s;
+}
+.dock-pill.hidden { display: none; }
+.dock-pill:hover { background: var(--fill-hover); }
+.dock-pill.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--panel-c) 90%, var(--accent) 10%);
+}
+.dock-pill-todo-count { color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.dock-pill-files-stat { display: inline-flex; gap: 4px; font-family: var(--font-mono); font-size: 11px; }
+.dock-add { color: var(--success); }
+.dock-del { color: var(--danger); }
+
+.dock-pop-anchor {
+  position: relative; width: 100%; display: flex; justify-content: center; pointer-events: none;
+}
+.dock-pop {
+  pointer-events: auto; position: absolute; bottom: 8px;
+  width: min(460px, calc(100vw - 48px));
+  border-radius: var(--r-lg); border: 1px solid var(--line-2);
+  background: var(--panel-c); box-shadow: var(--shadow-lg);
+  overflow: hidden; animation: pop-in .16s ease-out;
+}
+.dock-pop.hidden { display: none; }
+.dock-todo-list { padding: 10px 14px; display: flex; flex-direction: column; gap: 7px; max-height: 240px; overflow-y: auto; }
+.dock-todo-row { display: flex; align-items: flex-start; gap: 8px; font-size: var(--fs-12); line-height: 1.5; color: var(--fg-3); }
+.dock-todo-row.is-done { color: var(--fg-4); }
+.dock-todo-row.is-done .dock-todo-txt { text-decoration: line-through; }
+.dock-todo-row.is-done .dock-todo-mark { color: var(--success); }
+.dock-todo-row.is-active { color: var(--fg); font-weight: 550; }
+.dock-todo-row.is-active .dock-todo-mark { color: var(--accent); }
+.dock-todo-mark { flex: none; width: 14px; text-align: center; }
+.dock-todo-txt { flex: 1; min-width: 0; word-break: break-word; }
+.dock-todo-foot {
+  display: flex; align-items: center; gap: 10px; padding: 7px 14px;
+  border-top: 1px solid var(--line); background: var(--sidebar-c);
+  font-size: 11px; color: var(--fg-3);
+}
+.dock-progress { flex: 1; height: 4px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.dock-progress-fill { height: 100%; border-radius: 99px; background: var(--success); transition: width .2s ease; }
+.dock-progress-txt { flex: none; font-variant-numeric: tabular-nums; }
+
+.dock-pop-files { width: min(520px, calc(100vw - 48px)); }
+.dock-files-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--sidebar-c);
+  font-size: var(--fs-12);
+}
+.dock-files-title { font-weight: 600; color: var(--fg); }
+.dock-files-head-r { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 11px; }
+.dock-refresh-btn {
+  padding: 2px 7px; border: 1px solid var(--line-2); border-radius: var(--r-sm);
+  background: var(--panel-c); color: var(--fg-2); font-size: 11px; font-family: var(--font-sans); cursor: pointer;
+}
+.dock-refresh-btn:hover { background: var(--fill-hover); color: var(--fg); }
+.dock-files-list { max-height: 200px; overflow-y: auto; }
+.dock-file-row {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 14px;
+  border: 0; border-bottom: 1px solid var(--line); background: transparent;
+  font-size: var(--fs-12); text-align: left; cursor: pointer;
+}
+.dock-file-row:last-child { border-bottom: 0; }
+.dock-file-row:hover, .dock-file-row.selected { background: var(--fill-hover); }
+.dock-file-badge {
+  flex: none; width: 16px; text-align: center; font-family: var(--font-mono); font-size: 10.5px; font-weight: 600;
+  border-radius: 4px; padding: 1px 0;
+}
+.dock-file-badge.is-add { background: rgba(22, 163, 74, .14); color: var(--success); }
+.dock-file-badge.is-del { background: rgba(220, 38, 38, .14); color: var(--danger); }
+.dock-file-badge.is-mod { background: rgba(217, 119, 6, .14); color: var(--warning); }
+.dock-file-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--fg); }
+.dock-file-stat { flex: none; font-family: var(--font-mono); font-size: 11px; }
+.dock-diff-box { border-top: 1px solid var(--line); background: var(--sidebar-c); }
+.dock-diff-box.hidden { display: none; }
+.dock-diff-head { padding: 5px 12px; font-size: 11px; font-family: var(--font-mono); color: var(--fg-3); border-bottom: 1px solid var(--line); }
+.dock-diff-body { max-height: 180px; overflow: auto; padding: 6px 10px; font-family: var(--font-mono); font-size: 11px; line-height: 1.5; }
+.dock-diff-line { white-space: pre; color: var(--fg-2); padding: 0 4px; }
+.dock-diff-line.is-add { background: rgba(22, 163, 74, .12); color: var(--success); }
+.dock-diff-line.is-del { background: rgba(220, 38, 38, .12); color: var(--danger); }
+.dock-diff-line.is-hunk { color: var(--accent); }

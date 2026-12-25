@@ -27,7 +27,7 @@
     { key: "memory", native: true, title: "记忆", icon: "brain", desc: "个人 / 项目两层记忆" },
     { key: "attach", title: "附件", icon: "paperclip", desc: "本任务上传过的附件（浮窗）", open: () => { if (typeof toggleAttachPop === "function" && el("attach-pop")?.classList.contains("hidden")) toggleAttachPop(); } },
     { key: "git", title: "提交记录", icon: "git-branch", desc: "项目的 Git 提交历史（浮窗）", open: () => { if (typeof toggleGitPop === "function" && el("git-pop")?.classList.contains("hidden")) toggleGitPop(); } },
-    { key: "todo", native: true, title: "任务清单", icon: "list-checks", desc: "本任务进行中的任务清单" },
+    // 任务清单已迁至输入框上方 ZCode 双胶囊停靠条（composer_dock.js），不再占用侧边栏标签
     { key: "exp", title: "实验", icon: "flask-conical", desc: "实验与运行记录", open: () => el("exp-open")?.click() },
   ];
   const metaOf = key => key === "launcher" ? { title: "新标签页", icon: "layout-grid" }

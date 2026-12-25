@@ -680,6 +680,7 @@ async function newTask(presetProject = null) {
   updateCtxChip();
   resetStatBar();      // 新任务态：上一会话的统计数字清零并隐藏状态条
   window.IntentGuardUI?.setSession(null, null);
+  window.ComposerDockUI?.setSession(null);
   setWorkspacePending(false);
   if (presetProject) {
     // 直接绑定项目的新任务：工具栏立刻显示项目名（绑定发生在首条消息建会话时）
@@ -1151,6 +1152,7 @@ async function loadHistoryPage() {
       scheduleRail();
     }
     window.IntentGuardUI?.setSession(sid, data.intent_status || null);
+    window.ComposerDockUI?.setSession(sid);
     if (!data.messages.length) { updateLoadOlder(); return; }
     histOldestOrd = data.messages[0].ord;
     const frag = document.createDocumentFragment();
@@ -4316,8 +4318,8 @@ function applyEvent(evt, seq) {
   } else if (t === "check_update") {
     TurnChecksUI.update(evt);
   } else if (t === "turn_changes") {
-    // 本回合改了哪些文件（后端 snapshot.diff，turn_end 之前到达）。与历史
-    // 回放走同一个渲染器：折叠条样式与「执行过程」一致，默认收起。
+    // 本回合改了哪些文件（后端 snapshot.diff，turn_end 之前到达）。同步刷新输入框上方文件变更胶囊。
+    window.ComposerDockUI?.refreshFiles(currentSession);
     chatEl.appendChild(blocksRenderer.renderBlock({
       kind: "changes", stat: evt.stat || "", diff: evt.diff || "",
       truncated: !!evt.truncated, verification: TurnChecksUI.has(evt.user_mid) ? undefined : evt.verification,
@@ -6043,6 +6045,9 @@ function setSessionTodos(todos) {
   sessionTodos = Array.isArray(todos) ? todos : [];
   renderTodoChip();
   renderTodoPop();
+  // ZCode 模式：任务清单统一由输入框上方双胶囊停靠条展示，不再自动弹开旧侧栏/顶栏浮窗
+  window.ComposerDockUI?.setTodos(currentSession, sessionTodos);
+  return;
   // streaming 期间清单数据到达（todo_update 常晚于 turn_start）：若浮窗还没
   // 弹开且不是用户手动关掉的，主动展开——满足"任务过程中展开常驻"。
   const pop = $("todo-pop");
@@ -6075,7 +6080,7 @@ function setSessionTodos(todos) {
 function renderTodoChip() {
   const chip = $("todo-chip"), badge = $("todo-badge");
   if (!chip || !badge) return;
-  if (!sessionTodos.length) {          // 无清单：入口隐藏
+  if (window.ComposerDockUI || !sessionTodos.length) { // 交由输入框上方双胶囊展示，顶栏不再重复占格
     chip.classList.add("hidden");
     return;
   }
@@ -7602,6 +7607,10 @@ async function moveMemoryEntry(file, fromLayer) {
 
 // 绑定右侧意图偏航浮窗「一键纠偏」：运行中直接作为 Steer 发给当前智能体，空闲则直接发送
 window.addEventListener("DOMContentLoaded", () => {
+  window.ComposerDockUI?.configure({
+    apiFetch: api,
+    getWorkspace: () => (typeof currentWsPath === "string" ? currentWsPath : ""),
+  });
   window.IntentGuardUI?.setSteerHandler((text, sid) => {
     if (!text) return;
     if (sid && sid !== currentSession) return;
