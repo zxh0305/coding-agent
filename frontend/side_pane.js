@@ -394,8 +394,8 @@
     connect();
 
     return {
-      el: root,
-      onShow: () => { setTimeout(() => { syncSize(); term.focus(); }, 20); },
+      root,
+      onShow: () => { setTimeout(() => { syncSize(); term.focus(); }, 30); },
       refresh: () => { syncSize(); },
       destroy: () => {
         alive = false;

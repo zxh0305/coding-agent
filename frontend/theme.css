@@ -1653,15 +1653,15 @@ button.m-crumb:hover { background: var(--fill-hover); color: var(--fg); }
 .choose-btn { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- 28. 侧栏快捷图标（主题切换 + Cmd+K）、流光思考、命令面板与真 PTY 终端 ---------- */
-.side-quick-bar { display: flex; align-items: center; gap: 4px; padding: 0 10px 6px; }
+.side-quick-bar { display: flex; align-items: center; gap: 6px; padding: 0 12px 6px; width: 100%; box-sizing: border-box; }
 .side-quick-btn {
-  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px;
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; box-sizing: border-box;
   border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel-c);
   color: var(--fg-2); font-size: var(--fs-12); cursor: pointer; transition: background .15s, color .15s;
 }
 .side-quick-btn:hover { background: var(--fill-hover); color: var(--fg); }
-.side-quick-btn.icon-only { width: 28px; padding: 0; justify-content: center; flex: none; }
-.side-quick-btn.cmd-trigger { flex: 1; justify-content: space-between; }
+.side-quick-btn.icon-only { width: 28px; min-width: 28px; padding: 0; justify-content: center; flex: 0 0 28px; position: relative; z-index: 2; }
+.side-quick-btn.cmd-trigger { flex: 1 1 0; min-width: 0; overflow: hidden; justify-content: space-between; }
 .side-quick-kbd { font-size: 10.5px; color: var(--fg-4); font-family: ui-monospace, Menlo, monospace; }
 
 @keyframes zcode-shimmer {
