@@ -480,7 +480,13 @@ def _lan_ips() -> list[str]:
     return sorted(ips)
 
 
-def main():
+def boot(console: bool = True) -> str:
+    """启动前的数据准备与日志初始化（旧 main 的前半段）。
+
+    新入口 backend/server/run.py 复用同一套启动步骤（数据迁移/清理/日志/
+    resume_submissions），保证 FastAPI 运行时与 legacy 运行时的启动行为一致。
+    返回日志文件路径。
+    """
     load_env_file(str(ENV_FILE))   # 读 .env（首库播种 / 默认供应商 / 默认工作区用）
     db.init_db()                   # 建表 + 播种（已初始化则跳过）
     # 回合状态机：此刻内存里没有任何回合在跑，库里还挂着 running 的只可能是
@@ -509,7 +515,15 @@ def main():
     m = prune_old_logs(log_dir, int(os.environ.get("LOG_KEEP_DAYS", "14")))
     if m:
         print(f"🧹 已回收 {m} 个过期日志文件", flush=True)
-    log_file = setup_logging(console=True)
+    log_file = setup_logging(console=console)
+    # 恢复上次进程退出时尚未被 worker 认领的提交（与 legacy 启动一致）
+    from routes.sessions import resume_submissions
+    resume_submissions()
+    return log_file
+
+
+def main():
+    log_file = boot(console=True)
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     # 长连接并发调优（SSE 每连接一个线程、常驻不释放）：
@@ -521,8 +535,6 @@ def main():
     #    P50 曾达 3.1s，正是 backlog 打满 + 逐条 accept 的排队现象）；
     # 3) block_on_close=False：连接关闭不在 shutdown 时阻塞 join。
     server.daemon_threads = True
-    from routes.sessions import resume_submissions
-    resume_submissions()
     server.request_queue_size = 256
     server.block_on_close = False
     log.info("Web 服务启动 0.0.0.0:%d（数据文件 %s）", port, db.DB_PATH)

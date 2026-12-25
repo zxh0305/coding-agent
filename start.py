@@ -34,5 +34,7 @@ def main():
                 print('内置浏览器内核安装失败：浏览器工具将不可用。'
                       '国内网络可设 PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright 后重跑；'
                       '或设 BROWSER_CHROME_PATH 指向本机 Chrome 来降级',flush=True)
-    if not args.install_only:subprocess.run([str(python),str(root/'backend/app.py'),str(args.port)],cwd=root,check=True)
+    # 主运行时：FastAPI + uvicorn（backend/server/run.py）；AGENT_TRANSPORT=legacy 回退旧入口
+    entry=root/'backend/app.py' if os.environ.get('AGENT_TRANSPORT','').strip().lower()=='legacy' else root/'backend/server/run.py'
+    if not args.install_only:subprocess.run([str(python),str(entry),str(args.port)],cwd=root,check=True)
 if __name__=='__main__':main()

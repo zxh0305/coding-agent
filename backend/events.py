@@ -27,6 +27,7 @@ seq 与 mid 是两套身份，绝不混用：seq 是【事件】在会话内单�
 计数器的客户端一律走 resync 全量刷新，因此持久化只需保证"不回退"。
 """
 
+import asyncio
 import json
 import logging
 import threading
@@ -92,6 +93,82 @@ def sse_frame(seq: int | None, event: dict) -> bytes:
         lines.append(f"id: {seq}")
     lines.append("data: " + json.dumps(event, ensure_ascii=False))
     return ("\n".join(lines) + "\n\n").encode("utf-8")
+
+
+class AsyncSubscriber:
+    """事件总线的异步订阅者（FastAPI 原生 SSE 用）。
+
+    发布者（回合 worker 线程）与消费者（uvicorn 事件循环）不在同一个线程：
+    deliver() 用 loop.call_soon_threadsafe 把投递切到事件循环线程，asyncio.Queue
+    只在循环线程里读写——与 queue.Queue 的线程安全语义等价，但消费端可以
+    await（不再需要一个常驻线程挂在 q.get(timeout=15) 上）。
+
+    队列满时丢最旧、留最新，与 ThreadSubscriber 同策略（见
+    SUBSCRIBER_QUEUE_MAX 的论证）；缺口由 replay_plan / resync 兜底。
+    """
+
+    def __init__(self, loop: asyncio.AbstractEventLoop,
+                 maxsize: int = SUBSCRIBER_QUEUE_MAX):
+        self._loop = loop
+        self._q: asyncio.Queue = asyncio.Queue(maxsize=maxsize)
+        self._closed = False
+        self._dropped = 0
+        self._drop_warned_at = 0.0
+
+    # ---------- 发布侧（任意线程） ----------
+
+    def deliver(self, item) -> None:
+        """发布者投递一条 (seq, event)。绝不阻塞发布者（同 ThreadSubscriber）。"""
+        if self._closed:
+            return
+        try:
+            self._loop.call_soon_threadsafe(self._put, item)
+        except RuntimeError:
+            # 事件循环已关闭（进程收尾）：丢弃即可，与"客户端已断开"同语义
+            pass
+
+    def close(self) -> None:
+        """会话被删除时收摊：向队列塞 None 哨兵（SessionEvents.close 调用）。"""
+        self._closed = True
+        try:
+            self._loop.call_soon_threadsafe(self._put_sentinel)
+        except RuntimeError:
+            pass
+
+    # ---------- 循环线程 ----------
+
+    def _put(self, item) -> None:
+        try:
+            self._q.put_nowait(item)
+        except asyncio.QueueFull:
+            try:
+                self._q.get_nowait()      # 丢最旧
+                self._q.put_nowait(item)  # 再放最新的
+            except (asyncio.QueueEmpty, asyncio.QueueFull):
+                pass  # 与消费者竞态：队列刚被取空/又满，跳过这一条即可
+            self._note_dropped()
+
+    def _put_sentinel(self) -> None:
+        try:
+            self._q.put_nowait(None)
+        except asyncio.QueueFull:
+            try:
+                self._q.get_nowait()
+                self._q.put_nowait(None)
+            except (asyncio.QueueEmpty, asyncio.QueueFull):
+                pass
+
+    def _note_dropped(self) -> None:
+        self._dropped += 1
+        now = time.monotonic()
+        if now - self._drop_warned_at >= DROP_WARN_INTERVAL_S:
+            self._drop_warned_at = now
+            log.warning("订阅者队列已满，正在丢弃最旧事件（客户端读取过慢，"
+                        "累计已丢 %d 条）——其缺口将由 resync 补齐", self._dropped)
+
+    async def get(self, timeout: float):
+        """等一条事件；超时抛 asyncio.TimeoutError（SSE 层据此写心跳）。"""
+        return await asyncio.wait_for(self._q.get(), timeout)
 
 
 class SessionEvents:
@@ -217,6 +294,9 @@ class SessionEvents:
             # 队列满 ⟹ 该客户端已经不读了（线程卡在 wfile.write），此时丢
             # 最旧的、留最新的：它恢复读取时拿到的是最新状态，中间缺口由
             # replay_plan/resync 兜底（前端本就按 mid 归并，重复无害）。
+            if isinstance(q, AsyncSubscriber):
+                q.deliver(item)   # 异步订阅者：切到事件循环线程投递（自带丢最旧）
+                continue
             try:
                 q.put_nowait(item)
             except Full:
@@ -257,6 +337,17 @@ class SessionEvents:
             self._subs.append(q)
         return q
 
+    def subscribe_async(self, loop: asyncio.AbstractEventLoop) -> AsyncSubscriber:
+        """注册一个异步订阅者（一条原生 async SSE 连接）。
+
+        与 subscribe() 同一份订阅者名单、同一套发布/关闭路径；区别只在消费端
+        可以 await（不占 OS 线程）。队列容量与丢弃策略同 ThreadSubscriber。
+        """
+        sub = AsyncSubscriber(loop, SUBSCRIBER_QUEUE_MAX)
+        with self._lock:
+            self._subs.append(sub)
+        return sub
+
     def unsubscribe(self, q: Queue) -> None:
         with self._lock:
             try:
@@ -272,7 +363,10 @@ class SessionEvents:
             self.running = False
             self._round_started = None
         for q in subs:
-            q.put(None)
+            if isinstance(q, AsyncSubscriber):
+                q.close()
+            else:
+                q.put(None)
 
     # ---------- 断线补发计划 ----------
 

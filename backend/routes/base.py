@@ -45,6 +45,20 @@ class _BodyTooLarge(Exception):
         self.length = length
 
 
+def body_too_large_payload(length: int) -> dict:
+    """请求体超限的统一 413 载荷（legacy dispatch 与 FastAPI 中间件共用）。
+
+    文案要指向最可能的成因：图片内联 base64（单图上限 6MB）——两张图就顶到
+    12MB 体限了，所以"一次发 3 张以上图片"必然撞这里，而这与用户心里想的
+    "我就传了几张小图"完全对不上。不点破的话，他只会反复重试同样的操作。
+    """
+    return {"error": f"请求体过大（{length} 字节，上限 {MAX_BODY_BYTES} 字节）。"
+                     f"最常见原因是【一次附带了多张图片】（图片以内联方式传输，"
+                     f"单张上限约 4.5MB，两张就会超限）——可改为分次发送，"
+                     f"或把大文件放到工作区后用 read_file 读取",
+            "code": "body_too_large"}
+
+
 class HandlerBase(SimpleHTTPRequestHandler):
     """API 路由 + 静态文件托管的公共骨架（鉴权 / 响应 / 分发）。"""
 
