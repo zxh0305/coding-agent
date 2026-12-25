@@ -59,6 +59,24 @@ def body_too_large_payload(length: int) -> dict:
             "code": "body_too_large"}
 
 
+def config_view(sid: str | None = None) -> dict:
+    """当前激活模型视图（GET /api/config 的载荷）。
+
+    Step 4 原生化时从 HandlerBase._config_view 提成模块级：legacy 链路与
+    server/native.py 的原生路由共用这一份实现，改动只落此处。
+    """
+    prov, model = _resolve_active(sid)
+    return {
+        "provider_id": prov["id"],
+        "provider_name": prov["name"],
+        "model": model,
+        "api_key_masked": _mask(prov["api_key"]),
+        "context_window": _active_window(sid),
+        "vision": _model_vision(prov, model),  # 激活模型是否支持看图（前端附件提示用）
+        "session_id": sid or "",   # 回显：前端据此丢弃切会话途中的过期响应
+    }
+
+
 class HandlerBase(SimpleHTTPRequestHandler):
     """API 路由 + 静态文件托管的公共骨架（鉴权 / 响应 / 分发）。"""
 
@@ -188,17 +206,9 @@ class HandlerBase(SimpleHTTPRequestHandler):
         return sid or None
 
     def _config_view(self, sid: str | None = None) -> dict:
-        """当前激活模型视图。sid = 按该会话的模型返回（None = 该用户的全局默认）。"""
-        prov, model = _resolve_active(sid)
-        return {
-            "provider_id": prov["id"],
-            "provider_name": prov["name"],
-            "model": model,
-            "api_key_masked": _mask(prov["api_key"]),
-            "context_window": _active_window(sid),
-            "vision": _model_vision(prov, model),  # 激活模型是否支持看图（前端附件提示用）
-            "session_id": sid or "",   # 回显：前端据此丢弃切会话途中的过期响应
-        }
+        """当前激活模型视图。实现提成模块级 config_view()：Step 4 的原生路由
+        （server/native.py）与 legacy 链路共用一份，防止漂移。"""
+        return config_view(sid)
 
     # ---------- 路由分发 ----------
     # 说明：do_GET/do_POST/do_DELETE 的实现见 routes/dispatch.py 的 DispatchMixin，

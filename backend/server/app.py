@@ -328,6 +328,12 @@ def create_app(
     async def terminal_stream(request: Request):
         return await _run_legacy_streaming(request, "/api/terminal")
 
+    # ---- 热路径原生化（Step 4）：下载与高频 JSON 不再过 shim ----
+    # 必须在 catch-all 之前注册（FastAPI 按注册顺序匹配）；每条路由都有
+    # legacy diff 测试守护（tests/test_native_hotpath.py）。
+    from server.native import install_native_routes
+    install_native_routes(app)
+
     # ---- 其余全量 /api/* 由 LegacyShim 在进程内驱动既有 routes/* ----
     @app.api_route(
         "/api/{path:path}",
