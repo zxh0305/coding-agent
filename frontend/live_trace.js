@@ -761,6 +761,11 @@ function createLiveTrace(deps) {
         ? "已拒绝：助手会收到拒绝原因并改用别的方案"
         : (decision === "allow_session" ? "已允许（本会话内同类操作不再询问）" : "已允许（仅本次）");
       noteEl.classList.add("resolved");
+      // 决议已定：收起按钮行，只留结果说明。旧决议卡的禁用按钮若留在面板里，
+      // 后续轮次的卡片会让面板同时出现多组同名按钮（与历史回放的无按钮工具块
+      // 也不一致）；失败路径保留按钮行供重试。
+      const row = buttons[0]?.parentElement;
+      if (row) row.style.display = "none";
     } catch (e) {
       noteEl.textContent = "提交失败：" + e.message;
       noteEl.classList.add("resolved");
