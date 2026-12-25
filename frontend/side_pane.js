@@ -287,10 +287,132 @@
     out += emit(text.slice(last));
     return out;
   }
-  // 终端：做成和系统终端一个样子——整块是输出区，最后一行是提示符
-  // user@host 目录 % + 行内输入（块状光标），回车后命令回显、输出跟在下面、提示符再出现。
-  // 工具按钮（清屏 / 停止）收到右上角的悬浮条：平时几乎透明，悬停或运行中才显眼。
+  // 真 POSIX PTY 终端（@xterm/xterm + WebSocket /ws/terminal）：
+  // 独立顶栏工具条不遮挡首行输出，原生支持 Ctrl+C (SIGINT)、Tab 补全、ANSI 色彩与 Light/Dark 自适应。
+  function ptyTerminalView(tab) {
+    const root = node("div", "spane-view spane-view-pty");
+    root.innerHTML =
+      `<div class="spane-pty-bar">` +
+        `<div class="spane-pty-status"><span class="spane-pty-dot"></span><span class="spane-pty-txt">正在连接真 PTY…</span></div>` +
+        `<div class="spane-pty-acts">` +
+          `<button type="button" class="spane-pty-btn" data-act="clear" title="清屏">清屏</button>` +
+          `<button type="button" class="spane-pty-btn" data-act="reconnect" title="重新连接">重连</button>` +
+        `</div>` +
+      `</div>` +
+      `<div class="spane-pty-host"></div>`;
+
+    const dotEl = root.querySelector(".spane-pty-dot");
+    const txtEl = root.querySelector(".spane-pty-txt");
+    const hostEl = root.querySelector(".spane-pty-host");
+    const LIGHT_PALETTE = {
+      background: "#ffffff", foreground: "#18181b", cursor: "#18181b",
+      selectionBackground: "rgba(37, 99, 235, 0.2)",
+      black: "#18181b", red: "#dc2626", green: "#16a34a", yellow: "#ca8a04",
+      blue: "#2563eb", magenta: "#9333ea", cyan: "#0891b2", white: "#e4e4e7",
+    };
+    const DARK_PALETTE = {
+      background: "#141518", foreground: "#ececec", cursor: "#ececec",
+      selectionBackground: "rgba(96, 165, 250, 0.28)",
+      black: "#18181b", red: "#f87171", green: "#4ade80", yellow: "#facc15",
+      blue: "#60a5fa", magenta: "#c084fc", cyan: "#22d3ee", white: "#f4f4f5",
+    };
+    const curPalette = () => (document.documentElement.getAttribute("data-theme") === "dark" ? DARK_PALETTE : LIGHT_PALETTE);
+
+    const term = new window.Terminal({
+      cursorBlink: true,
+      fontSize: 12.5,
+      lineHeight: 1.35,
+      fontFamily: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace',
+      theme: curPalette(),
+      scrollback: 5000,
+    });
+    const FitCtor = (window.FitAddon && window.FitAddon.FitAddon) || window.FitAddon;
+    const fit = typeof FitCtor === "function" ? new FitCtor() : null;
+    if (fit) term.loadAddon(fit);
+    term.open(hostEl);
+    hostEl.style.background = curPalette().background;
+
+    let ws = null;
+    let alive = true;
+
+    function syncSize() {
+      try {
+        if (fit) fit.fit();
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "resize", rows: term.rows, cols: term.cols }));
+        }
+      } catch { /* 卸载瞬间忽略 */ }
+    }
+
+    function connect() {
+      if (ws) { try { ws.close(); } catch {} ws = null; }
+      dotEl.className = "spane-pty-dot";
+      txtEl.textContent = "正在连接真 PTY…";
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const wsDir = HINT() || "";
+      const qs = wsDir ? `?workspace=${encodeURIComponent(wsDir)}` : "";
+      ws = new WebSocket(`${proto}//${location.host}/ws/terminal${qs}`);
+      ws.binaryType = "arraybuffer";
+      ws.onopen = () => {
+        if (!alive) return;
+        dotEl.className = "spane-pty-dot ok";
+        const shortDir = wsDir ? (wsDir.replace(/\\/g, "/").split("/").filter(Boolean).pop() || wsDir) : "默认目录";
+        txtEl.textContent = `PTY 已连接 · ${shortDir}（支持 Ctrl+C / Tab）`;
+        syncSize();
+        term.focus();
+      };
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === "string") term.write(ev.data);
+        else if (ev.data instanceof ArrayBuffer) term.write(new Uint8Array(ev.data));
+      };
+      ws.onclose = () => {
+        if (!alive) return;
+        dotEl.className = "spane-pty-dot err";
+        txtEl.textContent = "PTY 已断开，点击重连恢复";
+        term.writeln("\r\n\x1b[90m[终端连接已关闭]\x1b[0m");
+      };
+      ws.onerror = () => {
+        if (!alive) return;
+        dotEl.className = "spane-pty-dot err";
+      };
+    }
+
+    const dataDisp = term.onData((data) => {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(data);
+    });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => syncSize()) : null;
+    if (ro) ro.observe(hostEl);
+    const themeObs = new MutationObserver(() => {
+      const p = curPalette();
+      term.options.theme = p;
+      hostEl.style.background = p.background;
+    });
+    themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+
+    root.querySelector('[data-act="clear"]').addEventListener("click", () => { term.clear(); term.focus(); });
+    root.querySelector('[data-act="reconnect"]').addEventListener("click", () => connect());
+    connect();
+
+    return {
+      el: root,
+      onShow: () => { setTimeout(() => { syncSize(); term.focus(); }, 20); },
+      refresh: () => { syncSize(); },
+      destroy: () => {
+        alive = false;
+        themeObs.disconnect();
+        if (ro) ro.disconnect();
+        dataDisp.dispose();
+        try { if (ws) ws.close(); } catch {}
+        term.dispose();
+      },
+    };
+  }
+
+  // 终端：优先使用 xterm.js + WebSocket 真 PTY；若 xterm 未加载则自动回退到内置行式终端。
   function terminalView(tab) {
+    if (typeof window.Terminal === "function" && typeof WebSocket === "function") {
+      return ptyTerminalView(tab);
+    }
     const root = node("div", "spane-view spane-view-term");
     root.innerHTML = `<div class="spane-term-log" tabindex="0" aria-label="终端输出"></div>
       <div class="spane-term-float"><button type="button" class="spane-term-tool" data-act="clear" title="清屏（Ctrl+L）">${ico("eraser", 14)}</button><button type="button" class="spane-term-tool danger" data-act="kill" title="停止当前命令（Ctrl+C）" disabled>${ico("circle-stop", 14)}</button></div>`;

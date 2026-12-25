@@ -74,8 +74,10 @@ def _start_legacy_loopback() -> tuple[ThreadingHTTPServer, str]:
         sys.path.insert(0, str(BACKEND_DIR))
     import app as legacy_app  # type: ignore
     import db  # type: ignore
+    from logger import setup_logging  # type: ignore
 
     db.init_db()
+    setup_logging(console=False)
     srv = ThreadingHTTPServer(("127.0.0.1", 0), legacy_app.Handler)
     srv.daemon_threads = True
     srv.request_queue_size = 256
