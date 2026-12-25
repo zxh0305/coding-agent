@@ -1849,12 +1849,15 @@ html[data-theme="dark"] .intent-drift-title { color: #fbbf24; }
 }
 html[data-theme="dark"] .intent-pill.is-drift { color: #fbbf24; }
 
-/* ---------- 30. 输入框外部上方 ZCode 风格双胶囊（任务清单 + 文件变更） ---------- */
+/* ---------- 30. 输入框外部上方悬浮 ZCode 风格双胶囊（与「↓ 最新」同为绝对定位悬浮，不占流高度、不裁切正文） ---------- */
 .composer-dock {
-  position: relative; width: 100%; max-width: var(--col-max, 820px); margin: 0 auto 8px;
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: 152px;
+  width: max-content; max-width: calc(100% - 32px);
   display: flex; flex-direction: column; align-items: center;
-  flex: none; z-index: 26; pointer-events: none;
+  z-index: 26; pointer-events: none;
 }
+/* 双胶囊可见时，「↓ 最新」自动上移一层，绝不与双胶囊重叠 */
+main.has-composer-dock .back-bottom { bottom: 192px; }
 .composer-dock.hidden { display: none; }
 .dock-pills {
   pointer-events: auto; display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px;

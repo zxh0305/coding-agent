@@ -226,6 +226,8 @@
     var st = store.getActive();
     var hasTodos = st.totalCount > 0;
     var hasFiles = st.files.length > 0;
+    var mainEl = document.querySelector("main.main");
+    if (mainEl) mainEl.classList.toggle("has-composer-dock", hasTodos || hasFiles);
 
     if (!hasTodos && !hasFiles) {
       dockEl.classList.add("hidden");
