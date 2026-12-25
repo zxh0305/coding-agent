@@ -11,21 +11,21 @@ import {
 } from "lucide-react";
 
 export interface ModelOption {
-  provider_id: number;
+  provider_id: string | number;
   provider_name: string;
   model: string;
-  label?: string;
+  context_window?: number;
 }
 
 interface ComposerProps {
   isRunning: boolean;
   workspace: string;
   models: ModelOption[];
-  activeModel: { provider_id?: number; provider_name?: string; model?: string } | null;
+  activeModel: { provider_id?: string | number; provider_name?: string; model?: string } | null;
   contextPercent: number | null;
   onSend: (text: string) => void;
   onStop: () => void;
-  onSelectModel: (providerId: number, model: string) => void;
+  onSelectModel: (providerId: string | number, model: string) => void;
   onOpenWorkspacePicker?: () => void;
 }
 
@@ -44,7 +44,6 @@ export const Composer: React.FC<ComposerProps> = ({
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
 
-  // 自动撑高 textarea（上限 180px）
   useEffect(() => {
     const el = taRef.current;
     if (!el) return;
@@ -75,9 +74,8 @@ export const Composer: React.FC<ComposerProps> = ({
     : "选择模型";
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-4 sm:px-8 pb-4 pt-6 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)]/92 to-transparent">
+    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-4 sm:px-8 pb-4 pt-8 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)] to-transparent">
       <div className="pointer-events-auto mx-auto w-full max-w-[820px] rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--shadow-md)] focus-within:border-[var(--accent)] transition-colors">
-        {/* 运行中提示：明确区分 Steer / 排队补充语义 */}
         {isRunning && (
           <div className="flex items-center gap-1.5 px-3.5 pt-2 text-[11.5px] text-[var(--accent)]">
             <CornerDownRight className="w-3.5 h-3.5" />
@@ -99,7 +97,6 @@ export const Composer: React.FC<ComposerProps> = ({
           className="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[14px] leading-[1.55] text-[var(--fg)] placeholder:text-[var(--fg-faint)] focus:outline-none max-h-[180px]"
         />
 
-        {/* 底部工具栏：上下文容量紧贴模型选择之前 */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1">
           <div className="flex items-center gap-1.5 min-w-0">
             <button
@@ -114,14 +111,14 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {/* 上下文容量胶囊：固定在模型选择器前面 */}
+            {/* 上下文容量胶囊：紧贴在模型选择器之前 */}
             {contextPercent !== null && (
               <span
-                className="inline-flex items-center gap-1 text-[11.5px] text-[var(--fg-muted)] px-2 py-1 rounded-[var(--radius-sm)] bg-[var(--bg-subtle)]"
+                className="inline-flex items-center gap-1 text-[11.5px] text-[var(--fg-muted)] px-2 py-1 rounded-[var(--radius-sm)] bg-[var(--bg-subtle)] border border-[var(--border)]"
                 title={`当前上下文占用 ${contextPercent}%`}
               >
                 <Gauge className="w-3.5 h-3.5" />
-                <span>{contextPercent}%</span>
+                <span>上下文 {contextPercent}%</span>
               </span>
             )}
 
@@ -130,7 +127,7 @@ export const Composer: React.FC<ComposerProps> = ({
               <Popover.Trigger asChild>
                 <button
                   type="button"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-[12px] text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer max-w-[240px]"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-[12px] text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer max-w-[260px]"
                 >
                   <Cpu className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">{modelLabel}</span>
@@ -141,8 +138,9 @@ export const Composer: React.FC<ComposerProps> = ({
                 <Popover.Content
                   side="top"
                   align="end"
-                  sideOffset={8}
-                  className="z-50 w-72 max-h-72 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--shadow-md)] p-1.5"
+                  sideOffset={10}
+                  collisionPadding={16}
+                  className="z-50 w-72 max-h-[260px] overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--shadow-md)] p-1.5"
                 >
                   {models.length === 0 ? (
                     <div className="px-3 py-2 text-[12px] text-[var(--fg-muted)]">
@@ -151,7 +149,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   ) : (
                     models.map((m) => {
                       const isActive =
-                        activeModel?.provider_id === m.provider_id &&
+                        String(activeModel?.provider_id) === String(m.provider_id) &&
                         activeModel?.model === m.model;
                       return (
                         <button

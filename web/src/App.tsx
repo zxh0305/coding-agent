@@ -42,7 +42,7 @@ export const App: React.FC = () => {
   const [workspace, setWorkspace] = useState("");
   const [models, setModels] = useState<ModelOption[]>([]);
   const [activeModel, setActiveModel] = useState<{
-    provider_id?: number;
+    provider_id?: string | number;
     provider_name?: string;
     model?: string;
   } | null>(null);
@@ -52,12 +52,10 @@ export const App: React.FC = () => {
   const esRef = useRef<EventSource | null>(null);
   const liveTurnIdRef = useRef<string>("live-1");
 
-  // 初始化主题
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
-  // 鉴权检查
   useEffect(() => {
     fetchMe()
       .then((u) => setUser(u))
@@ -82,23 +80,40 @@ export const App: React.FC = () => {
         apiFetch<any>(`/api/models${qs}`).catch(() => ({})),
         sid ? apiFetch<any>(`/api/context${qs}`).catch(() => ({})) : Promise.resolve({}),
       ]);
-      if (wsData?.workspace || wsData?.path) {
-        setWorkspace(wsData.workspace || wsData.path);
+      if (wsData?.execution_path || wsData?.path || wsData?.workspace) {
+        setWorkspace(wsData.path || wsData.execution_path || wsData.workspace);
       }
-      if (Array.isArray(mData?.models)) {
-        setModels(mData.models);
-      } else if (Array.isArray(mData)) {
-        setModels(mData);
-      }
-      if (mData?.active) {
+      const list: ModelOption[] = Array.isArray(mData?.models)
+        ? mData.models
+        : Array.isArray(mData)
+        ? mData
+        : [];
+      setModels(list);
+
+      // 后端 /api/models 返回 active: "deepseek-flash", active_provider: "default"
+      if (typeof mData?.active === "string" && mData.active) {
+        const matched = list.find(
+          (m) =>
+            m.model === mData.active &&
+            (!mData.active_provider || String(m.provider_id) === String(mData.active_provider))
+        );
+        setActiveModel({
+          provider_id: matched?.provider_id ?? mData.active_provider,
+          provider_name: matched?.provider_name ?? "",
+          model: mData.active,
+        });
+      } else if (mData?.active && typeof mData.active === "object") {
         setActiveModel(mData.active);
-      } else if (mData?.active_model) {
-        setActiveModel(mData.active_model);
+      } else if (list.length > 0) {
+        setActiveModel(list[0]);
       }
-      if (typeof ctxData?.percent === "number") {
+
+      // 后端 /api/context 返回 { tokens: 17040, window: 1000000 }
+      if (typeof ctxData?.tokens === "number" && typeof ctxData?.window === "number" && ctxData.window > 0) {
+        const rawPct = (ctxData.tokens / ctxData.window) * 100;
+        setContextPercent(ctxData.tokens > 0 && rawPct < 1 ? 1 : Math.min(100, Math.round(rawPct)));
+      } else if (typeof ctxData?.percent === "number") {
         setContextPercent(Math.round(ctxData.percent));
-      } else if (typeof ctxData?.used_tokens === "number" && ctxData?.context_window) {
-        setContextPercent(Math.round((ctxData.used_tokens / ctxData.context_window) * 100));
       } else {
         setContextPercent(null);
       }
@@ -107,12 +122,15 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // 登录后拉取列表与默认工作区/模型
   useEffect(() => {
     if (!user) return;
     refreshSessions();
+  }, [user, refreshSessions]);
+
+  useEffect(() => {
+    if (!user) return;
     refreshMeta(activeSessionId);
-  }, [user, activeSessionId, refreshSessions, refreshMeta]);
+  }, [user, activeSessionId, refreshMeta]);
 
   // 订阅活动会话的历史与实时 SSE 事件流
   useEffect(() => {
@@ -125,6 +143,12 @@ export const App: React.FC = () => {
 
     let cancelled = false;
     (async () => {
+      // 切会话立即清空旧投影，防止跨会话状态残留
+      useChatStore.setState((s) => ({
+        eventsBySession: { ...s.eventsBySession, [activeSessionId]: [] },
+        turns: [],
+      }));
+
       try {
         const res = await apiFetch<any>(
           `/api/sessions/${encodeURIComponent(activeSessionId)}/messages`
@@ -132,10 +156,6 @@ export const App: React.FC = () => {
         if (cancelled) return;
         const msgs = Array.isArray(res) ? res : res?.messages || [];
         const histEvents = historyMessagesToEvents(msgs);
-        // 覆盖式初始化该会话事件（通过先重置再写入避免重复）
-        useChatStore.setState((s) => ({
-          eventsBySession: { ...s.eventsBySession, [activeSessionId]: [] },
-        }));
         pushEvents(activeSessionId, histEvents);
       } catch {
         // ignore
@@ -143,9 +163,9 @@ export const App: React.FC = () => {
 
       if (cancelled) return;
       const token = getToken();
-      const url = `/api/sessions/${encodeURIComponent(activeSessionId)}/events?since=0&token=${encodeURIComponent(
-        token
-      )}`;
+      const url = `/api/sessions/${encodeURIComponent(
+        activeSessionId
+      )}/events?since=0&token=${encodeURIComponent(token)}`;
       const es = new EventSource(url);
       esRef.current = es;
 
@@ -165,10 +185,13 @@ export const App: React.FC = () => {
             setPendingPermission(null);
             return;
           }
+          if (raw?.user_mid) {
+            liveTurnIdRef.current = raw.user_mid;
+          }
           const normalized = normalizeSseEvent(raw, liveTurnIdRef.current);
           if (normalized) {
             pushEvents(activeSessionId, [normalized]);
-            if (normalized.type === "done") {
+            if (normalized.type === "done" || normalized.type === "error") {
               refreshSessions();
               refreshMeta(activeSessionId);
             }
@@ -191,29 +214,32 @@ export const App: React.FC = () => {
   const isRunning = turns.some((t) => t.state === "running");
 
   const handleSend = async (text: string) => {
-    const turnId = `live-${Date.now()}`;
-    liveTurnIdRef.current = turnId;
+    const nonce = `v2-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
     if (!activeSessionId) {
-      // 创建新任务并发送首条消息
       const res = await apiFetch<any>("/api/sessions", {
         method: "POST",
-        body: JSON.stringify({ message: text, workspace }),
+        body: JSON.stringify({ message: text, workspace, nonce }),
       });
       const sid = res.session_id || res.id;
       if (sid) {
+        if (res.mid) liveTurnIdRef.current = res.mid;
         setActiveSession(sid);
-        pushEvents(sid, [{ seq: nextLocalSeq(), turn_id: turnId, type: "turn_start", input: text }]);
         refreshSessions();
       }
       return;
     }
 
-    pushEvents(activeSessionId, [{ seq: nextLocalSeq(), turn_id: turnId, type: "turn_start", input: text }]);
-    await apiFetch(`/api/sessions/${encodeURIComponent(activeSessionId)}/messages`, {
-      method: "POST",
-      body: JSON.stringify({ message: text }),
-    });
+    const res = await apiFetch<any>(
+      `/api/sessions/${encodeURIComponent(activeSessionId)}/messages`,
+      {
+        method: "POST",
+        body: JSON.stringify({ message: text, nonce }),
+      }
+    );
+    if (res?.mid) {
+      liveTurnIdRef.current = res.mid;
+    }
   };
 
   const handleStop = async () => {
@@ -222,9 +248,22 @@ export const App: React.FC = () => {
       method: "POST",
       body: JSON.stringify({ session_id: activeSessionId }),
     }).catch(() => {});
+    // 立即在本地把正在运行的回合收敛为 stopped，防止按钮卡死
+    const running = turns.filter((t) => t.state === "running");
+    if (running.length > 0) {
+      pushEvents(
+        activeSessionId,
+        running.map((t) => ({
+          seq: nextLocalSeq(),
+          turn_id: t.turnId,
+          type: "done",
+          stopped: true,
+        }))
+      );
+    }
   };
 
-  const handleSelectModel = async (providerId: number, model: string) => {
+  const handleSelectModel = async (providerId: string | number, model: string) => {
     await apiFetch("/api/active-model", {
       method: "POST",
       body: JSON.stringify({
@@ -275,7 +314,6 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-full w-full flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--fg)]">
-      {/* 左侧任务导航栏 */}
       <Sidebar
         username={user.username}
         sessions={sessions}
@@ -289,9 +327,7 @@ export const App: React.FC = () => {
         onLogout={() => logout().then(() => setUser(null))}
       />
 
-      {/* 中间主对话区：严格 min-w-0 防止被任何子元素撑爆 */}
-      <main className="flex-1 min-w-0 h-full flex flex-col relative overflow-hidden">
-        {/* 顶栏 */}
+      <main className="flex-1 min-w-0 h-full flex flex-col relative overflow-hidden bg-[var(--bg-canvas)]">
         <header className="h-12 shrink-0 flex items-center justify-between gap-3 px-4 border-b border-[var(--border)] bg-[var(--bg-canvas)]">
           <div className="flex items-center gap-2 min-w-0">
             <h1 className="text-[14px] font-medium text-[var(--fg)] truncate">
@@ -355,7 +391,6 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        {/* 虚拟化对话流 */}
         <ChatList
           turns={turns}
           pendingPermission={pendingPermission}
@@ -363,7 +398,6 @@ export const App: React.FC = () => {
           onQuickPrompt={(q) => handleSend(q)}
         />
 
-        {/* 底部悬浮输入框 */}
         <Composer
           isRunning={isRunning}
           workspace={workspace}
@@ -376,7 +410,6 @@ export const App: React.FC = () => {
         />
       </main>
 
-      {/* 右侧多功能 Side Pane */}
       <SidePane
         open={sidePaneOpen}
         tab={sideTab}
@@ -387,7 +420,6 @@ export const App: React.FC = () => {
         onClose={() => toggleSidePane(false)}
       />
 
-      {/* Cmd+K 全局命令面板 */}
       <CommandPalette
         open={cmdOpen}
         onOpenChange={setCmdOpen}

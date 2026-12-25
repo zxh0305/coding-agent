@@ -1,14 +1,20 @@
 import type { TurnEvent } from "./projection";
 
-const TOKEN_KEY = "coding_agent_token";
+const TOKEN_KEY = "auth_token";
+const LEGACY_V2_TOKEN_KEY = "coding_agent_token";
 
 export function getToken(): string {
-  return localStorage.getItem(TOKEN_KEY) || "";
+  return localStorage.getItem(TOKEN_KEY) || localStorage.getItem(LEGACY_V2_TOKEN_KEY) || "";
 }
 
 export function setToken(token: string) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.removeItem(LEGACY_V2_TOKEN_KEY);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(LEGACY_V2_TOKEN_KEY);
+  }
 }
 
 export async function apiFetch<T = any>(path: string, init: RequestInit = {}): Promise<T> {
@@ -59,6 +65,7 @@ export async function login(username: string, password: string): Promise<AuthUse
     body: JSON.stringify({ username, password }),
   });
   setToken(res.token);
+  localStorage.setItem("auth_username", res.username);
   return { username: res.username };
 }
 
@@ -69,11 +76,12 @@ export async function logout(): Promise<void> {
     // ignore
   }
   setToken("");
+  localStorage.removeItem("auth_username");
 }
 
 /**
- * 将后端 /api/sessions/:id/messages 返回的历史消息结构归一化为单轨 TurnEvent 流，
- * 使历史回放与实时 SSE 共享完全相同的 projectTurns() 投影器。
+ * 将后端 /api/sessions/:id/messages 返回的历史消息归一化为 TurnEvent[]。
+ * 遵循后端契约：跳过带 tool_calls 的中间 assistant 消息，回放 m.trace 轨迹。
  */
 export function historyMessagesToEvents(messages: any[]): TurnEvent[] {
   const out: TurnEvent[] = [];
@@ -85,50 +93,89 @@ export function historyMessagesToEvents(messages: any[]): TurnEvent[] {
     const role = m.role;
     if (role === "user") {
       turnCounter += 1;
-      currentTurnId = m.turn_id || `hist-${m.id || turnCounter}`;
+      currentTurnId = m.mid || m.turn_id || `hist-${m.ord || turnCounter}`;
       const text = typeof m.content === "string" ? m.content : m.text || "";
       out.push({
         seq: synthSeq++,
         turn_id: currentTurnId,
         type: "turn_start",
         input: text,
-        user_mid: String(m.id || currentTurnId),
+        user_mid: String(m.mid || currentTurnId),
       });
+      // 若该回合上次被中断且无助手回复，直接标为 done 防止残留 running
+      if (m.turn_state && m.turn_state !== "running") {
+        // 后续若有 assistant 会覆盖 answer，这里暂不提前关闭
+      }
     } else if (role === "assistant") {
+      // 中间过程说明消息（带 tool_calls）已汇总进最终回答的 trace，不单独渲染成正文
+      if (Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+        continue;
+      }
       const tid = m.turn_id || currentTurnId;
-      if (Array.isArray(m.trace_steps)) {
-        for (const st of m.trace_steps) {
-          if (st.type === "reasoning" && st.text) {
-            out.push({ seq: synthSeq++, turn_id: tid, type: "reasoning_delta", delta: st.text });
-          } else if (st.type === "tool") {
-            const cid = st.call_id || `hist-tool-${synthSeq}`;
-            out.push({
-              seq: synthSeq++,
-              turn_id: tid,
-              type: "tool_call",
-              call_id: cid,
-              name: st.name || "tool",
-              arguments: typeof st.arguments === "string" ? st.arguments : JSON.stringify(st.args || {}),
-            });
-            out.push({
-              seq: synthSeq++,
-              turn_id: tid,
-              type: "tool_result",
-              call_id: cid,
-              name: st.name || "tool",
-              result: st.result ?? "",
-              error: st.ok === false ? st.error || "failed" : undefined,
-            });
-          }
+      const trace = Array.isArray(m.trace)
+        ? m.trace
+        : Array.isArray(m.trace_steps)
+        ? m.trace_steps
+        : [];
+      for (const st of trace) {
+        const stType = st.type;
+        if ((stType === "reasoning" || stType === "thinking") && (st.text || st.content)) {
+          out.push({
+            seq: synthSeq++,
+            turn_id: tid,
+            type: "reasoning_delta",
+            delta: String(st.text || st.content),
+          });
+        } else if (stType === "tool" || stType === "tool_call") {
+          const cid = st.call_id || `hist-tool-${synthSeq}`;
+          out.push({
+            seq: synthSeq++,
+            turn_id: tid,
+            type: "tool_call",
+            call_id: cid,
+            name: st.name || "tool",
+            arguments:
+              typeof st.arguments === "string"
+                ? st.arguments
+                : JSON.stringify(st.args || st.input || {}),
+          });
+          out.push({
+            seq: synthSeq++,
+            turn_id: tid,
+            type: "tool_result",
+            call_id: cid,
+            name: st.name || "tool",
+            result: st.result ?? st.output ?? "",
+            error: st.ok === false || st.error ? String(st.error || "failed") : undefined,
+          });
         }
       }
       if (m.reasoning) {
-        out.push({ seq: synthSeq++, turn_id: tid, type: "reasoning_delta", delta: String(m.reasoning) });
+        out.push({
+          seq: synthSeq++,
+          turn_id: tid,
+          type: "reasoning_delta",
+          delta: String(m.reasoning),
+        });
       }
       const content = typeof m.content === "string" ? m.content : "";
       if (content) {
         out.push({ seq: synthSeq++, turn_id: tid, type: "answer_delta", delta: content });
       }
+      out.push({
+        seq: synthSeq++,
+        turn_id: tid,
+        type: "done",
+        elapsed_s: m.stats?.elapsed_s,
+      });
+    }
+  }
+
+  // 历史回放中任何没有 assistant 闭合的旧 turn，默认标为 done，防止切会话误显"执行中"
+  const closed = new Set(out.filter((e) => e.type === "done" || e.type === "error").map((e) => e.turn_id));
+  const started = [...new Set(out.map((e) => e.turn_id))];
+  for (const tid of started) {
+    if (!closed.has(tid)) {
       out.push({ seq: synthSeq++, turn_id: tid, type: "done" });
     }
   }
@@ -149,7 +196,7 @@ export function normalizeSseEvent(raw: any, fallbackTurnId: string): TurnEvent |
   if (!raw || typeof raw !== "object") return null;
   const t = raw.type;
   if (!t || t === "heartbeat" || t === "ping" || t === "caught_up") return null;
-  const turn_id = raw.turn_id || raw.mid || fallbackTurnId;
+  const turn_id = raw.user_mid || raw.turn_id || fallbackTurnId;
   const seq = typeof raw.seq === "number" ? raw.seq : nextLocalSeq();
 
   if (t === "turn_start" || t === "user_message") {
@@ -157,8 +204,8 @@ export function normalizeSseEvent(raw: any, fallbackTurnId: string): TurnEvent |
       seq,
       turn_id,
       type: "turn_start",
-      input: raw.input ?? raw.text ?? "",
-      user_mid: raw.user_mid,
+      input: raw.input ?? raw.text ?? raw.message ?? "",
+      user_mid: raw.user_mid || turn_id,
     };
   }
   if (t === "delta" || t === "answer_delta" || t === "content_delta") {
@@ -206,17 +253,17 @@ export function normalizeSseEvent(raw: any, fallbackTurnId: string): TurnEvent |
       round: raw.round,
     };
   }
-  if (t === "done" || t === "turn_done" || t === "turn_end") {
+  if (t === "done" || t === "turn_done" || t === "turn_end" || t === "stopped") {
     return {
       seq,
       turn_id,
       type: "done",
-      stopped: Boolean(raw.stopped),
+      stopped: Boolean(raw.stopped || t === "stopped"),
       elapsed_s: raw.elapsed_s,
       answer: raw.answer,
     };
   }
-  if (t === "error") {
+  if (t === "error" || t === "turn_error") {
     return { seq, turn_id, type: "error", error: raw.error || raw.message || "执行出错" };
   }
   return null;

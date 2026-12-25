@@ -6,8 +6,13 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+# macOS Framework Python 默认未绑定系统根证书，补齐 SSL_CERT_FILE 避免上游 LLM HTTPS 报 TLS 校验失败
+if not os.environ.get("SSL_CERT_FILE") and Path("/etc/ssl/cert.pem").exists():
+    os.environ["SSL_CERT_FILE"] = "/etc/ssl/cert.pem"
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:

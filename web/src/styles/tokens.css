@@ -1,76 +1,73 @@
-@import "tailwindcss";
+/* 豆沙包 Coding Agent v2 设计系统：ZCode / Cursor 风格 Light + Dark 语义令牌 */
 
 :root {
-  --canvas: #f8f8f8;
-  --sidebar-c: #f1f1f1;
-  --panel-c: #ffffff;
-  --fg: #141413;
-  --fg-2: color-mix(in srgb, var(--fg) 72%, transparent);
-  --fg-3: color-mix(in srgb, var(--fg) 52%, transparent);
-  --fg-4: color-mix(in srgb, var(--fg) 36%, transparent);
-  --line: color-mix(in srgb, var(--fg) 10%, transparent);
-  --line-2: color-mix(in srgb, var(--fg) 18%, transparent);
-  --fill-soft: color-mix(in srgb, var(--fg) 4%, transparent);
-  --fill-hover: color-mix(in srgb, var(--fg) 6%, transparent);
-  --fill-active: color-mix(in srgb, var(--fg) 10%, transparent);
+  color-scheme: light;
+  --bg-canvas: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f7f7f8;
+  --bg-muted: #efefef;
+
+  --fg: #18181b;
+  --fg-muted: #52525b;
+  --fg-faint: #8e8e93;
+
+  --border: #e5e5e8;
+  --border-strong: #d4d4d8;
+
   --accent: #2563eb;
-  --success: #16a34a;
-  --warning: #d97706;
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --ok: #16a34a;
+  --warn: #d97706;
   --danger: #dc2626;
-  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "PingFang SC", monospace;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 6px 24px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.05);
 }
 
 [data-theme="dark"] {
-  --canvas: #161616;
-  --sidebar-c: #1c1c1c;
-  --panel-c: #222222;
-  --fg: #ececec;
-  --fg-2: color-mix(in srgb, var(--fg) 72%, transparent);
-  --fg-3: color-mix(in srgb, var(--fg) 52%, transparent);
-  --fg-4: color-mix(in srgb, var(--fg) 36%, transparent);
-  --line: rgb(255 255 255 / 10%);
-  --line-2: rgb(255 255 255 / 18%);
-  --fill-soft: rgb(255 255 255 / 5%);
-  --fill-hover: rgb(255 255 255 / 7%);
-  --fill-active: rgb(255 255 255 / 11%);
+  color-scheme: dark;
+  --bg-canvas: #0f1012;
+  --bg-surface: #16171b;
+  --bg-subtle: #131418;
+  --bg-muted: #23252c;
+
+  --fg: #f4f4f5;
+  --fg-muted: #a1a1aa;
+  --fg-faint: #71717a;
+
+  --border: #262830;
+  --border-strong: #353844;
+
   --accent: #60a5fa;
-  --success: #46bf72;
-  --warning: #ff8a30;
-  --danger: #ff5c5c;
+  --accent-soft: rgba(96, 165, 250, 0.14);
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --danger: #f87171;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.5), 0 1px 4px rgba(0, 0, 0, 0.35);
 }
 
-html, body, #root {
-  height: 100%;
-  margin: 0;
-  background: var(--canvas);
-  color: var(--fg);
-  font-family: var(--font-sans);
-  font-size: 14px;
-  line-height: 1.75;
-  -webkit-font-smoothing: antialiased;
-}
-
-* {
-  box-sizing: border-box;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-2) transparent;
-}
-
-@keyframes pg-shimmer {
-  0% { background-position: 100% 0; }
-  100% { background-position: -100% 0; }
+/* 正在思考时的平滑流光文字 */
+@keyframes shimmer-sweep {
+  0% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
 }
 
 .shimmer-text {
-  background: linear-gradient(90deg, var(--fg-3) 0%, var(--fg) 50%, var(--fg-3) 100%);
-  background-size: 200% 100%;
+  background: linear-gradient(
+    90deg,
+    var(--fg-muted) 0%,
+    var(--fg) 45%,
+    var(--fg-muted) 100%
+  );
+  background-size: 220% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: pg-shimmer 1.8s linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .shimmer-text { animation: none; background: none; color: var(--fg-2); }
+  animation: shimmer-sweep 2.2s linear infinite;
 }
