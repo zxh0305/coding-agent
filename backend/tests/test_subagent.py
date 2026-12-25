@@ -40,19 +40,26 @@ def _turn_to_message(turn):
 class ScriptedLLM:
     """按顺序逐轮吐剧本响应（父/子共用同一实例，串行消费顺序即调用顺序）。
 
-    stop_at_child=True 时在子代理的第一次请求前置位 cancel——模拟"子代理
-    刚开跑用户就点停止"，用于验证共享开关的取消传播。
+    stop_at_child=True 时在子代理的第一次请求前置位父级 cancel——模拟
+    "子代理刚开跑用户就点停止"。双源取消后子代理持有独立 child_cancel
+    （供墙钟超时用），chat_stream 收到的 cancel 是子级事件；「用户停止」
+    置位的是父级回合同源事件，再经 _run_one_subagent_inner 的
+    parent→child 传播让子代理即时收场，所以这里从父级首轮请求留底。
     """
 
     def __init__(self, turns, stop_at_child=False):
         self.turns = list(turns)
         self.requests = []
         self.stop_at_child = stop_at_child
+        self.parent_cancel = None  # 父级首轮 chat_stream 留底的取消事件
 
     def chat_stream(self, messages, tools=None, cancel=None):
         is_child = (messages[0].get("content") or "").startswith("你是只读侦察子代理")
-        if self.stop_at_child and is_child and len(self.requests) == 1 and cancel is not None:
-            cancel.set()
+        if not is_child and cancel is not None:
+            self.parent_cancel = cancel
+        if (self.stop_at_child and is_child and len(self.requests) == 1
+                and self.parent_cancel is not None):
+            self.parent_cancel.set()
         self.requests.append({"messages": messages, "tools": tools, "child": is_child})
         if not self.turns:
             raise AssertionError("剧本耗尽后仍在调用 LLM")

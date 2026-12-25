@@ -62,7 +62,9 @@ _ALLOWED: dict[str, frozenset[str]] = {
     TOOL_RUNNING: frozenset({STREAMING, TOOL_RUNNING, REQUESTING, WRAPPING_UP,
                              CANCELLING, DONE, ERROR}),
     WRAPPING_UP:  frozenset({STREAMING, WRAPPING_UP, CANCELLING, DONE, ERROR}),
-    CANCELLING:   frozenset({DONE, ERROR}),
+    # CANCELLING→CANCELLING 幂等：_tail_stopped 与主循环取消分支都可能各标一次
+    # （agent._tail_stopped 注释同款语义：重复迁移是合法的）
+    CANCELLING:   frozenset({CANCELLING, DONE, ERROR}),
     DONE:         frozenset(),   # 终态：想再开始必须新建一个状态对象
     ERROR:        frozenset(),
 }

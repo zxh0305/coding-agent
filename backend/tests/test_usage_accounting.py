@@ -132,14 +132,19 @@ class UsageLLM:
         self.cancel_on_child_first = cancel_on_child_first
         self.requests = []
         self.child_calls = 0
+        self.parent_cancel = None  # 父级首轮 chat_stream 留底的取消事件
 
     def chat_stream(self, messages, tools=None, cancel=None):
         is_child = (messages[0].get("content") or "").startswith("你是只读侦察子代理")
         self.requests.append({"messages": messages, "child": is_child})
+        if not is_child and cancel is not None:
+            self.parent_cancel = cancel
         if is_child:
             self.child_calls += 1
-            if self.cancel_on_child_first and self.child_calls == 1 and cancel is not None:
-                cancel.set()
+            # 「用户停止」置位父级回合同源事件（同 test_subagent.ScriptedLLM 注释）
+            if (self.cancel_on_child_first and self.child_calls == 1
+                    and self.parent_cancel is not None):
+                self.parent_cancel.set()
         if not self.turns:
             raise AssertionError("剧本耗尽后仍在调用 LLM")
         turn = self.turns.pop(0)
