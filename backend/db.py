@@ -2740,18 +2740,56 @@ def has_messages_before(sid: str, ord_value: int) -> bool:
                                  (sid, ord_value)).fetchone())
 
 
-def user_message_index(sid: str) -> list[dict]:
-    """本会话全部【用户提问】的轻量索引（mid + ord），按 ord 升序。
+def _short_user_preview(raw_content: str, limit: int = 80) -> str:
+    """从 messages.content JSON 中提取轻量单行提问摘要（供左侧定位条预览卡用）。"""
+    if not raw_content:
+        return ""
+    try:
+        obj = json.loads(raw_content)
+        if not isinstance(obj, dict):
+            return ""
+        text = obj.get("_input_text")
+        if not isinstance(text, str) or not text.strip():
+            c = obj.get("content")
+            if isinstance(c, str):
+                text = c
+            elif isinstance(c, list):
+                text = " ".join(
+                    str(p.get("text") or "") for p in c
+                    if isinstance(p, dict) and p.get("type") == "text"
+                )
+            else:
+                text = ""
+        text = " ".join(str(text).split()).strip()
+        return (text[:limit] + "…") if len(text) > limit else text
+    except Exception:
+        return ""
 
-    只取两列、走 (session_id, ord) 索引，不含正文——供左侧导航条一次性画出
-    整个会话的提问分布（不受\"时间线只加载最近 N 条\"的窗口限制）。
+
+def user_message_index(sid: str) -> list[dict]:
+    """本会话全部【用户提问】的轻量索引（mid + ord + 可选 ts/preview），按 ord 升序。
+
+    供左侧圆点定位条一次性画出整个会话的提问分布（往日按天聚合、今天按提示词展开，
+    不受"时间线只加载最近 N 条"的窗口限制）。
     """
     with _conn() as conn:
         rows = conn.execute(
-            "SELECT mid, ord FROM messages m WHERE session_id=? AND role='user' "
+            "SELECT m.mid, m.ord, m.content, t.started AS ts "
+            "FROM messages m "
+            "LEFT JOIN session_turns t ON t.session_id=m.session_id AND t.user_mid=m.mid "
+            "WHERE m.session_id=? AND m.role='user' "
             "AND NOT EXISTS (SELECT 1 FROM turn_inputs i WHERE i.id=m.mid AND i.session_id=m.session_id) "
-            "ORDER BY ord, rowid", (sid,)).fetchall()
-    return [{"mid": r["mid"], "ord": r["ord"]} for r in rows]
+            "ORDER BY m.ord, m.rowid", (sid,)).fetchall()
+    out = []
+    for r in rows:
+        item = {"mid": r["mid"], "ord": r["ord"]}
+        if r["ts"] is not None:
+            item["ts"] = r["ts"]
+        prev = _short_user_preview(r["content"])
+        if prev:
+            item["preview"] = prev
+        out.append(item)
+    return out
 
 
 def window_around_ord(sid: str, ord_value: int, before: int = 50, after: int = 50) -> list[dict]:

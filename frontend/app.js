@@ -760,51 +760,250 @@ function railAnchorOf(node) {
     ? node.firstElementChild : node;
 }
 
-// 重建导航条：条目 = 全量用户提问索引；为空（新会话/无提问）时整条隐藏。
+// 重建导航条：往日按天聚合成胶囊、今天按提示词逐条展开圆点；宽热区 + 丝滑跟手预览卡 + 即时直达。
+let railPopEl = null;
+let railHideTimer = null;
+let railHoveredId = null;
+let railScrubbing = false;
+
+function ensureRailPop() {
+  if (railPopEl) return railPopEl;
+  railPopEl = document.createElement("div");
+  railPopEl.id = "msg-rail-pop";
+  railPopEl.className = "rail-pop";
+  railPopEl.addEventListener("pointerenter", () => clearTimeout(railHideTimer));
+  railPopEl.addEventListener("pointerleave", scheduleRailHide);
+  document.body.appendChild(railPopEl);
+  return railPopEl;
+}
+
+function scheduleRailHide() {
+  clearTimeout(railHideTimer);
+  railHideTimer = setTimeout(() => {
+    if (railScrubbing) return;
+    railHoveredId = null;
+    railTicks.forEach(t => t.el.classList.remove("is-hover"));
+    if (railPopEl) railPopEl.classList.remove("visible");
+  }, 160);
+}
+
+function railDayKey(ts) {
+  if (!ts) return null;
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return null;
+  const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, "0"), day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function railDayLabel(dayKey, todayKey, yesterdayKey) {
+  if (dayKey === todayKey) return "今天";
+  if (dayKey === yesterdayKey) return `昨天 ${dayKey.slice(5)}`;
+  return dayKey.slice(5);
+}
+
+function railTimeHM(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function railPromptTitle(item, fallbackIdx) {
+  const node = railFindNode(item.mid);
+  if (node) {
+    const text = (node.textContent || "").replace(/\s+/g, " ").trim();
+    if (text) return text.length > 90 ? text.slice(0, 90) + "…" : text;
+  }
+  if (item.preview) return item.preview;
+  return `第 ${fallbackIdx} 条提问`;
+}
+
+function railReplySnippet(item) {
+  const node = railFindNode(item.mid);
+  if (!node) return "点击立即定位并加载该轮对话";
+  // 从当前用户消息节点往后找最近的一条助手正文气泡
+  let cur = node.closest(".msg-group") || node;
+  while (cur && cur.parentElement && cur.parentElement !== chatEl) cur = cur.parentElement;
+  for (let el = cur ? cur.nextElementSibling : null; el; el = el.nextElementSibling) {
+    if (el.querySelector && el.querySelector('[data-role="user"]')) break;
+    if (el.dataset && el.dataset.role === "user") break;
+    const asst = el.classList && el.classList.contains("assistant")
+      ? el
+      : (el.querySelector ? el.querySelector(".bubble.assistant:not(.error)") : null);
+    if (asst) {
+      const txt = (asst.textContent || "").replace(/\s+/g, " ").trim();
+      if (txt) return txt.length > 100 ? txt.slice(0, 100) + "…" : txt;
+    }
+  }
+  return "点击定位到该轮对话";
+}
+
+function buildRailNodes(items) {
+  const now = new Date();
+  const todayKey = railDayKey(now.getTime() / 1000);
+  const yesterdayKey = railDayKey((now.getTime() - 86400000) / 1000);
+  const nodes = [];
+  const dayMap = new Map();
+  const todayItems = [];
+  for (const item of items) {
+    const dk = railDayKey(item.ts);
+    if (dk && dk !== todayKey) {
+      if (!dayMap.has(dk)) {
+        const group = {
+          kind: "day",
+          id: `day:${dk}`,
+          day: dk,
+          label: railDayLabel(dk, todayKey, yesterdayKey),
+          items: [],
+          item: item,
+        };
+        dayMap.set(dk, group);
+        nodes.push(group);
+      }
+      dayMap.get(dk).items.push(item);
+    } else {
+      todayItems.push(item);
+    }
+  }
+  todayItems.forEach((item, idx) => {
+    nodes.push({
+      kind: "prompt",
+      id: `p:${item.mid}`,
+      item,
+      items: [item],
+      todayIndex: idx + 1,
+      todayTotal: todayItems.length,
+    });
+  });
+  return nodes;
+}
+
+function showRailPreview(node, hitEl) {
+  clearTimeout(railHideTimer);
+  const pop = ensureRailPop();
+  railHoveredId = node.id;
+  railTicks.forEach(t => t.el.classList.toggle("is-hover", t.node.id === railHoveredId));
+
+  if (node.kind === "prompt") {
+    const idx = railItems.indexOf(node.item) + 1;
+    const title = railPromptTitle(node.item, idx);
+    const reply = railReplySnippet(node.item);
+    const hm = railTimeHM(node.item.ts);
+    pop.innerHTML =
+      `<div class="rail-pop-title">${esc(title)}</div>` +
+      `<div class="rail-pop-reply">${esc(reply)}</div>` +
+      `<div class="rail-pop-foot"><span>${node.todayIndex}/${node.todayTotal}</span><span>${esc(hm)}</span></div>`;
+  } else {
+    const rows = node.items.map((it, i) => {
+      const title = railPromptTitle(it, railItems.indexOf(it) + 1);
+      const hm = railTimeHM(it.ts);
+      return `<button type="button" class="rail-pop-day-btn" data-idx="${i}">` +
+        `<span class="rp-txt">${i + 1}. ${esc(title)}</span>` +
+        `<span class="rp-tm">${esc(hm)}</span></button>`;
+    }).join("");
+    pop.innerHTML =
+      `<div class="rail-pop-day-head"><span>${esc(node.label)}</span><span>${node.items.length} 轮对话 · 点击直达</span></div>` +
+      `<div class="rail-pop-day-list">${rows}</div>`;
+    pop.querySelectorAll(".rail-pop-day-btn").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const it = node.items[Number(btn.dataset.idx)];
+        if (it) void jumpToItem(it);
+      });
+    });
+  }
+
+  pop.classList.add("visible");
+  const hitRect = hitEl.getBoundingClientRect();
+  const popH = pop.offsetHeight || 108;
+  const x = Math.min(window.innerWidth - (pop.offsetWidth || 296) - 12, hitRect.right + 12);
+  let y = hitRect.top + hitRect.height / 2 - popH / 2;
+  y = Math.max(56, Math.min(window.innerHeight - popH - 16, y));
+  pop.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+}
+
+function bindRailScrub() {
+  if (!railEl || railEl.dataset.scrubBound) return;
+  railEl.dataset.scrubBound = "1";
+  railEl.addEventListener("pointerleave", scheduleRailHide);
+  railEl.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !railTicks.length) return;
+    railScrubbing = true;
+    const pick = (cy) => {
+      let best = railTicks[0], bestDist = Infinity;
+      for (const t of railTicks) {
+        const r = t.el.getBoundingClientRect();
+        const d = Math.abs(cy - (r.top + r.height / 2));
+        if (d < bestDist) { bestDist = d; best = t; }
+      }
+      if (best) {
+        showRailPreview(best.node, best.el);
+        void jumpToItem(best.node.item);
+      }
+    };
+    const onMove = (ev) => { if (railScrubbing) pick(ev.clientY); };
+    const onUp = () => {
+      railScrubbing = false;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      scheduleRailHide();
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  });
+}
+
 function rebuildRail() {
   if (!railEl) return;
+  bindRailScrub();
   railEl.innerHTML = "";
   railTicks = [];
+  if (railPopEl) railPopEl.classList.remove("visible");
   if (!railItems.length) { railEl.classList.add("hidden"); return; }
   railEl.classList.remove("hidden");
+  const nodes = buildRailNodes(railItems);
+  const hasDays = nodes.some(n => n.kind === "day");
+  let sepAdded = false;
   const frag = document.createDocumentFragment();
-  for (const item of railItems) {
-    const tick = document.createElement("div");
-    tick.className = "rail-tick";
-    tick.title = railPreview(item);
-    tick.addEventListener("click", () => jumpToItem(item));
-    frag.appendChild(tick);
-    railTicks.push({ el: tick, item });
+  for (const node of nodes) {
+    if (node.kind === "prompt" && hasDays && !sepAdded) {
+      sepAdded = true;
+      const sep = document.createElement("div");
+      sep.className = "rail-sep";
+      frag.appendChild(sep);
+    }
+    const hit = document.createElement("div");
+    hit.className = "rail-hit";
+    hit.innerHTML = node.kind === "day"
+      ? '<span class="rail-day-pill"></span>'
+      : '<span class="rail-dot"></span>';
+    hit.addEventListener("pointerenter", () => showRailPreview(node, hit));
+    hit.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void jumpToItem(node.item);
+    });
+    frag.appendChild(hit);
+    railTicks.push({ el: hit, item: node.item, node });
   }
   railEl.appendChild(frag);
   syncRailActive();
 }
 
-// 条目摘要（hover 提示）：优先取已加载气泡的文本，未加载则显示序号提示。
-function railPreview(item) {
-  const node = railFindNode(item.mid);
-  if (node) {
-    const text = (node.textContent || "").replace(/\s+/g, " ").trim();
-    if (text) return text.length > 60 ? text.slice(0, 60) + "…" : text;
-  }
-  return `第 ${railItems.indexOf(item) + 1} 条提问（点击定位）`;
-}
-
-// 滚动高亮：取视口纵向中线所在的那条已加载提问，对应横线加深。
-// 未加载的条目按 ord 比例估算，保证横线高亮不跳空。
+// 滚动高亮：取视口纵向中线所在的那条已加载提问，对应圆点/天胶囊点亮。
 function syncRailActive() {
   if (!railTicks.length) return;
   const mid = chatEl.scrollTop + chatEl.clientHeight / 2;
   let active = 0;
   let best = -Infinity;
   railTicks.forEach((t, i) => {
-    const node = railFindNode(t.item.mid);
-    if (!node) return;
-    const top = railAnchorOf(node).offsetTop;
-    if (top <= mid && top > best) { best = top; active = i; }
+    for (const it of t.node.items) {
+      const node = railFindNode(it.mid);
+      if (!node) continue;
+      const top = railAnchorOf(node).offsetTop;
+      if (top <= mid && top > best) { best = top; active = i; }
+    }
   });
   if (best === -Infinity) {
-    // 没有任何已加载提问在视口上方：按滚动比例粗定位，避免高亮停在第 0 条
     const pct = chatEl.scrollHeight > chatEl.clientHeight
       ? chatEl.scrollTop / (chatEl.scrollHeight - chatEl.clientHeight) : 0;
     active = Math.round(pct * (railTicks.length - 1));
@@ -812,7 +1011,7 @@ function syncRailActive() {
   railTicks.forEach((t, i) => t.el.classList.toggle("active", i === active));
 }
 
-// 跳转：已在 DOM 里直接滚动；否则先加载该 ord 所在的一页历史，再滚动定位。
+// 跳转：已在 DOM 里直接瞬时定位（无滑动延迟）；否则先加载该 ord 所在的一页历史，再瞬时定位。
 async function jumpToItem(item) {
   let node = railFindNode(item.mid);
   if (!node) {
@@ -822,11 +1021,12 @@ async function jumpToItem(item) {
   if (!node) { toast("这条消息还没加载出来，请稍后重试", "error"); return; }
   const anchor = railAnchorOf(node);
   const top = Math.max(0, anchor.offsetTop - chatEl.clientHeight / 3);
-  chatEl.scrollTo({ top, behavior: "smooth" });
-  anchor.classList.remove("rail-hit");
+  chatEl.scrollTop = top;
+  syncRailActive();
+  anchor.classList.remove("rail-hit-flash");
   void anchor.offsetWidth;        // 强制重排，让动画能重复触发
-  anchor.classList.add("rail-hit");
-  setTimeout(() => anchor.classList.remove("rail-hit"), 3000);
+  anchor.classList.add("rail-hit-flash");
+  setTimeout(() => anchor.classList.remove("rail-hit-flash"), 1600);
 }
 
 // 加载目标 ord 所在的一页（around_ord）：把该窗口的历史插进时间线。
