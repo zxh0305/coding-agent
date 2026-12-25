@@ -1315,7 +1315,7 @@ dialog header p { font-size: var(--fs-12); color: var(--fg-3); }
   box-shadow: 0 2px 12px rgba(0, 0, 0, .07);
   backdrop-filter: blur(6px);
 }
-.rail-hit {
+.rail-node {
   width: 24px; height: 16px; flex: 0 0 auto;
   display: flex; align-items: center; justify-content: center;
   cursor: pointer; position: relative;
@@ -1325,9 +1325,9 @@ dialog header p { font-size: var(--fs-12); color: var(--fg-3); }
   background: color-mix(in srgb, var(--fg-3) 50%, transparent);
   transition: transform 130ms cubic-bezier(.2,.8,.2,1), background 130ms ease, box-shadow 130ms ease;
 }
-.rail-hit:hover .rail-dot,
-.rail-hit.is-hover .rail-dot { transform: scale(1.45); background: var(--accent); }
-.rail-hit.active .rail-dot {
+.rail-node:hover .rail-dot,
+.rail-node.is-hover .rail-dot { transform: scale(1.45); background: var(--accent); }
+.rail-node.active .rail-dot {
   width: 7px; height: 7px; background: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
 }
@@ -1336,9 +1336,9 @@ dialog header p { font-size: var(--fs-12); color: var(--fg-3); }
   background: color-mix(in srgb, var(--fg-3) 58%, transparent);
   transition: transform 130ms cubic-bezier(.2,.8,.2,1), background 130ms ease, box-shadow 130ms ease;
 }
-.rail-hit:hover .rail-day-pill,
-.rail-hit.is-hover .rail-day-pill { transform: scale(1.25); background: var(--accent); }
-.rail-hit.active .rail-day-pill {
+.rail-node:hover .rail-day-pill,
+.rail-node.is-hover .rail-day-pill { transform: scale(1.25); background: var(--accent); }
+.rail-node.active .rail-day-pill {
   width: 13px; background: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
 }

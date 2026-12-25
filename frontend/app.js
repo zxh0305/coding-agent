@@ -973,7 +973,7 @@ function rebuildRail() {
       frag.appendChild(sep);
     }
     const hit = document.createElement("div");
-    hit.className = "rail-hit";
+    hit.className = "rail-node";
     hit.innerHTML = node.kind === "day"
       ? '<span class="rail-day-pill"></span>'
       : '<span class="rail-dot"></span>';
@@ -1023,10 +1023,10 @@ async function jumpToItem(item) {
   const top = Math.max(0, anchor.offsetTop - chatEl.clientHeight / 3);
   chatEl.scrollTop = top;
   syncRailActive();
-  anchor.classList.remove("rail-hit-flash");
+  anchor.classList.remove("rail-hit");
   void anchor.offsetWidth;        // 强制重排，让动画能重复触发
-  anchor.classList.add("rail-hit-flash");
-  setTimeout(() => anchor.classList.remove("rail-hit-flash"), 1600);
+  anchor.classList.add("rail-hit");
+  setTimeout(() => anchor.classList.remove("rail-hit"), 1600);
 }
 
 // 加载目标 ord 所在的一页（around_ord）：把该窗口的历史插进时间线。
