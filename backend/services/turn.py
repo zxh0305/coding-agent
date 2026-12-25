@@ -118,6 +118,22 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                          # 去重补画（落库提前后，历史接口与补发都会带它）。
                          "user_mid": user_mid})
             log.info("[会话 %s] 用户提问: %s", sid, plain)
+            # 旁路意图与偏航监测（零阻塞：规则快检 0ms + 异步轻量 LLM 复用当前会话模型）
+            from services.intent_guard import IntentGuardTracker
+            _recent_prompts = [
+                str(m.get("_input_text") or m.get("content") or "")
+                for m in (getattr(agent, "messages", None) or [])
+                if isinstance(m, dict) and m.get("role") == "user"
+            ][-3:]
+            if plain and (not _recent_prompts or _recent_prompts[-1] != plain):
+                _recent_prompts.append(plain)
+            intent_guard = IntentGuardTracker(
+                sid=sid,
+                prompts=_recent_prompts,
+                chat_fn=getattr(agent.llm, "chat", None),
+                publish_fn=bus.publish,
+            )
+            intent_guard.on_turn_start()
             # 回合开始拍一张 git 快照（snapshot.py）：回合结束时用它算出
             # "这一回合 Agent 到底改了哪些文件"，前端据此展示差异。
             # 非 git 工作区返回 None，后面整段跳过。
@@ -202,6 +218,7 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                         if tname and tname not in _READONLY_TOOLS:
                             mutating_tool_called = True
                         diag.tool_start(tname, call_id=payload.get("id") or payload.get("call_id"))
+                        intent_guard.on_tool_step(tname, str(payload.get("arguments") or ""))
                     elif kind == "tool_result":
                         diag.tool_end(str(payload.get("name") or ""),
                                       ok=not payload.get("error"),
@@ -367,6 +384,7 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                                  "error" if error is not None or completion_problem else "done", error or completion_problem)
             except Exception:
                 log.exception("[会话 %s] 回合终态落库失败（忽略）", sid)
+            intent_guard.on_turn_end("stopped" if stopped else ("error" if error is not None or completion_problem else "done"))
             bus.publish({"type": "turn_phase", "user_mid":user_mid, "phase":"finished",
                          "assessment":policy.assessment, "reason":policy.reason})
             bus.publish({"type": "turn_end", "user_mid": user_mid})

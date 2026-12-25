@@ -540,6 +540,8 @@ class SessionRoutes:
         # 进行中回合的快照：切走再切回的页面靠它补画执行过程（含已累积的思考
         # 内容）。回合结束后快照行已删、正式轨迹已按 answer_mid 落库，这里自然
         # 取不到——running=false 时这笔查询直接跳过，正常路径零额外开销。
+        from services.intent_guard import get_saved_intent_status
+        _intent = get_saved_intent_status(sid)
         if busref._session_state(sid) == "running":
             user_mid = next((it["mid"] for it in reversed(items)
                              if it["role"] == "user"), None)
@@ -550,12 +552,14 @@ class SessionRoutes:
                                    "user_index": db.user_message_index(sid),
                                    "running_trace": snap,
                                    "running_started_at":
-                                       (_bus.round_started_at if _bus else None)})
+                                       (_bus.round_started_at if _bus else None),
+                                   "intent_status": _intent})
         # user_index：本会话【全部】用户提问的轻量索引（mid+ord，不含正文）。
         # 左侧导航条用它一次性画出整个会话的提问分布，不受「只加载最近 N 条」
         # 的窗口限制；点击某条时若尚未加载，再用 before_ord 分页把那一页取回来。
         self._json({"messages": items, "has_more": has_more,
-                    "user_index": db.user_message_index(sid)})
+                    "user_index": db.user_message_index(sid),
+                    "intent_status": _intent})
 
     def _handle_session_artifact(self, sid: str):
         """读取本任务外置归档的完整消息。路径校验双保险：

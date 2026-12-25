@@ -679,6 +679,7 @@ async function newTask(presetProject = null) {
   usageNow = null;
   updateCtxChip();
   resetStatBar();      // 新任务态：上一会话的统计数字清零并隐藏状态条
+  window.IntentGuardUI?.setSession(null, null);
   setWorkspacePending(false);
   if (presetProject) {
     // 直接绑定项目的新任务：工具栏立刻显示项目名（绑定发生在首条消息建会话时）
@@ -1149,6 +1150,7 @@ async function loadHistoryPage() {
       railItems = data.user_index;
       scheduleRail();
     }
+    window.IntentGuardUI?.setSession(sid, data.intent_status || null);
     if (!data.messages.length) { updateLoadOlder(); return; }
     histOldestOrd = data.messages[0].ord;
     const frag = document.createDocumentFragment();
@@ -4419,6 +4421,11 @@ function applyEvent(evt, seq) {
     roundErrored = true;
     notifyDesktop("回合出错", summarize(evt.message, 80));
     // 生成中状态不在这里复位：turn_end 紧随 error 事件到达，由它统一收尾
+  } else if (t === "intent_status") {
+    if (evt.session_id && evt.session_id === currentSession) {
+      window.IntentGuardUI?.setSession(currentSession);
+    }
+    window.IntentGuardUI?.onEvent(evt);
   } else {
     // 认不出的类型：不静默吞掉。后端加了新事件而前端没跟上时，此前是
     // 完全无声（不报错、不打日志、界面上什么都不发生）——排查时只能靠猜。
@@ -7592,3 +7599,25 @@ async function moveMemoryEntry(file, fromLayer) {
     alert("搬移失败：" + e.message);
   }
 }
+
+// 绑定右侧意图偏航浮窗「一键纠偏」：运行中直接作为 Steer 发给当前智能体，空闲则直接发送
+window.addEventListener("DOMContentLoaded", () => {
+  window.IntentGuardUI?.setSteerHandler((text, sid) => {
+    if (!text) return;
+    if (sid && sid !== currentSession) return;
+    if (streaming && currentSession) {
+      api(`/api/sessions/${encodeURIComponent(currentSession)}/inputs`, {
+        method: "POST",
+        body: JSON.stringify({ text, mode: "steer" }),
+      }).then(() => {
+        window.ConversationInputsUI?.sync?.();
+      }).catch(() => {
+        inputEl.value = text;
+        send();
+      });
+    } else {
+      inputEl.value = text;
+      send();
+    }
+  });
+});

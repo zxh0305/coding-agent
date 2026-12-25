@@ -1749,3 +1749,102 @@ button.m-crumb:hover { background: var(--fill-hover); color: var(--fg); }
 .spane-pty-btn:hover { background: var(--fill-hover); color: var(--fg); }
 .spane-pty-host { flex: 1; min-height: 0; min-width: 0; padding: 6px 8px; overflow: hidden; background: var(--panel-c); }
 .spane-pty-host .xterm { height: 100%; }
+
+/* ---------- 29. 会话右侧意图与偏航监测浮窗（Intent & Drift Guard） ---------- */
+.intent-guard-slot {
+  position: absolute; top: 72px; right: 20px; z-index: 18;
+  display: flex; flex-direction: column; align-items: flex-end;
+  pointer-events: none;
+}
+.intent-guard-slot.hidden { display: none; }
+.intent-card {
+  pointer-events: auto; width: 244px; border-radius: var(--r-lg);
+  background: var(--panel-c); border: 1px solid var(--line);
+  box-shadow: var(--shadow-sm); overflow: hidden;
+  transition: border-color .2s ease, background-color .2s ease, box-shadow .2s ease;
+}
+.intent-card.hidden { display: none; }
+.intent-card.is-drift {
+  border-color: rgba(217, 119, 6, .62);
+  background: color-mix(in srgb, var(--panel-c) 91%, #f59e0b 9%);
+  box-shadow: 0 6px 22px rgba(217, 119, 6, .16);
+}
+.intent-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 11px; border-bottom: 1px solid var(--line);
+  background: var(--sidebar-c);
+}
+.intent-card.is-drift .intent-head {
+  background: rgba(245, 158, 11, .16);
+  border-bottom-color: rgba(217, 119, 6, .28);
+}
+.intent-head-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.intent-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: var(--success);
+}
+@keyframes intent-amber-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, .42); }
+  50% { box-shadow: 0 0 0 6px rgba(217, 119, 6, 0); }
+}
+.intent-card.is-drift .intent-dot,
+.intent-pill.is-drift .intent-dot {
+  background: #d97706;
+  animation: intent-amber-pulse 1.8s infinite;
+}
+.intent-title { font-size: var(--fs-12); font-weight: 600; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.intent-card.is-drift .intent-title { color: #b45309; }
+html[data-theme="dark"] .intent-card.is-drift .intent-title { color: #fbbf24; }
+.intent-close {
+  border: 0; background: transparent; color: var(--fg-4); font-size: 12px;
+  padding: 2px 5px; border-radius: var(--r-sm); cursor: pointer;
+}
+.intent-close:hover { background: var(--fill-hover); color: var(--fg); }
+.intent-body { padding: 10px 11px; display: flex; flex-direction: column; gap: 9px; font-size: var(--fs-12); }
+.intent-sec { display: flex; flex-direction: column; gap: 4px; }
+.intent-sec-sep { padding-top: 8px; border-top: 1px solid var(--line); }
+.intent-k { font-size: 11px; color: var(--fg-4); font-weight: 500; }
+.intent-goal { color: var(--fg); font-weight: 500; line-height: 1.5; word-break: break-word; }
+.intent-action { color: var(--fg-2); line-height: 1.5; word-break: break-word; }
+.intent-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.intent-tags.hidden { display: none; }
+.intent-tag {
+  font-size: 11px; padding: 1px 6px; border-radius: 5px;
+  background: var(--fill-soft); border: 1px solid var(--line); color: var(--fg-3);
+}
+.intent-drift {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 9px; border-radius: var(--r-md);
+  border: 1px solid rgba(217, 119, 6, .42);
+  background: rgba(245, 158, 11, .12);
+}
+.intent-drift.hidden { display: none; }
+.intent-drift-title { font-weight: 600; color: #b45309; }
+html[data-theme="dark"] .intent-drift-title { color: #fbbf24; }
+.intent-drift-reason { color: var(--fg); line-height: 1.5; word-break: break-word; }
+.intent-drift-acts { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.intent-steer-btn {
+  flex: 1; padding: 5px 8px; border: 0; border-radius: var(--r-sm);
+  background: #d97706; color: #fff; font-size: var(--fs-12); font-weight: 550; cursor: pointer;
+}
+.intent-steer-btn:hover { background: #b45309; }
+.intent-ignore-btn {
+  padding: 5px 8px; border: 1px solid var(--line-2); border-radius: var(--r-sm);
+  background: var(--panel-c); color: var(--fg-3); font-size: var(--fs-12); cursor: pointer;
+}
+.intent-ignore-btn:hover { background: var(--fill-hover); color: var(--fg); }
+
+.intent-pill {
+  pointer-events: auto; display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px; border-radius: var(--r-full);
+  border: 1px solid var(--line-2); background: var(--panel-c);
+  color: var(--fg-2); font-size: var(--fs-12); font-weight: 500;
+  box-shadow: var(--shadow-sm); cursor: pointer;
+}
+.intent-pill.hidden { display: none; }
+.intent-pill.is-drift {
+  border-color: rgba(217, 119, 6, .65);
+  background: color-mix(in srgb, var(--panel-c) 84%, #f59e0b 16%);
+  color: #b45309;
+}
+html[data-theme="dark"] .intent-pill.is-drift { color: #fbbf24; }
