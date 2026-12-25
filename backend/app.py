@@ -332,6 +332,7 @@ def _bridge_roots_for(sid: str) -> dict:
     roots = {}
     if sid:
         roots[code_tools.BRIDGE_ATTACH] = db.session_attachments_dir(sid).resolve()
+        roots[code_tools.BRIDGE_SCRATCH] = db.session_scratch_dir(sid).resolve()
         roots[code_tools.BRIDGE_MEMORY_PROJECT] = memory_dir(
             db.get_session_workspace(sid)).resolve()
         roots[code_tools.BRIDGE_MEMORY] = memory_dir_for_user(

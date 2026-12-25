@@ -164,6 +164,7 @@ def _ws(ctx) -> Path:
 # 因为 system 里的记忆契约写的是 .agent-memory/，且历史会话的轨迹里也是它。
 BRIDGE_ATTACH = "attachments"       # 本会话附件区根（read_file/apply_patch/list_dir/grep 可达）
 BRIDGE_MEMORY = ".agent-memory"     # 记忆区根（读写均放行；轮末提取也写这里）
+BRIDGE_SCRATCH = ".scratch"         # 本会话临时脚本/冒烟验证暂存区（物理落 data/scratch/<sid>/，不污染用户 Git）
 # 记忆 v2：.agent-memory/ 是【个人层】（关于用户这个人的跨项目偏好），
 # 其下 project/ 子目录是【项目层】（这个代码库的事实）。默认路径给个人层，
 # 因为"你这个人的偏好"是最高频、最该跟着人走的那类。
@@ -666,6 +667,7 @@ def run_bash(command: str, ctx=None, timeout: int = 0, workdir: str = ".") -> st
     if cancel is not None and "cancel" in parameters:
         options["cancel"] = cancel
     environment_path = getattr(ctx, "environment_path", None)
+    environment = None
     if environment_path:
         if "env" not in parameters:
             return _err("执行器不支持项目环境", "使用支持环境参数的执行器，或显式选择系统环境", code="ENVIRONMENT_UNSUPPORTED")
@@ -673,6 +675,13 @@ def run_bash(command: str, ctx=None, timeout: int = 0, workdir: str = ".") -> st
         environment["PATH"] = str(Path(environment_path).parent) + os.pathsep + environment.get("PATH", "")
         environment["VIRTUAL_ENV"] = str(Path(environment_path).parent.parent)
         environment.pop("PYTHONHOME", None)
+    scratch_root = _bridge_roots(ctx).get(BRIDGE_SCRATCH)
+    if scratch_root is not None and "env" in parameters:
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        if environment is None:
+            environment = dict(os.environ)
+        environment["AGENT_SCRATCH"] = str(scratch_root)
+    if environment is not None:
         options["env"] = environment
     cwd = _resolve(workdir, _ws(ctx))
     if not cwd.is_relative_to(_ws(ctx).resolve()) or not cwd.is_dir():
@@ -747,6 +756,7 @@ CODE_TOOL_SCHEMAS = [
                            "以及同一文件已连续局部修改 ≥2 轮仍需大改时——整文件重写更自洽、轮数更少、不易改出不一致。"
                            "什么时候不用：大文件或只需改几行/单个函数时——用 apply_patch（省 token，且不会误伤文件其它部分）。"
                            "Agent 会话中覆盖已有文件前必须完整 read_file；版本过期会拒绝修改并要求重读。"
+                           "一次性接口实测/冒烟脚本/调试临时文件请写入 .scratch/ 前缀（物理隔离在数据区，不污染项目 Git；run_bash 里用 $AGENT_SCRATCH 引用）。"
                            "示例：write_file {\"path\": \"utils.py\", \"content\": \"def helper():\\n    return 1\\n\"}。",
             "parameters": {
                 "type": "object",

@@ -467,6 +467,7 @@ class Agent:
         roots = {}
         if self.ctx.session_id:
             roots[code_tools.BRIDGE_ATTACH] = db.session_attachments_dir(self.ctx.session_id).resolve()
+            roots[code_tools.BRIDGE_SCRATCH] = db.session_scratch_dir(self.ctx.session_id).resolve()
         roots[code_tools.BRIDGE_MEMORY_PROJECT] = memory_dir(self.ctx.workspace).resolve()
         roots[code_tools.BRIDGE_MEMORY] = memory_dir_for_user(self.user_id).resolve()
         return roots

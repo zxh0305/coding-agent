@@ -1381,6 +1381,8 @@ def delete_session(sid: str) -> None:
     shutil.rmtree(DB_PATH.parent / "browser-shots" / sid, ignore_errors=True)
     # tool_results/<sid>/ 同理：落盘的工具结果全文随会话一起消失
     shutil.rmtree(_tool_results_dir() / sid, ignore_errors=True)
+    # scratch/<sid>/ 同理：本会话的临时验证/冒烟脚本随会话一起消失
+    shutil.rmtree(_scratch_dir() / sid, ignore_errors=True)
     # 附件恒落数据区 attachments/<sid>/（见 _session_attach_root），上面的
     # rmtree 已覆盖；工作区里若残留 2026-10-12 之前旧布局的附件目录，交给
     # 启动迁移（migrate_legacy_workspace_files）收走，删除会话不再碰工作区。
@@ -1554,6 +1556,16 @@ def _session_attach_root(sid: str) -> Path:
 def attachments_root() -> Path:
     """附件根目录（对外只读入口）。"""
     return _attachments_dir()
+
+
+def _scratch_dir() -> Path:
+    """会话临时脚本/冒烟验证暂存区根目录（跟随库文件目录，不进入用户工作区）。"""
+    return DB_PATH.parent / "scratch"
+
+
+def session_scratch_dir(sid: str) -> Path:
+    """某会话的临时验证暂存区目录：data/scratch/<sid>/。"""
+    return _scratch_dir() / sid
 
 
 def session_attachments_dir(sid: str) -> Path:
@@ -2020,6 +2032,7 @@ def cleanup_orphan_attachments() -> int:
     """
     roots = [
         _attachments_dir(), _docs_dir(), _artifacts_dir(), _tool_results_dir(),
+        _scratch_dir(),
         DB_PATH.parent / "browser-shots", DB_PATH.parent / "browser-profiles",
     ]
     with _conn() as conn:
