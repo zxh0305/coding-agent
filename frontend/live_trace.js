@@ -229,25 +229,19 @@ function createLiveTrace(deps) {
     traceLast = picked.last; traceLastAt = picked.lastAt;
     const sum = traceEl.querySelector("summary");
     if (!sum) return;
-    // 拆分做两枚独立子节点（doing 动作前缀 + meta 计时/步数）：
-    // 每秒计时跳动只改 .trace-meta，绝不销毁重建 .trace-doing 文本节点，
-    // 配合 tabular-nums 彻底消除前半句「命令 …」每秒闪烁与微抖。
-    let doingEl = sum.querySelector(".trace-doing");
+    // 头部摘要保持极简稳定：只显示「已工作/已思考 N 秒 · M 步」，
+    // 不在顶部频繁切换「深度思考中… / 命令 …」，具体细节交由下方思考/工具分组展示。
     let metaEl = sum.querySelector(".trace-meta");
-    if (!doingEl || !metaEl) {
-      doingEl = document.createElement("span");
-      doingEl.className = "trace-doing";
+    if (!metaEl || sum.children.length !== 1) {
       metaEl = document.createElement("span");
       metaEl.className = "trace-meta";
-      sum.replaceChildren(doingEl, metaEl);
+      sum.replaceChildren(metaEl);
     }
-    const doingText = picked.doing ? `${picked.doing} · ` : "";
     const metaText = g('TraceStatus').summaryLine({
       doing: "",
       elapsedSec: (Date.now() - traceStart()) / 1000,
       steps,
     });
-    if (doingEl.textContent !== doingText) doingEl.textContent = doingText;
     if (metaEl.textContent !== metaText) metaEl.textContent = metaText;
   }
 
