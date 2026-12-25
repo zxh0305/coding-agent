@@ -34,4 +34,6 @@ backend/experiments/cases/*/experiment.local.json
 docs/agent-architecture-review-2026-12.md
 
 # 品牌图标资源（本地生成，非代码，不进版本库）
-frontend/assets/
+frontend/assets/*
+!frontend/assets/icon.svg
+!frontend/assets/icon-*.png

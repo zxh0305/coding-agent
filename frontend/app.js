@@ -5207,9 +5207,16 @@ bind("m-cancel", "click", closePicker);
 bind("m-close", "click", closePicker);
 // 点遮罩空白处关闭（只在点到遮罩本身时，点弹窗内部不关）
 bind("modal", "click", (e) => { if (e.target === $("modal")) closePicker(); });
-// Esc 关闭：只在弹窗打开时响应，避免影响输入框等其他键盘行为
+// Esc 关闭：弹窗或任一浮动菜单打开时响应，避免影响输入框等其他键盘行为
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("modal").classList.contains("hidden")) closePicker();
+  if (e.key !== "Escape") return;
+  if (!$("modal").classList.contains("hidden")) { closePicker(); return; }
+  for (const id of ["user-pop", "model-pop", "git-branch-pop", "git-pop", "attach-pop", "perm-pop", "ctx-pop", "archive-pop"]) {
+    const el = $(id);
+    if (el && !el.classList.contains("hidden") && !el.classList.contains("hosted")) {
+      el.classList.add("hidden");
+    }
+  }
 });
 // 「不绑定项目」：清掉预绑的项目（chip 回到"选择项目"），新任务将落进"其他"组；
 // 之后再想绑定，点工具栏项目 chip 选一次即可
@@ -6797,6 +6804,10 @@ async function loadDocsList() {
       li.addEventListener("click", () => openDoc(d.name));
       li.appendChild(makeDeleteBtn("docs-del-btn", d.name, deleteDoc));
       list.appendChild(li);
+    }
+    // 打开文档面板时若有文档且当前未选中（或已不存在），自动打开第一篇，避免右侧 2/3 大片空白
+    if (docs.length && (!currentDoc || !docs.some(d => d.name === currentDoc))) {
+      void openDoc(docs[0].name);
     }
   } catch (e) {
     renderDocsEmpty("文档列表加载失败：" + e.message);

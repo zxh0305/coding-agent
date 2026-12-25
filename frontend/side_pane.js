@@ -185,6 +185,7 @@
         if (data.binary) box.append(emptyState("image", "二进制文件", "这个文件不是文本，无法在这里预览"));
         else {
           const pre = node("pre", "spane-preview");
+          if (/\.(md|markdown|txt|log)$/i.test(data.name)) pre.classList.add("spane-preview-wrap");
           highlightPreview(pre, data.name, data.content);
           box.append(pre);
           const lines = data.content.split("\n").length;
@@ -599,7 +600,12 @@
       // 最近打开：原生与非原生入口都记（数据库/记忆等下次一眼能找回）
       state.recent = [card.dataset.key, ...state.recent.filter(k => k !== card.dataset.key)];
       persist();
-      if (item.native) open(card.dataset.key);
+      if (item.native) {
+        const cur = state.tabs.find(t => t.id === state.active);
+        const reuseLauncher = cur && cur.kind === "launcher" ? cur.id : null;
+        open(card.dataset.key);
+        if (reuseLauncher && state.tabs.length > 1) closeTab(reuseLauncher);
+      }
       else { if (item.panel) close();   // 文档栏/浏览器栏与侧栏同占右侧
              item.open?.(); }
     });

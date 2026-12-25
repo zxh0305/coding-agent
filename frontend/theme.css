@@ -596,6 +596,7 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
 .rail-tick.active { background: var(--fg-2); }
 .rail-tick.flash { background: var(--accent); }
 .back-bottom {
+  bottom: 162px;
   padding: 0 12px; height: 30px; gap: 6px;
   background: var(--panel-c); color: var(--fg-2); font-size: var(--fs-12); font-weight: 500;
   border: 1px solid var(--line); border-radius: var(--r-full); box-shadow: var(--shadow-md);
@@ -1487,6 +1488,7 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 .spane-row-name.is-link { font-style: italic; color: var(--fg-3); }
 .spane-row-meta { flex: none; font-size: var(--fs-11); color: var(--fg-4); font-variant-numeric: tabular-nums; }
 .spane-preview { margin: 0; padding: 10px 12px 14px; font: var(--fs-12)/1.65 var(--font-mono); white-space: pre; color: var(--fg-2); }
+.spane-preview.spane-preview-wrap { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 .spane-note { padding: 6px 8px; font-size: var(--fs-11); color: var(--fg-4); }
 .spane-loading, .spane-empty, .spane-error { padding: 28px 16px; color: var(--fg-4); font-size: var(--fs-12); }
 .spane-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 16vh; text-align: center; }
@@ -1606,7 +1608,9 @@ body.spane-resizing { cursor:col-resize; user-select:none; }
 /* ---------- 26. 侧栏标签溢出 / 右键菜单 ---------- */
 /* flex: 0 1 auto：标签少时只占自身宽度，让「+」紧跟最后一个标签（像浏览器一样）；
    标签多放不下时收缩成横向滚动，「+」和右侧「收起」都不会被挤出去 */
-.spane-tab-strip { display: flex; align-items: center; gap: 2px; flex: 0 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.spane-tab-strip { display: flex; align-items: center; gap: 2px; flex: 0 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, transparent 0, #000 8px, #000 calc(100% - 8px), transparent 100%); mask-image: linear-gradient(to right, transparent 0, #000 8px, #000 calc(100% - 8px), transparent 100%); padding: 0 6px; }
+/* 托管进侧栏的面板已有顶栏标签 ×，隐藏内部重复关闭按钮减少视觉冗余 */
+.side-pane #docs-close, .side-pane #browser-close, .side-pane #memory-close, .side-pane #todo-close { display: none; }
 .spane-tab-strip::-webkit-scrollbar { display: none; }
 .spane-tab-add { margin-left: 4px; flex: none; }
 .spane-tab-shut { margin-left: auto; flex: none; }
