@@ -531,6 +531,7 @@ kbd, .mono, .t-time, .meta, .stat-bar { font-variant-numeric: tabular-nums; }
 .bubble.md a, .md a { color: var(--link); text-decoration: none; border-bottom: 1px solid var(--accent-line); }
 .bubble.md a:hover { border-bottom-color: var(--accent); }
 .bubble.streaming { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bubble.md.streaming { white-space: normal; }
 .bubble.streaming::after, .process-text.streaming::after { content: "▍"; color: var(--accent); font-weight: 400; animation: blink .9s steps(2) infinite; }
 /* ZCode 式交错过程说明：与正文同一字号与呼吸感，无重边框卡片，自然穿插在工具胶囊之间 */
 .assistant-note {
