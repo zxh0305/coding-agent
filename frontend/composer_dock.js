@@ -1,16 +1,78 @@
-/* 输入框上方 ZCode 风格双胶囊停靠条（任务清单 + 修改文件变更）
- * ============================================================
- * - 居中停靠在底部输入框正上方，完全不占用右侧 Side Pane；
- * - 左胶囊：任务清单（处理中 X/Y 或 已完成 Y/Y），点击向上弹出紧凑进度卡；
- * - 右胶囊：修改文件变更（N 个文件变更 +X -Y），点击向上弹出文件清单并支持行内 Diff 预览；
- * - 严格按 session_id 隔离，切换会话或新任务时自动切换/清空。
+/* 输入框外部上方 ZCode 风格双胶囊停靠条（任务清单 + 当前会话修改文件变更）
+ * ========================================================================
+ * - 与「↓ 最新」同为绝对定位悬浮，不占布局流高度、不裁切对话正文；
+ * - 左胶囊：任务清单（三态视觉：绿圈对勾 / 彩色渐变旋转环 / 灰圈圆点）；
+ * - 右胶囊：仅统计并展示【当前会话各轮次真实产生的 turn_changes / history.changes】，
+ *   绝不拉取全局 git working tree 造成所有会话显示同一批改动；
+ * - 严格按 session_id 隔离，切会话或新任务时自动切换/清空。
  */
 (function () {
   "use strict";
 
+  /**
+   * 将 unified diff 文本解析为逐文件列表：[{ path, status, added, deleted, diff }]。
+   */
+  function parseUnifiedDiffFiles(diffText) {
+    var raw = String(diffText || "").trim();
+    if (!raw) return [];
+    var sections = raw.split(/(?=^diff --git )/m).filter(function (s) { return s.trim(); });
+    var files = [];
+    for (var i = 0; i < sections.length; i++) {
+      var sec = sections[i];
+      var lines = sec.split("\n");
+      var header = lines[0] || "";
+      var m = header.match(/^diff --git a\/(.+?) b\/(.+)$/);
+      var path = m ? m[2] : "";
+      var status = "M";
+      var added = 0;
+      var deleted = 0;
+      for (var j = 1; j < lines.length; j++) {
+        var ln = lines[j];
+        if (ln.indexOf("new file mode ") === 0) status = "A";
+        else if (ln.indexOf("deleted file mode ") === 0) status = "D";
+        else if (!path && ln.indexOf("+++ b/") === 0) path = ln.slice(6).trim();
+        else if (ln.startsWith("+") && !ln.startsWith("+++")) added += 1;
+        else if (ln.startsWith("-") && !ln.startsWith("---")) deleted += 1;
+      }
+      if (!path) continue;
+      files.push({ path: path, status: status, added: added, deleted: deleted, diff: sec.trim() });
+    }
+    return files;
+  }
+
+  /**
+   * 合并一个会话内多轮 changes 记录（按 path 去重，后一轮覆盖同一文件的最新 diff）。
+   */
+  function mergeSessionChanges(changeList) {
+    var byPath = new Map();
+    var list = Array.isArray(changeList) ? changeList : [];
+    for (var i = 0; i < list.length; i++) {
+      var ch = list[i];
+      if (!ch || !ch.diff) continue;
+      var parsed = parseUnifiedDiffFiles(ch.diff);
+      for (var j = 0; j < parsed.length; j++) {
+        var f = parsed[j];
+        var prev = byPath.get(f.path);
+        if (!prev) {
+          byPath.set(f.path, Object.assign({}, f));
+        } else {
+          byPath.set(f.path, {
+            path: f.path,
+            status: prev.status === "A" && f.status !== "D" ? "A" : f.status,
+            added: prev.added + f.added,
+            deleted: prev.deleted + f.deleted,
+            diff: f.diff,
+          });
+        }
+      }
+    }
+    return Array.from(byPath.values());
+  }
+
   function createComposerDockStore() {
     var todosBySession = new Map();
-    var filesBySession = new Map();
+    var changesBySession = new Map(); // sid -> Array<{stat, diff}>
+    var filesBySession = new Map();   // sid -> Array<{path, status, added, deleted, diff}>
     var activeSid = null;
 
     function setSession(sid) {
@@ -25,10 +87,22 @@
       return key === activeSid ? getActive() : null;
     }
 
-    function setFiles(sid, files) {
+    function setSessionChanges(sid, changes) {
       var key = sid || activeSid;
       if (!key) return null;
-      filesBySession.set(key, Array.isArray(files) ? files.slice() : []);
+      var list = Array.isArray(changes) ? changes.filter(function (c) { return c && c.diff; }) : [];
+      changesBySession.set(key, list);
+      filesBySession.set(key, mergeSessionChanges(list));
+      return key === activeSid ? getActive() : null;
+    }
+
+    function addTurnChange(sid, change) {
+      var key = sid || activeSid;
+      if (!key || !change || !change.diff) return null;
+      var prev = changesBySession.get(key) || [];
+      var next = prev.concat([change]);
+      changesBySession.set(key, next);
+      filesBySession.set(key, mergeSessionChanges(next));
       return key === activeSid ? getActive() : null;
     }
 
@@ -60,28 +134,30 @@
     return {
       setSession: setSession,
       setTodos: setTodos,
-      setFiles: setFiles,
+      setSessionChanges: setSessionChanges,
+      addTurnChange: addTurnChange,
       getActive: getActive,
     };
   }
 
   if (typeof module === "object" && module.exports) {
-    module.exports = { createComposerDockStore: createComposerDockStore };
+    module.exports = {
+      createComposerDockStore: createComposerDockStore,
+      parseUnifiedDiffFiles: parseUnifiedDiffFiles,
+      mergeSessionChanges: mergeSessionChanges,
+    };
     return;
   }
 
   var store = createComposerDockStore();
   var openPanel = null; // "todo" | "files" | null
   var selectedFile = null;
-  var diffCache = new Map();
   var dockEl = null;
-  var fetchFn = null;
-  var workspaceFn = null;
 
   function ensureMounted() {
     if (dockEl) return;
     var composer = document.querySelector(".composer");
-    if (!composer) return;
+    if (!composer || !composer.parentNode) return;
 
     dockEl = document.createElement("div");
     dockEl.id = "composer-dock";
@@ -95,12 +171,11 @@
             '<span class="dock-progress-txt"></span>' +
           '</div>' +
         '</div>' +
-        '<div id="dock-pop-files" class="dock-pop dock-pop-files hidden" role="dialog" aria-label="文件变更">' +
+        '<div id="dock-pop-files" class="dock-pop dock-pop-files hidden" role="dialog" aria-label="本会话文件变更">' +
           '<div class="dock-files-head">' +
-            '<span class="dock-files-title">修改文件</span>' +
+            '<span class="dock-files-title">本会话修改文件</span>' +
             '<div class="dock-files-head-r">' +
               '<span class="dock-files-stat"></span>' +
-              '<button type="button" class="dock-refresh-btn" title="刷新文件改动">刷新</button>' +
             '</div>' +
           '</div>' +
           '<div class="dock-files-list"></div>' +
@@ -123,7 +198,6 @@
         '</button>' +
       '</div>';
 
-    // 挂载在 .composer 外部正上方（兄弟节点），绝不放进输入框圆角框内部
     composer.parentNode.insertBefore(dockEl, composer);
 
     dockEl.querySelector("#dock-pill-todo").addEventListener("click", function (e) {
@@ -134,13 +208,7 @@
     dockEl.querySelector("#dock-pill-files").addEventListener("click", function (e) {
       e.stopPropagation();
       openPanel = openPanel === "files" ? null : "files";
-      if (openPanel === "files") refreshWorkingFiles();
       render();
-    });
-    dockEl.querySelector(".dock-refresh-btn").addEventListener("click", function (e) {
-      e.stopPropagation();
-      diffCache.clear();
-      refreshWorkingFiles();
     });
 
     document.addEventListener("click", function (e) {
@@ -158,40 +226,9 @@
     });
   }
 
-  function loadFileDiff(relPath) {
-    if (!dockEl || !fetchFn) return;
-    selectedFile = relPath;
-    var diffBox = dockEl.querySelector(".dock-diff-box");
-    var headEl = dockEl.querySelector(".dock-diff-head");
-    var bodyEl = dockEl.querySelector(".dock-diff-body");
-    diffBox.classList.remove("hidden");
-    headEl.textContent = "Diff 预览 · " + relPath;
-
-    var sid = store.getActive().sid;
-    var ws = typeof workspaceFn === "function" ? workspaceFn() : "";
-    var cacheKey = (sid || ws) + "::" + relPath;
-    if (diffCache.has(cacheKey)) {
-      renderDiffLines(bodyEl, diffCache.get(cacheKey));
-      return;
-    }
-    bodyEl.textContent = "正在加载差异…";
-    var qs = new URLSearchParams({ path: relPath });
-    if (sid) qs.set("session_id", sid);
-    else if (ws) qs.set("workspace", ws);
-    fetchFn("/api/git/file_diff?" + qs.toString())
-      .then(function (data) {
-        var text = (data && (data.diff || data.content)) || "(无文本差异)";
-        diffCache.set(cacheKey, text);
-        if (selectedFile === relPath) renderDiffLines(bodyEl, text);
-      })
-      .catch(function () {
-        if (selectedFile === relPath) bodyEl.textContent = "无法读取该文件差异";
-      });
-  }
-
   function renderDiffLines(container, diffText) {
     container.replaceChildren();
-    var lines = String(diffText || "").split("\n").slice(0, 120);
+    var lines = String(diffText || "").split("\n").slice(0, 140);
     lines.forEach(function (ln) {
       var div = document.createElement("div");
       div.className = "dock-diff-line";
@@ -201,23 +238,6 @@
       div.textContent = ln || " ";
       container.appendChild(div);
     });
-  }
-
-  function refreshWorkingFiles(sidOverride) {
-    if (!fetchFn) return;
-    var sid = sidOverride || store.getActive().sid;
-    if (!sid) return;
-    var ws = typeof workspaceFn === "function" ? workspaceFn() : "";
-    var qs = new URLSearchParams();
-    if (sid) qs.set("session_id", sid);
-    else if (ws) qs.set("workspace", ws);
-    fetchFn("/api/git/working?" + qs.toString())
-      .then(function (data) {
-        var files = (data && Array.isArray(data.files)) ? data.files : [];
-        store.setFiles(sid, files);
-        render();
-      })
-      .catch(function () {});
   }
 
   function render() {
@@ -239,7 +259,6 @@
     if (openPanel === "todo" && !hasTodos) openPanel = null;
     if (openPanel === "files" && !hasFiles) openPanel = null;
 
-    // 1. 左胶囊：任务清单
     var todoPill = dockEl.querySelector("#dock-pill-todo");
     todoPill.classList.toggle("hidden", !hasTodos);
     todoPill.classList.toggle("active", openPanel === "todo");
@@ -249,19 +268,16 @@
       dockEl.querySelector(".dock-pill-todo-count").textContent = st.doneCount + "/" + st.totalCount;
     }
 
-    // 2. 右胶囊：文件变更
     var filesPill = dockEl.querySelector("#dock-pill-files");
     filesPill.classList.toggle("hidden", !hasFiles);
     filesPill.classList.toggle("active", openPanel === "files");
     if (hasFiles) {
       dockEl.querySelector(".dock-pill-files-label").textContent = st.files.length + " 个文件变更";
-      var statEl = dockEl.querySelector(".dock-pill-files-stat");
-      statEl.innerHTML =
+      dockEl.querySelector(".dock-pill-files-stat").innerHTML =
         '<span class="dock-add">+' + st.totalAdded + '</span>' +
         '<span class="dock-del">-' + st.totalDeleted + '</span>';
     }
 
-    // 3. 上弹浮卡：任务清单
     var popTodo = dockEl.querySelector("#dock-pop-todo");
     popTodo.classList.toggle("hidden", openPanel !== "todo");
     if (openPanel === "todo") {
@@ -302,57 +318,65 @@
       dockEl.querySelector(".dock-progress-txt").textContent = "已完成 " + st.doneCount + " / " + st.totalCount;
     }
 
-    // 4. 上弹浮卡：修改文件列表
     var popFiles = dockEl.querySelector("#dock-pop-files");
     popFiles.classList.toggle("hidden", openPanel !== "files");
     if (openPanel === "files") {
-      dockEl.querySelector(".dock-files-title").textContent = "修改文件（" + st.files.length + "）";
+      dockEl.querySelector(".dock-files-title").textContent = "本会话修改文件（" + st.files.length + "）";
       dockEl.querySelector(".dock-files-stat").innerHTML =
         '<span class="dock-add">+' + st.totalAdded + '</span> ' +
         '<span class="dock-del">-' + st.totalDeleted + '</span>';
       var flist = dockEl.querySelector(".dock-files-list");
       flist.replaceChildren();
+      var diffBox = dockEl.querySelector(".dock-diff-box");
+      var matchedFile = null;
       st.files.forEach(function (f) {
+        if (selectedFile === f.path) matchedFile = f;
         var btn = document.createElement("button");
         btn.type = "button";
         btn.className = "dock-file-row" + (selectedFile === f.path ? " selected" : "");
         var badge = String(f.status || "M").trim();
-        var badgeCls = badge === "A" || badge === "??" ? "is-add" : badge === "D" ? "is-del" : "is-mod";
+        var badgeCls = badge === "A" ? "is-add" : badge === "D" ? "is-del" : "is-mod";
         btn.innerHTML =
           '<span class="dock-file-badge ' + badgeCls + '"></span>' +
           '<span class="dock-file-path"></span>' +
           '<span class="dock-file-stat"><span class="dock-add">+' + Number(f.added || 0) + '</span> <span class="dock-del">-' + Number(f.deleted || 0) + '</span></span>';
-        btn.querySelector(".dock-file-badge").textContent = badge === "??" ? "A" : badge;
+        btn.querySelector(".dock-file-badge").textContent = badge;
         btn.querySelector(".dock-file-path").textContent = f.path;
         btn.addEventListener("click", function (e) {
           e.stopPropagation();
-          loadFileDiff(f.path);
+          selectedFile = selectedFile === f.path ? null : f.path;
           render();
         });
         flist.appendChild(btn);
       });
+      if (matchedFile) {
+        diffBox.classList.remove("hidden");
+        dockEl.querySelector(".dock-diff-head").textContent = "本会话 Diff · " + matchedFile.path;
+        renderDiffLines(dockEl.querySelector(".dock-diff-body"), matchedFile.diff);
+      } else {
+        diffBox.classList.add("hidden");
+      }
     }
   }
 
   window.ComposerDockUI = {
-    configure: function (opts) {
-      fetchFn = opts && opts.apiFetch ? opts.apiFetch : fetchFn;
-      workspaceFn = opts && opts.getWorkspace ? opts.getWorkspace : workspaceFn;
-    },
-    setSession: function (sid) {
+    configure: function () {},
+    setSession: function (sid, sessionChanges) {
       openPanel = null;
       selectedFile = null;
       store.setSession(sid);
+      if (sid && Array.isArray(sessionChanges)) {
+        store.setSessionChanges(sid, sessionChanges);
+      }
       render();
-      if (sid) refreshWorkingFiles(sid);
     },
     setTodos: function (sid, todos) {
       store.setTodos(sid, todos);
       render();
     },
-    refreshFiles: function (sid) {
-      diffCache.clear();
-      refreshWorkingFiles(sid);
+    addTurnChange: function (sid, change) {
+      store.addTurnChange(sid, change);
+      render();
     },
     toggleTodo: function () {
       openPanel = openPanel === "todo" ? null : "todo";

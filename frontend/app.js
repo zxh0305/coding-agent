@@ -952,7 +952,11 @@ let histHasMore = false;   // 其上是否还有更早的消息
 // fire-and-forget：失败不打扰（顶多是列表上多留一个点，下次切换会再试）。
 function markSessionSeen(id) {
   if (!id) return;
-  api(`/api/sessions/${encodeURIComponent(id)}/seen`, { method: "POST" }).catch(() => {});
+  // 已读回执落定后重拉一次列表：侧栏徽标（停止中/未读点）的清除以服务端
+  // 状态为准，不重拉的话回合结束后"◌ 停止中"会一直挂在旧行上（实测）。
+  // 列表自带并发去抖，成功/失败都不阻塞对话区。
+  api(`/api/sessions/${encodeURIComponent(id)}/seen`, { method: "POST" })
+    .then(() => loadSessions()).catch(() => {});
 }
 
 // 当前会话是否处于归档态（切会话/归档/恢复后更新）：归档任务只读——输入框置灰
@@ -1152,7 +1156,10 @@ async function loadHistoryPage() {
       scheduleRail();
     }
     window.IntentGuardUI?.setSession(sid, data.intent_status || null);
-    window.ComposerDockUI?.setSession(sid);
+    const _sessionChanges = Array.isArray(data.messages)
+      ? data.messages.filter((m) => m && m.changes && m.changes.diff).map((m) => m.changes)
+      : [];
+    window.ComposerDockUI?.setSession(sid, _sessionChanges);
     if (!data.messages.length) { updateLoadOlder(); return; }
     histOldestOrd = data.messages[0].ord;
     const frag = document.createDocumentFragment();
@@ -1293,12 +1300,12 @@ function changesNode(m) {
   const frag = document.createDocumentFragment();
   if (m.assessment && ((m.assessment.assessment && m.assessment.assessment !== "not_applicable") ||
       ["verifying","repairing","finalizing"].includes(m.assessment.phase))) frag.appendChild(TurnChecksUI.history(m));
-  if (m.changes) {
+  // 本回合文件改动已统一收纳到输入框上方的「文件变更」浮动胶囊（ComposerDockUI），
+  // 对话流内不再重复渲染「本回合改动」折叠条；若旧数据仅有未迁移的 verification，仍保留自动检查。
+  if (m.changes && !m.assessment && m.changes.verification) {
     frag.appendChild(blocksRenderer.renderBlock({
-      kind: "changes",
-      stat: m.changes.stat || "",
-      diff: m.changes.diff || "",
-      truncated: !!m.changes.truncated, verification: m.assessment ? undefined : m.changes.verification,
+      kind: "checks",
+      verification: m.changes.verification,
     }));
   }
   // 回合状态（后端 session_turns 随用户消息带回）。只画需要用户知道的异常
@@ -4318,13 +4325,16 @@ function applyEvent(evt, seq) {
   } else if (t === "check_update") {
     TurnChecksUI.update(evt);
   } else if (t === "turn_changes") {
-    // 本回合改了哪些文件（后端 snapshot.diff，turn_end 之前到达）。同步刷新输入框上方文件变更胶囊。
-    window.ComposerDockUI?.refreshFiles(currentSession);
-    chatEl.appendChild(blocksRenderer.renderBlock({
-      kind: "changes", stat: evt.stat || "", diff: evt.diff || "",
-      truncated: !!evt.truncated, verification: TurnChecksUI.has(evt.user_mid) ? undefined : evt.verification,
-    }));
-    scrollBottom();
+    // 本回合改了哪些文件（后端 snapshot.diff，turn_end 之前到达）。
+    // 统一记入当前会话的「文件变更」浮动胶囊，对话流内不再重复插入「本回合改动」折叠条。
+    window.ComposerDockUI?.addTurnChange(currentSession, { stat: evt.stat || "", diff: evt.diff || "" });
+    if (!TurnChecksUI.has(evt.user_mid) && evt.verification) {
+      chatEl.appendChild(blocksRenderer.renderBlock({
+        kind: "checks",
+        verification: evt.verification,
+      }));
+      scrollBottom();
+    }
   } else if (t === "turn_end") {
     // 回合结束（服务端已落盘）：驱动排队队列推进的唯一信号——原来靠 POST
     // 收尾推进，现在 POST 立即返回，队列只能跟着回合生命周期走
