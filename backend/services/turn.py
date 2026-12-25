@@ -142,8 +142,11 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
             # "这一回合 Agent 到底改了哪些文件"，前端据此展示差异。
             # 非 git 工作区返回 None，后面整段跳过。
             snap_base = None
+            snap_head = None
             try:
                 snap_base = snapshot.create(Path(agent.ctx.workspace))
+                if snap_base:
+                    snap_head = snapshot.head(Path(agent.ctx.workspace))
             except Exception:
                 log.exception("[会话 %s] 回合快照创建失败（忽略）", sid)
             from services.verification import VerificationPolicy
@@ -198,6 +201,7 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
             diag.turn_start(model_input_chars=len(plain or ""))
             cur_round = 0
             mutating_tool_called = False
+            git_commit_called = False
             _READONLY_TOOLS = {
                 "read_file", "list_dir", "grep", "glob", "find_files",
                 "list_attachments", "read_attachment", "analyze_image",
@@ -230,10 +234,15 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                         diag.llm_first_token(cur_round)
                     elif kind == "tool_call":
                         tname = str(payload.get("name") or "")
+                        targs = str(payload.get("arguments") or "")
                         if tname and tname not in _READONLY_TOOLS:
                             mutating_tool_called = True
+                        if tname == "run_bash" and any(
+                            k in targs for k in ("git commit", "git cherry-pick", "git revert")
+                        ):
+                            git_commit_called = True
                         diag.tool_start(tname, call_id=payload.get("id") or payload.get("call_id"))
-                        intent_guard.on_tool_step(tname, str(payload.get("arguments") or ""))
+                        intent_guard.on_tool_step(tname, targs)
                     elif kind == "tool_result":
                         diag.tool_end(str(payload.get("name") or ""),
                                       ok=not payload.get("error"),
@@ -386,7 +395,16 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
             # 纯只读 / 0 步回合不生成「本回合改动」卡，避免仓库里原有的未提交文件造成误报
             if snap_base and mutating_tool_called:
                 try:
-                    changes = snapshot.diff(Path(agent.ctx.workspace), snap_base)
+                    ws_path = Path(agent.ctx.workspace)
+                    effective_base = snap_base
+                    # 若本回合因 git pull / 切分支等导致 HEAD 前移（且并非本回合
+                    # 自己 git commit），改以新 HEAD 为基准算 diff——只展示本会话
+                    # 实际在工作区改动的文件，不把远端拉下来的已提交文件误报为改动。
+                    if snap_head and not git_commit_called:
+                        cur_head = snapshot.head(ws_path)
+                        if cur_head and cur_head != snap_head:
+                            effective_base = cur_head
+                    changes = snapshot.diff(ws_path, effective_base)
                     if changes.get("stat") or changes.get("diff"):
                         # 落库键 = 本回合的 user_mid：刷新/切回会话时历史接口按它
                         # 带回 changes（answer_mid 要到 save_messages 之后才有，

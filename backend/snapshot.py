@@ -62,6 +62,16 @@ def is_repo(ws: Path) -> bool:
         return False
 
 
+def head(ws: Path) -> str | None:
+    """返回当前 HEAD 提交 hash；非仓库或空仓库返回 None。"""
+    if not is_repo(ws):
+        return None
+    try:
+        return _git(ws, "rev-parse", "HEAD").strip() or None
+    except SnapshotError:
+        return None
+
+
 def create(ws: Path) -> str | None:
     """给当前工作树拍一张快照，返回 base 提交；非仓库或空仓库返回 None。
 

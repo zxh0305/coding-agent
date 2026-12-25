@@ -117,6 +117,26 @@ class TestSnapshot(GitRepoCase):
             snapshot.restore(self.ws, base, [""])
         self.assertEqual(snapshot.restore(self.ws, base, []), [])
 
+    def test_head_changes_after_pull_without_local_edits(self):
+        """模拟回合内 git pull/checkout 使 HEAD 前移：以新 HEAD 为基准 diff 应为空，
+        只在工作区真正改过的文件才会出现在 diff 里。"""
+        head_before = snapshot.head(self.ws)
+        self.assertIsNotNone(head_before)
+        # 模拟远端拉入新提交（工作区本身保持干净）
+        (self.ws / "pulled.txt").write_text("from remote\n", encoding="utf-8")
+        snapshot._git(self.ws, "add", "pulled.txt")
+        snapshot._git(self.ws, "commit", "-m", "remote pull")
+        head_after = snapshot.head(self.ws)
+        self.assertNotEqual(head_before, head_after)
+        clean = snapshot.diff(self.ws, head_after)
+        self.assertEqual(clean["stat"], "")
+        self.assertEqual(clean["diff"], "")
+        # 再在工作区改一个本地文件：diff 只包含该本地文件，不含 pulled.txt
+        (self.ws / "local_edit.txt").write_text("local\n", encoding="utf-8")
+        dirty = snapshot.diff(self.ws, head_after)
+        self.assertIn("local_edit.txt", dirty["stat"])
+        self.assertNotIn("pulled.txt", dirty["stat"])
+
 
 class FakeResult:
     def __init__(self, code=0, out="", err="", timed_out=False):
