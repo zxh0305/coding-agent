@@ -23,7 +23,9 @@ class DatabaseRoutes:
             workspace=str(workspace) if workspace is not None else None
             if self.command=='GET':return self._json({'workspace':workspace,'connections':databases.connections(uid,workspace)})
             action=body.get('action')
-            from services import database_runtime as runtime,database_snippets as snippets
+            from services import database_history as history, database_runtime as runtime, database_snippets as snippets
+            if action=='history':return self._json({'items':history.list_history(uid,source=body.get('source'),limit=body.get('limit',100))})
+            if action=='history_clear':history.clear_history(uid,source=body.get('source','user'));return self._json({'ok':True})
             if global_scope:
                 owned=databases.connections(uid,None)
                 if action=='status':return self._json({'statuses':{x['id']:runtime.status(uid,x['workspace'],x['id']) for x in owned}})
@@ -33,19 +35,34 @@ class DatabaseRoutes:
                     if body.get('kind')=='sqlite' and not Path(body.get('path','')).expanduser().is_absolute():raise ValueError('独立连接请填写 SQLite 文件的绝对路径')
                     workspace=str(db.DB_PATH.parent.resolve())
                 elif existing:workspace=existing['workspace']
+                elif action in ('snippets','snippet_save','snippet_remove') and body.get('scope')=='global':
+                    workspace=str(db.DB_PATH.parent.resolve())
                 else:raise ValueError('请选择数据库连接')
             if action=='rename':return self._json(databases.rename(uid,workspace,body.get('id'),body.get('name')))
+            if action=='set_policy':return self._json(databases.update_policy(uid,workspace,body.get('id'),body.get('agent_policy')))
             if action=='connect':return self._json(runtime.connect(uid,workspace,body.get('id')))
             if action=='disconnect':return self._json(runtime.disconnect(uid,workspace,body.get('id')))
             if action=='status':return self._json({'statuses':{item['id']:runtime.status(uid,workspace,item['id']) for item in databases.connections(uid,workspace)}})
-            if action=='execute':return self._json(runtime.execute(uid,workspace,body.get('id'),body.get('sql')))
+            if action=='execute':
+                conn_meta=databases._normalize_meta(databases._get(uid,workspace,body.get('id')))
+                try:
+                    res=runtime.execute(uid,workspace,body.get('id'),body.get('sql'))
+                    history.record(uid,conn_meta['id'],conn_meta['name'],conn_meta['env'],body.get('sql',''),
+                                   source='user',status='ok',elapsed_ms=res.get('elapsed_ms',0),
+                                   rows=len(res.get('rows') or []),affected_rows=res.get('affected_rows'))
+                    return self._json(res)
+                except ValueError as err:
+                    history.record(uid,conn_meta['id'],conn_meta['name'],conn_meta['env'],body.get('sql',''),
+                                   source='user',status='error',error=str(err))
+                    raise
             if action=='snippets':return self._json({'items':snippets.list_snippets(uid,workspace,body.get('id') if global_scope else None)})
             if action=='snippet_save':return self._json({'id':snippets.save(uid,workspace,body,body.get('id') if global_scope else None)})
             if action=='snippet_remove':snippets.remove(uid,workspace,body.get('snippet_id'),body.get('id') if global_scope else None);return self._json({'ok':True})
-            if action in ('catalog','schema','rows','query','tables','edit_info','update_preview','columns'):runtime.touch(uid,workspace,body.get('id'))
+            if action in ('catalog','schema','ddl','rows','query','tables','edit_info','update_preview','columns'):runtime.touch(uid,workspace,body.get('id'))
             if action=='catalog':return self._json(databases.catalog(uid,workspace,body.get('id'),body.get('page',0),body.get('search','')))
             if action=='schema':return self._json(databases.table_schema(uid,workspace,body.get('id'),body.get('table')))
-            if action=='rows':return self._json(databases.table_rows(uid,workspace,body.get('id'),body.get('table'),body.get('page',0)))
+            if action=='ddl':return self._json(databases.table_ddl(uid,workspace,body.get('id'),body.get('table')))
+            if action=='rows':return self._json(databases.table_rows(uid,workspace,body.get('id'),body.get('table'),body.get('page',0),body.get('where','')))
             if action=='columns':return self._json(databases.table_columns(uid,workspace,body.get('id'),body.get('table')))
             if action=='edit_info':return self._json(databases.edit_identity(uid,workspace,body.get('id'),body.get('table')))
             if action=='update_preview':return self._json(databases.update_preview(uid,workspace,body.get('id'),body.get('table'),body.get('column'),body.get('key'),body.get('value')))

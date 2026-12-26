@@ -13,15 +13,82 @@ def _save(items):
     fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
     with os.fdopen(fd,'w') as out:json.dump(items,out)
     os.replace(temp,path);os.chmod(path,0o600)
+_VALID_ENVS = ("prod", "stg", "dev")
+_VALID_POLICIES = ("ro", "rw_confirm", "deny")
+
+
+def _normalize_meta(item: dict) -> dict:
+    out = dict(item)
+    env = str(out.get("env") or "dev").lower()
+    if env not in _VALID_ENVS:
+        env = "dev"
+    policy = str(out.get("agent_policy") or ("ro" if env == "prod" else "rw_confirm")).lower()
+    if policy not in _VALID_POLICIES:
+        policy = "ro" if env == "prod" else "rw_confirm"
+    out["env"] = env
+    out["agent_policy"] = policy
+    out["aliases"] = str(out.get("aliases") or "").strip()[:200]
+    return out
+
+
 def connections(uid,workspace):
     workspace=str(Path(workspace).expanduser().resolve()) if workspace is not None else None
-    with _LOCK:return [{k:v for k,v in x.items() if k!='password'} for x in _load() if x['owner']==uid and (workspace is None or x['workspace']==workspace)]
+    with _LOCK:
+        return [
+            _normalize_meta({k: v for k, v in x.items() if k != 'password'})
+            for x in _load()
+            if x['owner'] == uid and (workspace is None or x['workspace'] == workspace)
+        ]
+
+
+def find_owned_connection(uid, ident: str):
+    """按连接 id / 名称 / 别名在用户全部连接中查找（支持全局库与项目库）。"""
+    needle = str(ident or "").strip()
+    if not needle:
+        raise ValueError("请指定数据库连接 ID 或名称")
+    low = needle.lower()
+    with _LOCK:
+        owned = [_normalize_meta(x) for x in _load() if x["owner"] == uid]
+    for x in owned:
+        if x["id"] == needle:
+            return x
+    for x in owned:
+        if x["name"].strip().lower() == low:
+            return x
+    for x in owned:
+        aliases = [a.strip().lower() for a in re.split(r"[,，;；/]+", x.get("aliases") or "") if a.strip()]
+        if low in aliases or low in x["name"].strip().lower():
+            return x
+    raise ValueError(f"未找到数据库连接「{needle}」，请先调用 database_connections 查看可用连接")
+
+
+def update_policy(uid, workspace, ident, agent_policy):
+    policy = str(agent_policy or "").strip().lower()
+    if policy not in _VALID_POLICIES:
+        raise ValueError("Agent 权限策略无效（可选 ro / rw_confirm / deny）")
+    with _LOCK:
+        item = _get(uid, workspace, ident)
+        items = _load()
+        for entry in items:
+            if entry["id"] == item["id"]:
+                entry["agent_policy"] = policy
+        _save(items)
+    return {"ok": True, "agent_policy": policy}
+
+
 def save(uid,workspace,body):
     workspace=str(Path(workspace).expanduser().resolve())
     kind=body.get('kind');name=body.get('name','').strip()
     if kind not in ('sqlite','mysql') or not name or len(name)>100:raise ValueError('连接名称或类型无效')
     existing=_get(uid,workspace,body['id']) if body.get('id') else None
-    item=dict(id=existing['id'] if existing else uuid.uuid4().hex,owner=uid,workspace=workspace,name=name,kind=kind)
+    env=str(body.get('env') or (existing.get('env') if existing else 'dev')).strip().lower()
+    if env not in _VALID_ENVS:env='dev'
+    default_pol='ro' if env=='prod' else 'rw_confirm'
+    agent_policy=str(body.get('agent_policy') or (existing.get('agent_policy') if existing else default_pol)).strip().lower()
+    if agent_policy not in _VALID_POLICIES:agent_policy=default_pol
+    aliases=str(body.get('aliases') if 'aliases' in body else (existing.get('aliases','') if existing else '')).strip()[:200]
+    item=dict(id=existing['id'] if existing else uuid.uuid4().hex,owner=uid,workspace=workspace,name=name,kind=kind,
+              env=env,agent_policy=agent_policy,aliases=aliases)
     if kind=='sqlite':
         path=Path(body.get('path','')).expanduser()
         if not path.is_absolute():path=Path(workspace)/path
@@ -137,11 +204,16 @@ def catalog(uid,workspace,ident,page=0,search=''):
     page=_page(page);item=_get(uid,workspace,ident)
     if not isinstance(search,str) or len(search)>100:raise ValueError('搜索内容过长')
     if item['kind']=='sqlite':
-        sql="SELECT name,type,'' FROM sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' AND name LIKE ? ORDER BY name LIMIT 101 OFFSET ?"
+        sql="SELECT name,type,'',NULL FROM sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' AND name LIKE ? ORDER BY name LIMIT 101 OFFSET ?"
     else:
-        sql="SELECT TABLE_NAME,TABLE_TYPE,TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME LIKE %s ORDER BY TABLE_NAME LIMIT 101 OFFSET %s"
+        sql="SELECT TABLE_NAME,TABLE_TYPE,TABLE_COMMENT,TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME LIKE %s ORDER BY TABLE_NAME LIMIT 101 OFFSET %s"
     result=query(uid,workspace,ident,sql,_params=('%'+search+'%',page*100),_metadata=True)
-    return {'database':item.get('database') or Path(item['path']).name,'items':[dict(name=r[0],type=r[1],comment=r[2]) for r in result['rows'][:100]],'page':page,'has_more':len(result['rows'])>100}
+    return {
+        'database': item.get('database') or Path(item['path']).name,
+        'items': [dict(name=r[0], type=r[1], comment=r[2], rows=r[3]) for r in result['rows'][:100]],
+        'page': page,
+        'has_more': len(result['rows']) > 100,
+    }
 
 def _table(uid,workspace,ident,name):
     if not isinstance(name,str) or not name or len(name)>255:raise ValueError('表名称无效')
@@ -158,8 +230,25 @@ def table_schema(uid,workspace,ident,name):
         return {'columns':['字段','类型','可空','默认值','主键'],'rows':[[r[1],r[2],'否' if r[3] or r[5] else '是',r[4],'是' if r[5] else ''] for r in result['rows']],'limited':result['limited']}
     return query(uid,workspace,ident,"SELECT COLUMN_NAME AS `字段`,COLUMN_TYPE AS `类型`,IS_NULLABLE AS `可空`,COLUMN_DEFAULT AS `默认值`,COLUMN_KEY AS `键`,EXTRA AS `属性`,COLUMN_COMMENT AS `说明` FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",_params=(name,),_metadata=True)
 
-def table_rows(uid,workspace,ident,name,page=0):
+def table_ddl(uid,workspace,ident,name):
+    item,quoted=_table(uid,workspace,ident,name)
+    if item['kind']=='sqlite':
+        res=query(uid,workspace,ident,"SELECT sql FROM sqlite_schema WHERE name=? AND type IN ('table','view')",_params=(name,),_metadata=True)
+        ddl=(res['rows'][0][0] if res['rows'] else '') or ''
+    else:
+        res=query(uid,workspace,ident,f'SHOW CREATE TABLE {quoted}',_metadata=True)
+        ddl=(res['rows'][0][1] if res['rows'] and len(res['rows'][0])>1 else '') or ''
+    return {'table':name,'ddl':ddl}
+
+
+def table_rows(uid,workspace,ident,name,page=0,where=''):
     page=_page(page);item,quoted=_table(uid,workspace,ident,name)
+    where_clause=''
+    if isinstance(where,str) and where.strip():
+        w=where.strip()
+        if len(w)>1000 or ';' in w or '--' in w or '/*' in w:
+            raise ValueError('筛选条件不能包含分号或注释')
+        where_clause=' WHERE '+w
     if item['kind']=='sqlite':
         info=query(uid,workspace,ident,'PRAGMA table_info('+quoted+')',_metadata=True)
         keys=[r[1] for r in sorted(info['rows'],key=lambda r:r[5]) if r[5]]
@@ -168,7 +257,7 @@ def table_rows(uid,workspace,ident,name,page=0):
         info=query(uid,workspace,ident,"SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s AND CONSTRAINT_NAME='PRIMARY' ORDER BY ORDINAL_POSITION",_params=(name,),_metadata=True)
         keys=[r[0] for r in info['rows']];quote='`'
     order=' ORDER BY '+','.join(quote+k.replace(quote,quote*2)+quote for k in keys) if keys else ''
-    result=query(uid,workspace,ident,f'SELECT * FROM {quoted}{order} LIMIT 101 OFFSET {page*100}',_metadata=True)
+    result=query(uid,workspace,ident,f'SELECT * FROM {quoted}{where_clause}{order} LIMIT 101 OFFSET {page*100}',_metadata=True)
     result['has_more']=len(result['rows'])>100;result['rows']=result['rows'][:100];result['page']=page;result['stable_order']=bool(keys)
     return result
 

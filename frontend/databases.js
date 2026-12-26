@@ -1,314 +1,1163 @@
-/* Personal database workbench; saved SQL and drafts are isolated per connection. */
+/* 数据库工作台 2.0：环境染色顶栏 + 多标签（表数据/表结构+DDL/SQL控制台/Agent审计）+ 常用 SQL 与历史查询 */
 (() => {
-  const chip=document.createElement('button');chip.className='git-chip';chip.innerHTML=(typeof Icons!=='undefined'&&Icons.has('database')?Icons.svg('database'):'')+'<span class="chip-label">数据库</span>';chip.id='database-chip';chip.type='button';chip.title='数据库工作台';chip.setAttribute('aria-label','数据库工作台');chip.setAttribute('aria-haspopup','dialog');
-  document.getElementById('exp-open').before(chip);chip.className='new-task database-nav';chip.querySelector('.chip-label').textContent='数据库工作台';
-  // 图标统一走 Lucide 雪碧图（icons.js 先于本脚本加载）；缺图时退化为空串而不是露出字符
-  const icon=(name,size=16)=>typeof Icons==='undefined'||!Icons.has(name)?'':Icons.svg(name,size);
-  const dialog=document.createElement('dialog');dialog.className='database-dialog';
-  dialog.setAttribute('aria-label','数据库工作台');
-  dialog.innerHTML=`
-    <header class="db-header"><div><span class="db-brand-icon">${icon("database")}</span><h2>数据库工作台<span class="db-badge">账号权限</span></h2><button id="db-project" class="db-project">选择项目文件夹</button></div><button id="db-close" aria-label="关闭数据库">${icon("x")}</button></header>
-    <div class="db-workbench">
-      <aside class="db-sidebar">
-        <div class="db-section-heading"><h3>数据库连接</h3><button id="db-add" title="添加连接" aria-label="添加连接">${icon("plus")}</button></div>
-        <div class="db-connection-card"><span class="db-card-caption">已保存的连接</span><select id="db-list" aria-label="数据库连接"></select><div id="db-connections" aria-label="数据库连接列表"></div><div id="db-connection-meta" class="db-connection-meta"></div>
-        <div class="db-connection-actions"><button id="db-connect-toggle" title="连接或断开数据库">${icon("zap")}<span>连接</span></button><button id="db-edit">编辑</button><button id="db-test">测试</button><button id="db-rename">重命名</button><button id="db-remove" class="db-danger">删除连接</button></div></div>
-        <div class="db-divider"></div><section id="db-tree"><button id="db-tree-toggle" aria-expanded="true"><span class="db-tree-chevron" aria-hidden="true">${icon("chevron-down")}</span>${icon("database")}<strong id="db-database-name">数据库</strong></button><div id="db-tree-body"><div class="db-section-heading"><span>表与视图</span><button id="db-refresh">刷新</button></div><div class="db-search-field">${icon("search")}<input id="db-search" placeholder="搜索表名…" aria-label="搜索表名"></div><div id="db-table-list"></div><div class="db-tree-pages"><button id="db-table-prev">上一页</button><span id="db-table-page"></span><button id="db-table-next">下一页</button></div></div></section>
-        <details id="db-config" open><summary>连接配置</summary>
-        <form id="db-connect">
-          <input type="hidden" name="id">
-          <label>连接名称<input name="name" placeholder="例如：开发环境" required></label>
-          <label>数据库类型<select name="kind"><option value="sqlite">SQLite</option><option value="mysql">MySQL</option></select></label>
-          <div id="db-sqlite"><label>数据库文件<input name="path" placeholder="例如：/Users/me/data/demo.db"></label><p class="db-help">请输入 SQLite 文件的绝对路径，不会创建新文件。</p></div>
-          <div id="db-mysql" hidden>
-            <div class="db-host-row"><label>主机地址<input name="host" placeholder="127.0.0.1" spellcheck="false"></label><label>端口<input name="port" type="number" value="3306"></label></div>
-            <label>数据库名称<input name="database" placeholder="数据库名" spellcheck="false"></label>
-            <label>用户名<input name="user" placeholder="数据库用户名" autocomplete="off"></label>
-            <label>密码<input name="password" type="password" placeholder="输入连接密码" autocomplete="new-password"></label>
-            <p class="db-help">编辑连接时，密码留空会保留原密码。</p>
-          </div>
-          <div class="db-form-actions"><button type="submit" class="db-primary">保存连接</button><button type="button" id="db-new">新建连接</button></div>
-        </form></details>
-      </aside>
-      <main class="db-main"><div id="db-project-guide" class="db-empty" hidden><strong>先选择一个项目</strong><p>配置数据库不需要发送消息，也不会创建空会话。</p><button id="db-choose-project" class="db-primary">选择项目文件夹</button></div><div id="db-content"><div id="db-breadcrumb">选择数据库连接，再选择一张表</div><div class="db-view-tabs"><button id="db-fields">字段结构</button><button id="db-data">表数据</button></div>
-        <details class="db-query-section"><summary>SQL 编辑器</summary><div class="db-section-heading"><div><h3>SQL 查询</h3><p class="db-help">按数据库账号权限执行 · 查询最多返回 200 行</p></div><button id="db-tables">查看表结构</button></div>
-          <div class="db-snippet-bar"><select id="db-snippet-list" aria-label="常用SQL"><option value="">常用 SQL</option></select><input id="db-snippet-name" placeholder="常用 SQL 名称" aria-label="SQL名称"><button id="db-snippet-save">保存</button><button id="db-snippet-new">新建</button><button id="db-snippet-delete">删除</button></div><div class="db-editor" id="db-sql-editor"><div class="db-editor-label">SQL <span>SQL · Tab/Enter 补全</span></div><textarea id="db-sql" aria-label="SQL 查询" spellcheck="false" placeholder="SELECT * FROM your_table LIMIT 20"></textarea></div>
-          <div class="db-query-footer"><span class="db-help">选中语句优先执行 · 修改立即提交</span><button id="db-run" class="db-primary">执行 SQL ${icon("arrow-up-right")}</button></div>
-        </details>
-        <section class="db-results-section"><div class="db-section-heading"><h3 id="db-result-title">字段与数据</h3></div><div class="db-grid-tools"><p id="db-state" role="status"></p><div><button id="db-wrap" aria-pressed="false">换行</button><button id="db-cell-open" disabled>${icon("eye")}查看单元格</button></div></div><div id="db-result"><div class="db-empty"><span class="db-empty-icon">▤</span><strong>从一次查询开始</strong><p>选择或添加连接，查看表结构后执行 SQL。</p></div></div><div class="db-row-pages"><button id="db-row-prev">上一页</button><span id="db-row-page"></span><button id="db-row-next">下一页</button></div></section></div>
-      </main>
-    </div>`;
-  document.body.append(dialog);
-  const inspector=document.createElement('dialog');inspector.className='db-cell-dialog';inspector.setAttribute('aria-label','单元格详情');
-  inspector.innerHTML='<header><div><span class="db-card-caption" id="db-cell-caption">单元格内容</span><h3 id="db-cell-title"></h3></div><button id="db-cell-close" aria-label="关闭单元格详情">'+icon("x")+'</button></header><div class="db-cell-caption"><span id="db-cell-type"></span><button id="db-cell-copy">'+icon('copy')+'复制原值</button></div><pre id="db-cell-value"></pre>'
-    +'<section id="db-cell-edit" hidden><div class="db-cell-edit-head"><h4>修改这一格</h4><span id="db-cell-target"></span></div><textarea id="db-cell-input" spellcheck="false" aria-label="修改后的值"></textarea><div class="db-cell-edit-options"><label><input type="checkbox" id="db-cell-null">设为 NULL</label><span class="db-help">只修改这一行的一列；保存前请确认下方语句。</span></div>'
-    +'<div id="db-cell-sql-box" class="db-cell-sql"><div class="db-cell-sql-head"><span><strong>对应的修改语句</strong><small>可直接交给运维执行</small></span><button id="db-cell-sql-copy">'+icon('copy')+'复制语句</button></div><pre id="db-cell-sql-text"></pre><p id="db-cell-sql-state" class="db-help" role="status"></p></div>'
-    +'<footer class="db-cell-edit-actions"><button id="db-cell-reset">还原</button><button id="db-cell-save" class="db-primary">执行修改</button></footer></section>';
-  document.body.append(inspector);
-  let selectedCell=null;
-
-  const el=id=>dialog.querySelector('#'+id);
-  const cellEl=id=>inspector.querySelector('#'+id);
-  let context=null,generation=0,saving=false,executing=false,connectionStates={},statusRevision=0,preferredConnection=null,snippets=[],snippetId=null,connections=[],selectedTable=null,tablePage=0,rowPage=0,hasTables=false,hasRows=false,mode='schema',search='',searchTimer;
-  const key=()=>JSON.stringify([authToken]);
-  const valid=version=>dialog.open && context && context.key===key() && (version===undefined || version===generation);
-  function empty(text){resetCell();const result=el('db-result');result.dataset.empty='true';result.replaceChildren();const node=document.createElement('div');node.className='db-empty';const glyph=document.createElement('span');glyph.className='db-empty-icon';glyph.innerHTML=icon('table-2');const title=document.createElement('strong');title.textContent=text;const hint=document.createElement('p');hint.textContent='字段结构与表数据分开查看，也可以展开 SQL 编辑器查询。';node.append(glyph,title,hint);result.append(node);}
-  function connectionMeta(){const item=connections.find(x=>x.id===el('db-list').value);const meta=el('db-connection-meta');meta.textContent=item ? (item.kind==='sqlite'?'SQLite · '+item.path.split(/[\\/]/).pop():'MySQL · '+item.host+':'+item.port+' / '+item.database) : '添加连接后即可浏览表和数据';meta.title=item?.path || meta.textContent;}
-
-  function state(text,error=false){dialog.dataset.loading=text==='处理中…'?'true':'false';el('db-state').textContent=text;el('db-state').dataset.tone=error?'error':'';}
-  function clearTable(){selectedTable=null;rowPage=0;hasRows=false;mode='schema';el('db-fields').disabled=true;el('db-data').disabled=true;el('db-fields').classList.remove('active');el('db-data').classList.remove('active');el('db-breadcrumb').textContent='选择数据库连接，再选择一张表';el('db-row-page').textContent='';el('db-row-prev').disabled=true;el('db-row-next').disabled=true;empty('选择左侧的表，查看字段结构或表数据');}
-  async function request(body,version){
-    if(!valid(version))throw new Error('工作台状态已变化，请重新打开');
-    const scope=context;
-    const data=await api('/api/databases',{method:'POST',body:JSON.stringify({global:true,id:el('db-list').value,...body})});
-    if(!valid(version))throw new Error('工作台状态已变化');return data;
-  }
-  async function run(fn){const version=++generation;if(!valid())return;state('处理中…');try{await fn(version);}catch(error){if(valid(version))state(error.message,true);}}
-  // 只允许浏览器自己的关闭按钮关闭详情：数据刷新时若用 inspector.close()，浏览器会把它当成
-  // “用户按了 Esc”，于是连带关闭工作台 dialog（表现为表格与 SQL 编辑器整块消失）。
-  function resetCell(){if(selectedCell)selectedCell.node.classList.remove('db-cell-selected');selectedCell=null;el('db-cell-open').disabled=true;if(inspector.open)inspector.removeAttribute('open');}
-  function selectCell(node,value,column,identity){if(selectedCell){selectedCell.node.classList.remove('db-cell-selected');selectedCell.node.tabIndex=-1;}selectedCell={node,value,column,identity};node.classList.add('db-cell-selected');node.tabIndex=0;el('db-cell-open').disabled=false;}
-  function valueKind(value){if(value===null)return 'null';if(typeof value==='number')return 'number';if(typeof value==='boolean')return 'boolean';if(typeof value==='string' && /^[{[]/.test(value.trim())){try{const parsed=JSON.parse(value);if(parsed!==null && typeof parsed==='object')return 'json';}catch{}}return 'text';}
-  function formatJson(source){
-    const tokens=source.match(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}\[\]:,]/g) || [];
-    let depth=0,output='';const line=()=>"\n"+'  '.repeat(Math.min(depth,16));
-    for(let i=0;i<tokens.length;i++){const token=tokens[i];if(token==='{'||token==='['){output+=token;if(tokens[i+1]!== (token==='{'?'}':']')){depth++;output+=line();}}else if(token==='}'||token===']'){if(tokens[i-1]!== (token==='}'?'{':'[')){depth--;output+=line();}output+=token;}else if(token===',')output+=','+line();else if(token===':')output+=': ';else output+=token;if(output.length>1000000)return source;}
-    return output;
-  }
-  function renderJson(pre,text){const regex=/("(?:[^"\\]|\\.)*"(?=\s*:))|("(?:[^"\\]|\\.)*")|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b/g;let last=0;for(const match of text.matchAll(regex)){pre.append(document.createTextNode(text.slice(last,match.index)));const token=document.createElement('span');token.className='db-json-'+(match[1]?'key':match[2]?'string':match[3]?'number':'literal');token.textContent=match[0];pre.append(token);last=match.index+match[0].length;}pre.append(document.createTextNode(text.slice(last)));}
-  // Cell editor: reads left alone; a change is previewed as the exact UPDATE it
-  // would run, then executed once after an explicit confirmation.
-  let editInfo=null,editTable=null,previewRevision=0,previewLoading=false,savingCell=false;
-  const editInput=()=>cellEl('db-cell-input');
-  const previewEl=()=>cellEl('db-cell-sql-text');
-  function sameValue(){return selectedCell && (cellEl('db-cell-null').checked ? selectedCell.value===null : editInput().value===(selectedCell.value===null?'':String(selectedCell.value)));}
-  function keyFor(info){
-    if(!info || !selectedCell || !selectedCell.identity)return null;
-    const row=selectedCell.identity();const primary=info.primary?.length?info.primary:(info.unique?.[0]||[]);
-    // A NULL in a primary key cannot be matched; the preview then reports it instead of guessing.
-    // SQL literals are rendered from text, so every key value is normalised first.
-    if(!primary.length)return null;const key={};for(const name of primary){const raw=row[name];key[name]=raw===null||raw===undefined?null:String(raw);}return key;
-  }
-  function renderPreview(sql,error){
-    const previewBox=previewEl();previewBox.textContent=sql||'';const note=cellEl('db-cell-sql-state');
-    note.textContent=error||(sql?'未执行 · 仅在点击“执行修改”后写入':'改写内容后自动生成对应语句');note.dataset.tone=error?'error':'';
-  }
-  async function refreshPreview(){
-    if(!selectedCell)return;
-    const cell=selectedCell,revision=++previewRevision;
-    if(sameValue()){renderPreview('');cellEl('db-cell-reset').disabled=true;cellEl('db-cell-save').disabled=true;return;}
-    cellEl('db-cell-reset').disabled=false;cellEl('db-cell-save').disabled=true;
-    if(!editTable || !editInfo?.editable){renderPreview('',editInfo?.reason || '当前表不支持在页面内修改');return;}
-    const key=keyFor(editInfo);if(!key){renderPreview('','无法确定这一行的主键或唯一值，不能安全地修改');return;}
-    const value=cellEl('db-cell-null').checked?null:editInput().value;
-    previewLoading=true;renderPreview('','正在生成语句…');
-    try{const data=await request({action:'update_preview',id:el('db-list').value,table:editTable,column:cell.column,key,value},generation);if(revision!==previewRevision || !valid() || cell!==selectedCell)return;renderPreview(data.sql);cellEl('db-cell-save').disabled=false;}
-    catch(error){if(revision===previewRevision)renderPreview('',error.message);}
-    finally{if(revision===previewRevision)previewLoading=false;}
-  }
-  function paintCell(node,value){const kind=valueKind(value);node.className='db-value-'+kind;node.title=value===null?'NULL':String(value);node.replaceChildren();
-    if(kind==='json'){const token=document.createElement('span');token.className='db-json-preview';token.textContent=value;node.append(token);}else{const text=document.createElement('span');text.textContent=value===null?'NULL':String(value);if(kind==='null'||kind==='boolean')text.className='db-value-tag';node.append(text);}}
-  async function inspectCell(){
-    if(!selectedCell)return;const {value,column}=selectedCell;const kind=valueKind(value);cellEl('db-cell-title').textContent=column;cellEl('db-cell-type').textContent=kind.toUpperCase();const pre=cellEl('db-cell-value');pre.replaceChildren();if(kind==='json')renderJson(pre,formatJson(value));else pre.textContent=value===null?'NULL':String(value);
-    editTable=selectedTable||null;editInfo=null;previewRevision++;editInput().value=value===null?'':String(value);cellEl('db-cell-null').checked=false;editInput().disabled=false;cellEl('db-cell-null').disabled=false;renderPreview('');
-    if(!inspector.open)inspector.showModal();
-    if(mode!=='rows' || !editTable){cellEl('db-cell-caption').textContent='单元格内容 · 表格视图可修改';cellEl('db-cell-edit').hidden=true;return;}
-    cellEl('db-cell-caption').textContent='单元格内容 · 可修改';cellEl('db-cell-edit').hidden=false;cellEl('db-cell-target').textContent=editTable+' · '+column;
-    cellEl('db-cell-save').disabled=true;cellEl('db-cell-reset').disabled=true;
-    try{const info=await request({action:'edit_info',id:el('db-list').value,table:editTable},generation);if(column!==selectedCell?.column || editTable!==selectedTable || !inspector.open)return;editInfo=info;if(!info.editable){editInput().disabled=true;cellEl('db-cell-null').disabled=true;renderPreview('',info.reason||'当前表不支持在页面内修改');}else{editInput().disabled=false;cellEl('db-cell-null').disabled=false;if(sameValue())renderPreview('');else void refreshPreview();}}catch(error){renderPreview('',error.message);}
-  }
-  cellEl('db-cell-close').onclick=()=>inspector.close();cellEl('db-cell-copy').onclick=async()=>{if(!selectedCell)return;const value=selectedCell.value;const ok=await copyText(value===null?'NULL':String(value));cellEl('db-cell-copy').textContent=ok?'已复制':'复制失败';};
-  cellEl('db-cell-sql-copy').onclick=async()=>{const sql=previewEl().textContent;if(!sql)return;const ok=await copyText(sql);cellEl('db-cell-sql-copy').textContent=ok?'已复制语句':'复制失败';setTimeout(()=>{cellEl('db-cell-sql-copy').innerHTML=icon('copy')+'复制语句';},1600);};
-  editInput().addEventListener('input',()=>{if(cellEl('db-cell-null').checked){cellEl('db-cell-null').checked=false;}editInput().style.height='';editInput().style.height=Math.min(editInput().scrollHeight+2,220)+'px';void refreshPreview();});
-  cellEl('db-cell-null').onchange=()=>{if(cellEl('db-cell-null').checked)editInput().value='';void refreshPreview();};
-  editInput().addEventListener('keydown',event=>{if(event.key==='Enter' && (event.ctrlKey||event.metaKey) && !cellEl('db-cell-save').disabled){event.preventDefault();cellEl('db-cell-save').click();}});
-  cellEl('db-cell-reset').onclick=()=>{if(!selectedCell)return;editInput().value=selectedCell.value===null?'':String(selectedCell.value);cellEl('db-cell-null').checked=false;void refreshPreview();};
-  cellEl('db-cell-save').onclick=async()=>{
-    if(savingCell || !selectedCell || !editInfo?.editable)return;
-    const cell=selectedCell,key=keyFor(editInfo);if(!key)return;
-    const value=cellEl('db-cell-null').checked?null:editInput().value;
-    const yes=await new Promise(resolve=>{const box=document.createElement('dialog');box.className='db-rename-dialog db-confirm-dialog';
-      box.innerHTML='<h3>执行这次修改？</h3><p>只更新 <code>'+esc(editTable)+'</code> 中 <code>'+esc(cell.column)+'</code> 这一列，执行后立即提交，不自动重试。</p><pre></pre><footer><button type="button">取消</button><button type="button" class="db-primary">确认执行</button></footer>';
-      box.querySelector('pre').textContent=previewEl().textContent||'（语句尚未生成）';
-      const finish=result=>{box.close();box.remove();resolve(result);};box.querySelectorAll('button')[0].onclick=()=>finish(false);box.querySelectorAll('button')[1].onclick=()=>finish(true);box.addEventListener('cancel',()=>finish(false));document.body.append(box);box.showModal();});
-    if(!yes || cell!==selectedCell)return;
-    savingCell=true;cellEl('db-cell-save').disabled=true;const label=cellEl('db-cell-save').textContent;cellEl('db-cell-save').textContent='执行中…';let committed=false;
-    try{
-      const data=await request({action:'update',id:el('db-list').value,table:editTable,column:cell.column,key,value},generation);
-      paintCell(cell.node,value);cell.value=value;
-      renderPreview(data.sql);editInput().value=value===null?'':String(value);cellEl('db-cell-null').checked=value===null;
-      cellEl('db-cell-title').textContent=cell.column;cellEl('db-cell-value').textContent=value===null?'NULL':String(value);cellEl('db-cell-type').textContent=valueKind(value).toUpperCase();
-      cellEl('db-cell-sql-state').textContent='已执行 · 影响 '+data.affected_rows+' 行 · 已提交';cellEl('db-cell-sql-state').dataset.tone='';committed=true;cellEl('db-cell-save').disabled=true;cellEl('db-cell-reset').disabled=true;
-    }catch(error){cellEl('db-cell-sql-state').textContent='修改失败 · 请刷新这一行核对：'+error.message;cellEl('db-cell-sql-state').dataset.tone='error';state('修改失败：'+error.message,true);}
-    // After a failure the statement stays visible but save stays locked: check the row first.
-    finally{savingCell=false;cellEl('db-cell-save').textContent=label;cellEl('db-cell-save').disabled=committed || !previewEl().textContent || (!committed && cellEl('db-cell-sql-state').dataset.tone==='error');}
+  const icon = (name, size = 15) => (typeof Icons === 'undefined' || !Icons.has(name) ? '' : Icons.svg(name, size));
+  const escHtml = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  const fmtRows = n => {
+    if (n === null || n === undefined || Number.isNaN(Number(n))) return '';
+    const v = Number(n);
+    if (v >= 1e6) return (v / 1e6).toFixed(1) + 'M';
+    if (v >= 1e3) return (v / 1e3).toFixed(1) + 'k';
+    return String(v);
   };
-  // 点击“查看单元格”时不把焦点留在按钮上：否则详情一旦关闭，焦点回到已隐藏的 dialog 里。
-  el('db-cell-open').onclick=()=>{inspectCell();el('db-cell-open').blur();};
-  // 嵌套模态对话框会让浏览器把同一个 Esc 依次发给每一层：先关详情，再关整个工作台。
-  // 这里在捕获阶段拦住工作台的 Esc，并关闭最上层的详情/重命名框，工作台保持不变。
-  document.addEventListener('keydown',event=>{
-    if(event.key!=='Escape' || !dialog.open)return;
-    const top=document.querySelector('.db-confirm-dialog[open]') || (inspector.open?inspector:null) || (renameDialog.open?renameDialog:null);
-    if(!top)return;
-    event.preventDefault();event.stopPropagation();top.close();
-  },true);
-  inspector.addEventListener('close',()=>{cellEl('db-cell-copy').innerHTML=icon('copy')+'复制原值';editInfo=null;previewRevision++;});
-  el('db-tree-toggle').onclick=()=>{const expanded=el('db-tree-toggle').getAttribute('aria-expanded')!=='true';el('db-tree-toggle').setAttribute('aria-expanded',String(expanded));el('db-tree-body').hidden=!expanded;};
-  el('db-wrap').onclick=()=>{const wrap=el('db-wrap').getAttribute('aria-pressed')!=='true';el('db-wrap').setAttribute('aria-pressed',String(wrap));el('db-result').classList.toggle('db-wrap-values',wrap);};
-  function show(data){
-    resetCell();const result=el('db-result');result.dataset.empty='false';result.replaceChildren();
-    if(!data.columns.length && data.affected_rows!==null && data.affected_rows!==undefined){const box=document.createElement('div');box.className='db-execution-result';const title=document.createElement('strong');title.textContent='SQL 执行成功';const detail=document.createElement('p');detail.textContent=`影响 ${data.affected_rows} 行 · 已提交 · ${data.elapsed_ms} ms`;box.append(title,detail);result.append(box);state(`执行成功 · 影响 ${data.affected_rows} 行`);return;}
-    const table=document.createElement('table');table.setAttribute('aria-label','数据库查询结果');const thead=document.createElement('thead');const head=document.createElement('tr');const numberHead=document.createElement('th');numberHead.textContent='#';numberHead.className='db-row-number';head.append(numberHead);
-    for(const [index,name] of data.columns.entries()){const th=document.createElement('th');th.scope='col';const sample=data.rows.find(row=>row[index]!==null)?.[index];const type=document.createElement('span');type.className='db-column-kind';const kind=valueKind(sample);type.textContent=kind==='number'?'#':kind==='json'?'{}':kind==='boolean'?'◐':'Aa';type.title='当前页数据类型';const label=document.createElement('span');label.textContent=name;th.append(type,label);head.append(th);}thead.append(head);table.append(thead);
-    const tbody=document.createElement('tbody');const cells=[];
-    for(const [index,row] of data.rows.entries()){const tr=document.createElement('tr');const number=document.createElement('td');number.textContent=(mode==='rows' && selectedTable ? rowPage*100 : 0)+index+1;number.className='db-row-number';tr.append(number);
-      for(const [column,value] of row.entries()){const td=document.createElement('td');const kind=valueKind(value);td.className='db-value-'+kind;td.tabIndex=cells.length===0?0:-1;td.title=value===null?'NULL':String(value);td.setAttribute('aria-label',data.columns[column]+': '+td.title);
-        if(kind==='json'){const token=document.createElement('span');token.className='db-json-preview';token.textContent=value;td.append(token);}else{const text=document.createElement('span');text.textContent=value===null?'NULL':String(value);if(kind==='null'||kind==='boolean'||(mode==='schema' && data.columns[column]==='类型'))text.className='db-value-tag';td.append(text);}
-        const position=cells.length;const identity=()=>Object.fromEntries(data.columns.map((name,columnIndex)=>[name,row[columnIndex]??null]));cells.push(td);td.onclick=()=>selectCell(td,value,data.columns[column],identity);td.ondblclick=()=>{selectCell(td,value,data.columns[column],identity);inspectCell();};
-        td.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();selectCell(td,value,data.columns[column],identity);inspectCell();return;}const offset={ArrowRight:1,ArrowLeft:-1,ArrowDown:data.columns.length,ArrowUp:-data.columns.length}[event.key];if(offset && cells[position+offset]){event.preventDefault();cells[position+offset].click();cells[position+offset].focus();}};tr.append(td);
-      }tbody.append(tr);
-    }
-    if(!data.rows.length){const tr=document.createElement('tr');const td=document.createElement('td');td.colSpan=data.columns.length+1;td.className='db-no-rows';td.textContent='没有返回记录';tr.append(td);tbody.append(tr);}table.append(tbody);result.append(table);
-    state(data.affected_rows!==null && data.affected_rows!==undefined?`执行成功 · 影响 ${data.affected_rows} 行 · ${data.elapsed_ms} ms`:`${data.rows.length} 行 · ${data.columns.length} 列`+(data.limited?' · 已达到结果限制':''));
-  }
-  function setKind(){const kind=dialog.querySelector('[name=kind]').value;el('db-sqlite').hidden=kind!=='sqlite';el('db-mysql').hidden=kind!=='mysql';}
-  async function catalog(version){
-    const id=el('db-list').value;el('db-table-list').replaceChildren();if(!id){state('添加连接后开始浏览');return;}
-    if(connectionStates[id]===false){state('连接已断开，点击闪电重新连接');return;}
-    if(connectionStates[id]!==false){await request({action:'connect',id},version);connectionStates[id]=true;renderConnections();}
-    const data=await request({action:'catalog',id,page:tablePage,search},version);hasTables=data.has_more;el('db-database-name').textContent=data.database;el('db-database-name').title=data.database;
-    for(const item of data.items){const button=document.createElement('button');button.textContent=item.name;button.title=item.comment || item.name;button.className='db-table-item';button.classList.toggle('active',selectedTable===item.name);button.onclick=()=>{selectedTable=item.name;rowPage=0;mode='schema';void run(viewTable);};el('db-table-list').append(button);}
-    if(!data.items.length){const note=document.createElement('p');note.className='db-help';note.textContent='没有匹配的表';el('db-table-list').append(note);}
-    el('db-table-page').textContent=`第 ${tablePage+1} 页`;el('db-table-prev').disabled=!tablePage;el('db-table-next').disabled=!hasTables;state('选择一张表查看详情');
-  }
-  async function viewTable(version){
-    if(!selectedTable)throw new Error('请先选择一张表');empty('正在读取…');const name=selectedTable;
-    const data=await request({action:mode,id:el('db-list').value,table:name,page:rowPage},version);
-    el('db-fields').disabled=false;el('db-data').disabled=false;const connection=connections.find(x=>x.id===el('db-list').value);el('db-breadcrumb').textContent=`${connection?.database || connection?.name || '数据库'}  /  ${name}`;
-    el('db-result-title').textContent=mode==='schema'?'字段结构':'表数据';el('db-fields').classList.toggle('active',mode==='schema');el('db-data').classList.toggle('active',mode==='rows');
-    for(const node of el('db-table-list').children)node.classList.toggle('active',node.textContent===name);
-    show(data);hasRows=!!data.has_more;el('db-row-page').textContent=mode==='rows'?`第 ${rowPage+1} 页 · 每页 100 行`:'';el('db-row-prev').disabled=mode!=='rows'||!rowPage;el('db-row-next').disabled=mode!=='rows'||!hasRows;
-  }
-  async function load(version,selected){
-    const scope=context;const params=new URLSearchParams({global:'1'});const data=await api('/api/databases?'+params);
-    if(!valid(version))return;connections=data.connections;el('db-list').replaceChildren();
-    if(!connections.length){const option=document.createElement('option');option.value='';option.textContent='尚未添加连接';el('db-list').append(option);}
-    for(const item of connections){const option=document.createElement('option');option.value=item.id;option.textContent=item.name+' · '+item.kind;el('db-list').append(option);}
-    const preferred=selected || preferredConnection;if(preferred && connections.some(x=>x.id===preferred))el('db-list').value=preferred;preferredConnection=el('db-list').value;restoreSqlDraft();connectionMeta();renderConnections();el('db-config').open=!connections.length;tablePage=0;search='';el('db-search').value='';clearTable();if(connections.length){await loadSnippets(version);await catalog(version);}else{snippets=[];el('db-snippet-list').replaceChildren();state('添加连接后开始浏览');}void refreshStatuses();
-  }
-  function renderConnections(){
-    const list=el('db-connections');list.replaceChildren();
-    for(const item of connections){const row=document.createElement('div');row.className='db-source-row';row.classList.toggle('active',item.id===el('db-list').value);const select=document.createElement('button');select.className='db-source-select';const dot=document.createElement('i');dot.className='db-status-dot';dot.dataset.connected=String(connectionStates[item.id]===true);dot.title=connectionStates[item.id]?'已连接':'已断开';dot.setAttribute('role','img');dot.setAttribute('aria-label',dot.title);const name=document.createElement('span');name.textContent=item.name;const kind=document.createElement('small');kind.className='db-source-kind';kind.textContent=item.kind;select.append(dot,name,kind);select.disabled=executing;select.title=item.kind+' · '+(item.database || item.path);select.onclick=()=>{el('db-list').value=item.id;el('db-list').dispatchEvent(new Event('change'));};const toggle=document.createElement('button');toggle.className='db-source-power';toggle.disabled=executing;toggle.innerHTML=icon('zap');toggle.title=connectionStates[item.id]?'断开 '+item.name:'连接 '+item.name;toggle.onclick=()=>toggleConnection(item.id);row.append(select,toggle);list.append(row);}
-    const connected=connectionStates[el('db-list').value]===true;el('db-connect-toggle').innerHTML=icon('zap')+(connected?'断开':'连接');for(const id of ['db-connect-toggle','db-edit','db-test','db-rename','db-remove','db-run','db-refresh'])el(id).disabled=!el('db-list').value || executing;
-  }
-  function toggleConnection(id){statusRevision++;void run(async version=>{const connected=connectionStates[id]===true;const result=await request({action:connected?'disconnect':'connect',id},version);connectionStates[id]=result.connected;renderConnections();if(id===el('db-list').value){clearTable();if(result.connected)await catalog(version);else{el('db-table-list').replaceChildren();state('连接已断开，点击闪电重新连接');}}else state(result.connected?'连接已建立':'连接已断开');});}
-  el('db-connect-toggle').onclick=()=>toggleConnection(el('db-list').value);
-  async function refreshStatuses(){if(!valid() || !context.workspace)return;const stamp=statusRevision,scope=context;try{const result=await request({action:'status'});if(!valid() || scope!==context || stamp!==statusRevision)return;for(const item of connections)connectionStates[item.id]=result.statuses[item.id]?.connected===true;renderConnections();}catch{}}
-  setInterval(()=>{if(!document.hidden && dialog.open)void refreshStatuses();},10000);
-  const draftKey=()=>context?'database-sql-connection-'+who+'-'+el('db-list').value:null;
-  function saveSqlDraft(){const key=draftKey();if(!key)return;try{localStorage.setItem(key,JSON.stringify({sql:el('db-sql').value,name:el('db-snippet-name').value,id:snippetId,connection:el('db-list').value}));}catch{}}
-  function restoreSqlDraft(){
-    snippetId=null;el('db-sql').value='';el('db-snippet-name').value='';
-    try{const draft=JSON.parse(localStorage.getItem(draftKey())||'null');if(draft){el('db-sql').value=draft.sql||'';el('db-snippet-name').value=draft.name||'';snippetId=draft.id||null;}}catch{}
-    try{localStorage.setItem('database-last-'+who,el('db-list').value);}catch{}
-  }
-  async function loadSnippets(version){const data=await request({action:'snippets'},version);snippets=data.items;el('db-snippet-list').replaceChildren();const option=document.createElement('option');option.value='';option.textContent='选择常用 SQL';el('db-snippet-list').append(option);for(const item of snippets){const option=document.createElement('option');option.value=item.id;option.textContent=item.name;el('db-snippet-list').append(option);}if(snippetId && snippets.some(x=>x.id===snippetId))el('db-snippet-list').value=snippetId;}
-  el('db-snippet-list').onchange=()=>{const item=snippets.find(x=>x.id===el('db-snippet-list').value);if(!item)return;snippetId=item.id;el('db-snippet-name').value=item.name;el('db-sql').value=item.sql;saveSqlDraft();};
-  el('db-snippet-name').oninput=saveSqlDraft;
-  el('db-snippet-new').onclick=()=>{snippetId=null;el('db-snippet-list').value='';el('db-snippet-name').value='';el('db-sql').value='';saveSqlDraft();};
-  el('db-snippet-save').onclick=()=>void run(async version=>{const result=await request({action:'snippet_save',snippet_id:snippetId,name:el('db-snippet-name').value,sql:el('db-sql').value},version);snippetId=result.id;await loadSnippets(version);saveSqlDraft();state('常用 SQL 已保存，刷新或重新登录后仍可读取');});
-  el('db-snippet-delete').onclick=()=>void run(async version=>{if(!snippetId)throw new Error('请先选择常用 SQL');await request({action:'snippet_remove',snippet_id:snippetId},version);snippetId=null;el('db-snippet-name').value='';await loadSnippets(version);saveSqlDraft();state('常用 SQL 已删除');});
-  function open(){
-    generation++;statusRevision++;connectionStates={};preferredConnection=null;const workspace='global';context={key:key(),sid:null,workspace};
-    el('db-connect').reset();dialog.querySelector('[name=id]').value='';setKind();el('db-sql').value='';snippetId=null;el('db-snippet-name').value='';try{const draft=JSON.parse(localStorage.getItem(draftKey())||'null');if(draft){el('db-sql').value=draft.sql || '';el('db-snippet-name').value=draft.name || '';snippetId=draft.id || null;preferredConnection=draft.connection || null;}}catch{}clearTable();el('db-table-list').replaceChildren();state('');
-    el('db-project').textContent='我的数据库';el('db-project').disabled=true;el('db-project-guide').hidden=true;el('db-content').hidden=false;dialog.querySelector('.db-sidebar').hidden=false;try{preferredConnection=localStorage.getItem('database-last-'+who);}catch{}
-    // 视图状态（表格模式、选中表、缓存）从零开始：上一次打开留下的表名会让新的编辑上下文错位。
-    mode='schema';selectedTable=null;rowPage=0;hasRows=false;sqlCatalog.clear();sqlColumnCache.clear();sqlColumnPending.clear();
-    if(!dialog.open)dialog.showModal();if(workspace)void run(version=>load(version));
-  }
-  chip.onclick=open;
-  window.DatabaseWorkbench={projectPickerClosed(){},projectChanged(){}};
-  el('db-close').onclick=()=>dialog.close();dialog.addEventListener('close',()=>{resetCell();generation++;context=null;clearTimeout(searchTimer);dialog.querySelector('[name=password]').value='';});
-  dialog.querySelector('[name=kind]').onchange=setKind;
-  // SQL 补全上下文：表名来自表目录（也包含当前页之外的搜索结果），
-  // 字段来自后端 columns 接口，按 (连接, 表) 缓存；切换连接后整批失效。
-  const sqlCatalog=new Map(),sqlColumnCache=new Map(),sqlColumnPending=new Map();
-  // 读取中的哨兵：与“已加载但为空”区分开，加载完成后替换为真实表名数组。
-  const pendingTables=Object.freeze([]);
-  function sqlTables(connection){
-    if(!connection)return [];
-    if(sqlCatalog.has(connection))return sqlCatalog.get(connection)||[];
-    // 首次使用时异步加载；读取中先返回空数组，由 notReady 通知补全稍后重算。
-    sqlCatalog.set(connection,pendingTables);
-    // 第一页有表时照常加载；大库的页数太多，不把整张目录塞进补全。
-    loadSqlTables(connection);
-    return [];
-    return [];
-  }
-  function loadSqlTables(connection){
-    const names=[];let page=0;
-    const next=()=>request({action:'catalog',id:connection,page,search:''},generation).then(data=>{
-      for(const item of data.items)if(!names.includes(item.name))names.push(item.name);
-      page+=1;
-      if(data.has_more && page<3)return next();
-    });
-    next().then(()=>{
-      // 目录到达后通知补全重新计算（表名与搜索到的结果都会进入候选）。
-      sqlCatalog.set(connection,names);
-      el('db-sql').dispatchEvent(new Event('sql-context'));
-    }).catch(()=>sqlCatalog.set(connection,[]));
-  }
-  function sqlColumns(connection,table){
-    if(!connection || !table)return [];
-    const key=connection+'\u0000'+table;
-    if(sqlColumnCache.has(key))return sqlColumnCache.get(key);
-    if(!sqlColumnPending.has(key)){
-      sqlColumnPending.set(key,true);
-      request({action:'columns',id:connection,table},generation).then(data=>{
-        sqlColumnCache.set(key,data.columns||[]);
-      }).catch(()=>{}).finally(()=>sqlColumnPending.delete(key));
-    }
-    return [];
-  }
-  function sqlTableAtCursor(){
-    // 光标前最后一个 FROM/JOIN/UPDATE/INTO 之后的标识符就是目标表。
-    const before=SqlCompletion.strip(el('db-sql').value.slice(0,el('db-sql').selectionStart));
-    const match=[...before.matchAll(/(?:from|join|update|into)\s+[`"]?([\p{L}\p{N}_.$]+)/giu)].pop();
-    return match ? match[1].replace(/^[`"]|[`"]$/g,'') : '';
-  }
-  function sqlCompletionContext(){
-    const connection=el('db-list').value;
-    const table=sqlTableAtCursor();
-    const columns=sqlColumns(connection,table);
-    const tables=sqlTables(connection);
-    // 目录/字段仍在请求中时通知补全稍后重算，避免先给出一份永远不更新的列表。
-    const pending=Boolean(connection) && (tables===pendingTables || (table && !sqlColumnCache.has(connection+'\u0000'+table)));
-    return {columns,tables:pending?[]:tables,notReady:pending};
-  }
-  if(window.SqlCompletionUI)SqlCompletionUI.attach(el('db-sql'),{getContext:sqlCompletionContext});
-  // 诊断入口：在控制台执行 __dbSqlHints() 可查看当前光标处的补全上下文。
-  window.__dbSqlHints=sqlCompletionContext;
-  el('db-list').addEventListener('change',()=>{sqlColumnCache.clear();sqlColumnPending.clear();sqlCatalog.clear();});
-  el('db-sql').addEventListener('input',saveSqlDraft);el('db-sql').addEventListener('keydown',event=>{if(event.key==='Enter' && (event.ctrlKey || event.metaKey)){event.preventDefault();el('db-run').click();}});
-  el('db-list').onchange=()=>{if(executing)return;statusRevision++;preferredConnection=el('db-list').value;restoreSqlDraft();connectionMeta();renderConnections();clearTable();search='';el('db-search').value='';tablePage=0;void run(async version=>{await loadSnippets(version);await catalog(version);});};
-  el('db-connect').onsubmit=async event=>{event.preventDefault();if(saving)return;saving=true;const button=event.target.querySelector('[type=submit]');button.disabled=true;const body=Object.fromEntries(new FormData(event.target));try{await run(async version=>{const saved=await request({action:'save',...body},version);dialog.querySelector('[name=id]').value=saved.id;dialog.querySelector('[name=password]').value='';await load(version,saved.id);if(valid(version))state('连接已保存，可选择表或测试连接');});}finally{saving=false;button.disabled=false;}};
-  el('db-edit').onclick=()=>{const item=connections.find(x=>x.id===el('db-list').value);if(!item)return;for(const name of ['id','name','kind','path','host','port','database','user'])dialog.querySelector('[name='+name+']').value=item[name] || (name==='port'?'3306':'');dialog.querySelector('[name=password]').value='';setKind();el('db-config').open=true;el('db-config').scrollIntoView({block:'nearest'});};
-  el('db-new').onclick=()=>{el('db-connect').reset();dialog.querySelector('[name=id]').value='';setKind();el('db-config').open=true;el('db-config').scrollIntoView({block:'nearest'});};
-  el('db-add').onclick=el('db-new').onclick;
-  el('db-test').onclick=()=>void run(async version=>{await request({action:'test',id:el('db-list').value},version);state('测试成功，数据库可以访问');});
-  el('db-remove').onclick=()=>{if(!confirm('仅删除保存的连接，实际数据库和数据不会被删除。继续吗？'))return;void run(async version=>{await request({action:'remove',id:el('db-list').value},version);await load(version);});};
-  const renameDialog=document.createElement('dialog');renameDialog.className='db-rename-dialog';
-  renameDialog.innerHTML='<form><h3>重命名连接</h3><label>连接名称<input name="name" required maxlength="100" autocomplete="off"></label><p>只修改显示名称，连接和数据库内容保持不变。</p><footer><button type="button">取消</button><button type="submit" class="db-primary">保存名称</button></footer></form>';
-  document.body.append(renameDialog);let renameId=null;
-  renameDialog.querySelector('[type=button]').onclick=()=>renameDialog.close();
-  el('db-rename').onclick=()=>{const item=connections.find(x=>x.id===el('db-list').value);if(!item)return;renameId=item.id;const input=renameDialog.querySelector('input');input.value=item.name;renameDialog.showModal();input.select();};
-  renameDialog.querySelector('form').onsubmit=event=>{event.preventDefault();const id=renameId,name=renameDialog.querySelector('input').value;renameDialog.close();void run(async version=>{await request({action:'rename',id,name},version);const item=connections.find(x=>x.id===id);if(item)item.name=name.trim();renderConnections();state('连接已重命名');});};
+  const fmtTime = ts => {
+    if (!ts) return '';
+    const d = new Date(ts * 1000);
+    return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+  };
+  const envLabel = e => e === 'prod' ? 'PROD 生产' : e === 'stg' ? 'STG 测试' : 'DEV 本地';
+  const policyLabel = p => p === 'ro' ? 'Agent: 仅只读查询' : p === 'deny' ? 'Agent: 禁止访问' : 'Agent: 读写(写需确认)';
 
-  el('db-tables').onclick=el('db-refresh').onclick=()=>{tablePage=0;clearTable();void run(catalog);};
-  el('db-search').oninput=()=>{clearTimeout(searchTimer);generation++;searchTimer=setTimeout(()=>{search=el('db-search').value;tablePage=0;clearTable();void run(catalog);},250);};
-  el('db-table-prev').onclick=()=>{if(tablePage){tablePage--;void run(catalog);}};el('db-table-next').onclick=()=>{if(hasTables){tablePage++;void run(catalog);}};
-  el('db-fields').onclick=()=>{mode='schema';void run(viewTable);};el('db-data').onclick=()=>{mode='rows';rowPage=0;void run(viewTable);};
-  el('db-row-prev').onclick=()=>{if(rowPage){rowPage--;void run(viewTable);}};el('db-row-next').onclick=()=>{if(hasRows){rowPage++;void run(viewTable);}};
-  el('db-run').onclick=async()=>{if(executing)return;executing=true;el('db-run').disabled=true;try{await run(async version=>{const editor=el('db-sql');const sql=editor.selectionEnd>editor.selectionStart?editor.value.slice(editor.selectionStart,editor.selectionEnd):editor.value;if(!sql.trim())throw new Error('请先输入 SQL');clearTable();statusRevision++;try{const data=await request({action:'execute',id:el('db-list').value,sql},version);connectionStates[el('db-list').value]=data.connected===true;renderConnections();el('db-result-title').textContent='SQL 执行结果';if(data.affected_rows!==null && data.affected_rows!==undefined)await catalog(version);show(data);}finally{void refreshStatuses();}});}finally{executing=false;renderConnections();}};
+  // 侧边栏入口按钮（保持既有位置与 ID）
+  const chip = document.createElement('button');
+  chip.className = 'new-task database-nav';
+  chip.id = 'database-chip';
+  chip.type = 'button';
+  chip.title = '数据库工作台';
+  chip.setAttribute('aria-label', '数据库工作台');
+  chip.setAttribute('aria-haspopup', 'dialog');
+  chip.innerHTML = icon('database', 16) + '<span class="chip-label">数据库工作台</span>';
+  document.getElementById('exp-open')?.before(chip);
+
+  // 主工作台弹窗
+  const dialog = document.createElement('dialog');
+  dialog.className = 'database-dialog db2-dialog';
+  dialog.setAttribute('aria-label', '数据库工作台');
+  dialog.innerHTML = `
+    <header id="db2-topbar" class="db2-topbar env-dev">
+      <div class="db2-top-left">
+        <span class="db2-brand">${icon('database', 16)}<strong>数据库工作台</strong></span>
+        <span class="db2-slash">/</span>
+        <span id="db2-env-badge" class="db2-badge env-dev">DEV 本地</span>
+        <span id="db2-conn-name" class="db2-conn-name">未选择连接</span>
+        <span id="db2-conn-meta" class="db2-conn-meta"></span>
+      </div>
+      <div class="db2-top-right">
+        <button id="db2-policy-btn" class="db2-pill-btn db2-ai-pill" type="button" title="点击切换该连接对 Agent 的访问权限">Agent: 读写(写需确认)</button>
+        <button id="db2-power-btn" class="db2-pill-btn" type="button" title="点击连接或断开"><i id="db2-power-dot" class="db2-dot"></i><span id="db2-power-text">未连接</span></button>
+        <button id="db2-conn-settings" class="db2-pill-btn" type="button">连接设置</button>
+        <button id="db-close" class="db2-close" type="button" aria-label="关闭数据库工作台">${icon('x', 16)}</button>
+      </div>
+    </header>
+    <div class="db2-body">
+      <aside class="db2-sidebar">
+        <div class="db2-side-sec db2-conn-sec">
+          <div class="db2-side-head">
+            <span>数据库连接</span>
+            <button id="db2-add-conn" class="db2-link-btn" type="button">＋ 新建</button>
+          </div>
+          <select id="db-list" hidden aria-label="数据库连接"></select>
+          <div id="db2-conn-list" class="db2-conn-list"></div>
+        </div>
+        <div class="db2-side-sec db2-tree-sec">
+          <div class="db2-side-head">
+            <span id="db2-tree-title">表与视图</span>
+            <button id="db2-refresh-tables" class="db2-link-btn muted" type="button">刷新</button>
+          </div>
+          <div class="db2-search-wrap">${icon('search', 13)}<input id="db-search" type="text" placeholder="搜索表名或注释…" aria-label="搜索表名"></div>
+          <div id="db-table-list" class="db2-table-list"></div>
+          <div class="db2-pager">
+            <button id="db-table-prev" type="button">上一页</button>
+            <span id="db-table-page"></span>
+            <button id="db-table-next" type="button">下一页</button>
+          </div>
+        </div>
+      </aside>
+      <main class="db2-main">
+        <div class="db2-tabbar">
+          <div class="db2-tabs">
+            <button type="button" class="db2-tab" data-tab="data" id="db2-tab-data">表数据</button>
+            <button type="button" class="db2-tab" data-tab="schema" id="db2-tab-schema">表结构</button>
+            <button type="button" class="db2-tab active" data-tab="sql" id="db2-tab-sql">SQL 控制台</button>
+            <button type="button" class="db2-tab" data-tab="audit" id="db2-tab-audit">Agent 查询记录 <span id="db2-audit-badge" class="db2-count">0</span></button>
+          </div>
+          <button id="db2-toggle-side" class="db2-tab-aux" type="button" title="展开/收起常用 SQL 与历史记录栏">常用 / 历史</button>
+        </div>
+
+        <!-- TAB 1: 表数据 -->
+        <section id="db2-pane-data" class="db2-pane hidden">
+          <div class="db2-toolbar">
+            <span class="db2-mono-label">WHERE</span>
+            <input id="db2-where" class="db2-where-input" type="text" placeholder="输入过滤条件，例如 status = 'failed'（回车筛选）" spellcheck="false">
+            <button id="db2-where-run" class="db2-btn primary" type="button">筛选</button>
+            <button id="db2-where-reset" class="db2-btn" type="button">重置</button>
+            <div class="db2-toolbar-right">
+              <button id="db-wrap" class="db2-btn" type="button" aria-pressed="false">换行</button>
+              <button id="db-cell-open" class="db2-btn" type="button" disabled>${icon('eye', 13)} 单元格详情</button>
+              <button id="db2-export-csv" class="db2-btn" type="button">导出 CSV</button>
+              <button id="db2-ask-table" class="db2-btn ai" type="button">✨ 发给 Agent</button>
+            </div>
+          </div>
+          <p id="db-state" class="db2-status" role="status"></p>
+          <div id="db-result" class="db2-grid-wrap"></div>
+          <div class="db2-foot">
+            <span id="db-row-page" class="db2-muted"></span>
+            <div class="db2-foot-acts">
+              <button id="db-row-prev" class="db2-btn" type="button">上一页</button>
+              <button id="db-row-next" class="db2-btn" type="button">下一页</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: 表结构 + DDL -->
+        <section id="db2-pane-schema" class="db2-pane hidden">
+          <div class="db2-toolbar">
+            <strong id="db2-schema-title" class="db2-mono">未选择表</strong>
+            <div class="db2-toolbar-right">
+              <button id="db2-copy-ddl" class="db2-btn" type="button">${icon('copy', 13)} 复制 DDL</button>
+            </div>
+          </div>
+          <div id="db2-schema-grid" class="db2-grid-wrap"></div>
+          <div class="db2-ddl-box">
+            <div class="db2-ddl-head">DDL 建表语句</div>
+            <pre id="db2-ddl-text" class="db2-ddl-pre"></pre>
+          </div>
+        </section>
+
+        <!-- TAB 3: SQL 控制台（左：编辑器+结果；右：常用 SQL + 历史查询） -->
+        <section id="db2-pane-sql" class="db2-pane db2-sql-layout">
+          <div class="db2-sql-left">
+            <div class="db2-toolbar">
+              <button id="db-run" class="db2-btn primary" type="button">▶ 运行 (⌘+Enter)</button>
+              <button id="db2-save-snippet-btn" class="db2-btn" type="button">★ 存为常用</button>
+              <button id="db2-clear-sql" class="db2-btn" type="button">清空</button>
+              <div class="db2-toolbar-right">
+                <span id="db2-sql-guard" class="db2-muted">选中语句优先执行 · Tab/Enter 补全</span>
+              </div>
+            </div>
+            <div class="db2-editor-wrap" id="db-sql-editor">
+              <textarea id="db-sql" class="db2-sql-textarea" aria-label="SQL 查询" spellcheck="false" placeholder="输入 SQL（按 ⌘+Enter 执行，支持表名/字段自动补全）"></textarea>
+            </div>
+            <div class="db2-sql-res-head">
+              <span id="db2-sql-status" class="db2-muted" role="status">按 ⌘+Enter 或点击「运行」执行查询</span>
+              <div class="db2-foot-acts">
+                <button id="db2-copy-json" class="db2-btn" type="button">复制 JSON</button>
+                <button id="db2-send-res-agent" class="db2-btn ai" type="button">✨ 发给 Agent</button>
+              </div>
+            </div>
+            <div id="db2-sql-result" class="db2-grid-wrap"></div>
+          </div>
+
+          <aside id="db2-sql-side" class="db2-sql-side">
+            <div class="db2-sql-side-top">
+              <div class="db2-seg">
+                <button type="button" class="db2-seg-btn active" data-sub="snippets">★ 常用 SQL (<span id="db2-sn-count">0</span>)</button>
+                <button type="button" class="db2-seg-btn" data-sub="history">🕒 历史 (<span id="db2-hi-count">0</span>)</button>
+              </div>
+              <div class="db2-sql-side-bar">
+                <input id="db2-side-search" type="text" placeholder="搜索名称或 SQL…">
+                <button id="db2-new-snippet" class="db2-btn primary" type="button">＋ 添加</button>
+                <button id="db2-clear-history" class="db2-btn hidden" type="button">清空</button>
+              </div>
+            </div>
+            <div id="db2-side-list" class="db2-side-list"></div>
+          </aside>
+        </section>
+
+        <!-- TAB 4: Agent 查询记录 -->
+        <section id="db2-pane-audit" class="db2-pane hidden">
+          <div class="db2-toolbar">
+            <strong>Agent 查询审计</strong>
+            <select id="db2-audit-filter" class="db2-select">
+              <option value="all">全部记录</option>
+              <option value="ok">仅已执行</option>
+              <option value="blocked">仅已拦截</option>
+              <option value="error">仅失败</option>
+            </select>
+            <div class="db2-toolbar-right">
+              <button id="db2-audit-refresh" class="db2-btn" type="button">刷新</button>
+            </div>
+          </div>
+          <div id="db2-audit-list" class="db2-audit-list"></div>
+        </section>
+      </main>
+    </div>
+  `;
+  document.body.append(dialog);
+
+  // 弹窗 1：连接配置（新建 / 编辑）
+  const connModal = document.createElement('dialog');
+  connModal.className = 'db-rename-dialog db2-modal';
+  connModal.innerHTML = `
+    <form id="db-connect">
+      <div class="db2-modal-head"><h3 id="db2-cm-title">数据库连接配置</h3><button type="button" id="db2-cm-close" aria-label="关闭">${icon('x', 15)}</button></div>
+      <input type="hidden" name="id">
+      <div class="db2-form-grid">
+        <label>连接名称<input name="name" placeholder="例如：麦芽生产主库" required maxlength="100"></label>
+        <label>环境标签<select name="env"><option value="prod">🔴 生产环境 (PROD)</option><option value="stg">🟡 测试/预发 (STG)</option><option value="dev" selected>🟢 本地/开发 (DEV)</option></select></label>
+      </div>
+      <div class="db2-form-grid">
+        <label>数据库类型<select name="kind"><option value="sqlite">SQLite</option><option value="mysql">MySQL</option></select></label>
+        <label>Agent 访问权限<select name="agent_policy"><option value="ro">仅只读查询（生产推荐）</option><option value="rw_confirm" selected>允许读写（增删改查）</option><option value="deny">禁止 Agent 访问</option></select></label>
+      </div>
+      <label>别名 / 备注（帮 Agent 识别“查生产库”“查测试库”等口语）<input name="aliases" placeholder="例如：生产库, prod, 订单主库" maxlength="200"></label>
+      <div id="db-sqlite"><label>SQLite 文件绝对路径<input name="path" placeholder="/Users/me/data/demo.db"></label><p class="db-help">不会创建新文件，请填写已存在的数据库绝对路径。</p></div>
+      <div id="db-mysql" hidden>
+        <div class="db2-form-grid db2-host-grid"><label>主机地址<input name="host" placeholder="127.0.0.1" spellcheck="false"></label><label>端口<input name="port" type="number" value="3306"></label></div>
+        <label>数据库名称<input name="database" placeholder="数据库名" spellcheck="false"></label>
+        <div class="db2-form-grid"><label>用户名<input name="user" placeholder="数据库用户名" autocomplete="off"></label><label>密码<input name="password" type="password" placeholder="编辑留空保留原密码" autocomplete="new-password"></label></div>
+      </div>
+      <p id="db2-cm-status" class="db-help" role="status"></p>
+      <footer class="db2-modal-foot">
+        <div class="db2-modal-foot-left">
+          <button type="button" id="db-test">测试连接</button>
+          <button type="button" id="db-remove" class="db-danger">删除连接</button>
+        </div>
+        <div class="db2-modal-foot-right">
+          <button type="button" id="db2-cm-cancel">取消</button>
+          <button type="submit" class="db-primary">保存连接</button>
+        </div>
+      </footer>
+    </form>
+  `;
+  document.body.append(connModal);
+
+  // 弹窗 2：新建 / 编辑常用 SQL
+  const snippetModal = document.createElement('dialog');
+  snippetModal.className = 'db-rename-dialog db2-modal';
+  snippetModal.innerHTML = `
+    <form id="db2-snippet-form">
+      <div class="db2-modal-head"><h3 id="db2-sm-title">保存常用 SQL</h3><button type="button" id="db2-sm-close" aria-label="关闭">${icon('x', 15)}</button></div>
+      <input type="hidden" name="snippet_id">
+      <div class="db2-form-grid">
+        <label>名称<input name="name" placeholder="例如：今日失败订单排查" required maxlength="100"></label>
+        <label>归属范围<select name="scope"><option value="current">仅当前连接</option><option value="global">全局通用（所有连接可见）</option></select></label>
+      </div>
+      <label>标签（可选）<input name="tag" placeholder="例如：巡检、排查、统计" maxlength="40"></label>
+      <label>SQL 语句<textarea name="sql" rows="6" spellcheck="false" required placeholder="SELECT ..."></textarea></label>
+      <footer class="db2-modal-foot">
+        <div></div>
+        <div class="db2-modal-foot-right">
+          <button type="button" id="db2-sm-cancel">取消</button>
+          <button type="submit" class="db-primary">保存</button>
+        </div>
+      </footer>
+    </form>
+  `;
+  document.body.append(snippetModal);
+
+  // 弹窗 3：单元格详情与安全单格修改（保留全部原有安全编辑能力）
+  const inspector = document.createElement('dialog');
+  inspector.className = 'db-cell-dialog';
+  inspector.setAttribute('aria-label', '单元格详情');
+  inspector.innerHTML =
+    '<header><div><span class="db-card-caption" id="db-cell-caption">单元格内容</span><h3 id="db-cell-title"></h3></div><button id="db-cell-close" aria-label="关闭单元格详情">' + icon('x') + '</button></header>' +
+    '<div class="db-cell-caption"><span id="db-cell-type"></span><button id="db-cell-copy">' + icon('copy') + '复制原值</button></div><pre id="db-cell-value"></pre>' +
+    '<section id="db-cell-edit" hidden><div class="db-cell-edit-head"><h4>修改这一格</h4><span id="db-cell-target"></span></div><textarea id="db-cell-input" spellcheck="false" aria-label="修改后的值"></textarea><div class="db-cell-edit-options"><label><input type="checkbox" id="db-cell-null">设为 NULL</label><span class="db-help">只修改这一行的一列；保存前请确认下方语句。</span></div>' +
+    '<div id="db-cell-sql-box" class="db-cell-sql"><div class="db-cell-sql-head"><span><strong>对应的修改语句</strong><small>可直接交给运维执行</small></span><button id="db-cell-sql-copy">' + icon('copy') + '复制语句</button></div><pre id="db-cell-sql-text"></pre><p id="db-cell-sql-state" class="db-help" role="status"></p></div>' +
+    '<footer class="db-cell-edit-actions"><button id="db-cell-reset">还原</button><button id="db-cell-save" class="db-primary">执行修改</button></footer></section>';
+  document.body.append(inspector);
+
+  const el = id => dialog.querySelector('#' + id);
+  const cmEl = sel => connModal.querySelector(sel);
+  const smEl = sel => snippetModal.querySelector(sel);
+  const cellEl = id => inspector.querySelector('#' + id);
+
+  let context = null, generation = 0, saving = false, executing = false;
+  let connectionStates = {}, statusRevision = 0, preferredConnection = null;
+  let connections = [], snippets = [], userHistory = [], agentAudits = [];
+  let selectedTable = null, tablePage = 0, rowPage = 0, hasTables = false, hasRows = false;
+  let activeTab = 'sql', sqlSubTab = 'snippets', search = '', searchTimer = null;
+  let lastGridData = null, lastSqlData = null, lastDdl = '', selectedCell = null;
+
+  const key = () => JSON.stringify([typeof authToken !== 'undefined' ? authToken : '']);
+  const valid = v => dialog.open && context && context.key === key() && (v === undefined || v === generation);
+  const activeConn = () => connections.find(x => x.id === el('db-list').value) || null;
+
+  function setStatus(text, isErr = false) {
+    const s = el('db-state');
+    if (s) { s.textContent = text; s.dataset.tone = isErr ? 'error' : ''; }
+  }
+  function setSqlStatus(text, isErr = false) {
+    const s = el('db2-sql-status');
+    if (s) { s.textContent = text; s.dataset.tone = isErr ? 'error' : ''; }
+  }
+
+  async function request(body, version) {
+    if (!valid(version)) throw new Error('工作台状态已变化，请重新打开');
+    const data = await api('/api/databases', {
+      method: 'POST',
+      body: JSON.stringify({ global: true, id: el('db-list').value, ...body }),
+    });
+    if (!valid(version)) throw new Error('工作台状态已变化');
+    return data;
+  }
+
+  async function run(fn, statusSetter = setStatus) {
+    const version = ++generation;
+    if (!valid()) return;
+    statusSetter('处理中…');
+    try { await fn(version); }
+    catch (err) { if (valid(version)) statusSetter(err.message || '操作失败', true); }
+  }
+
+  // ---------- 单元格详情与安全编辑 ----------
+  function resetCell() {
+    if (selectedCell) selectedCell.node.classList.remove('db-cell-selected');
+    selectedCell = null;
+    el('db-cell-open').disabled = true;
+    if (inspector.open) inspector.removeAttribute('open');
+  }
+  function selectCell(node, value, column, identity) {
+    if (selectedCell) { selectedCell.node.classList.remove('db-cell-selected'); selectedCell.node.tabIndex = -1; }
+    selectedCell = { node, value, column, identity };
+    node.classList.add('db-cell-selected');
+    node.tabIndex = 0;
+    el('db-cell-open').disabled = false;
+  }
+  function valueKind(value) {
+    if (value === null) return 'null';
+    if (typeof value === 'number') return 'number';
+    if (typeof value === 'boolean') return 'boolean';
+    if (typeof value === 'string' && /^[{[]/.test(value.trim())) {
+      try { const p = JSON.parse(value); if (p !== null && typeof p === 'object') return 'json'; } catch {}
+    }
+    return 'text';
+  }
+  function formatJson(source) {
+    try { return JSON.stringify(JSON.parse(source), null, 2); } catch { return source; }
+  }
+  function renderJson(pre, text) {
+    const rx = /("(?:[^"\\]|\\.)*"(?=\s*:))|("(?:[^"\\]|\\.)*")|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b/g;
+    let last = 0;
+    for (const m of text.matchAll(rx)) {
+      pre.append(document.createTextNode(text.slice(last, m.index)));
+      const sp = document.createElement('span');
+      sp.className = 'db-json-' + (m[1] ? 'key' : m[2] ? 'string' : m[3] ? 'number' : 'literal');
+      sp.textContent = m[0];
+      pre.append(sp);
+      last = m.index + m[0].length;
+    }
+    pre.append(document.createTextNode(text.slice(last)));
+  }
+  let editInfo = null, editTable = null, previewRevision = 0, savingCell = false;
+  const editInput = () => cellEl('db-cell-input');
+  const previewEl = () => cellEl('db-cell-sql-text');
+  function sameValue() { return selectedCell && (cellEl('db-cell-null').checked ? selectedCell.value === null : editInput().value === (selectedCell.value === null ? '' : String(selectedCell.value))); }
+  function keyFor(info) {
+    if (!info || !selectedCell || !selectedCell.identity) return null;
+    const row = selectedCell.identity();
+    const primary = info.primary?.length ? info.primary : (info.unique?.[0] || []);
+    if (!primary.length) return null;
+    const k = {};
+    for (const n of primary) { const raw = row[n]; k[n] = raw === null || raw === undefined ? null : String(raw); }
+    return k;
+  }
+  function renderPreview(sql, error) {
+    previewEl().textContent = sql || '';
+    const note = cellEl('db-cell-sql-state');
+    note.textContent = error || (sql ? '未执行 · 仅在点击“执行修改”后写入' : '改写内容后自动生成对应语句');
+    note.dataset.tone = error ? 'error' : '';
+  }
+  async function refreshPreview() {
+    if (!selectedCell) return;
+    const cell = selectedCell, rev = ++previewRevision;
+    if (sameValue()) { renderPreview(''); cellEl('db-cell-reset').disabled = true; cellEl('db-cell-save').disabled = true; return; }
+    cellEl('db-cell-reset').disabled = false; cellEl('db-cell-save').disabled = true;
+    if (!editTable || !editInfo?.editable) { renderPreview('', editInfo?.reason || '当前表不支持在页面内修改'); return; }
+    const k = keyFor(editInfo);
+    if (!k) { renderPreview('', '无法确定这一行的主键或唯一值'); return; }
+    const value = cellEl('db-cell-null').checked ? null : editInput().value;
+    renderPreview('', '正在生成语句…');
+    try {
+      const data = await request({ action: 'update_preview', table: editTable, column: cell.column, key: k, value }, generation);
+      if (rev !== previewRevision || !valid() || cell !== selectedCell) return;
+      renderPreview(data.sql);
+      cellEl('db-cell-save').disabled = false;
+    } catch (err) { if (rev === previewRevision) renderPreview('', err.message); }
+  }
+  function paintCell(node, value) {
+    const kind = valueKind(value);
+    node.className = 'db-value-' + kind;
+    node.title = value === null ? 'NULL' : String(value);
+    node.replaceChildren();
+    if (kind === 'json') { const sp = document.createElement('span'); sp.className = 'db-json-preview'; sp.textContent = value; node.append(sp); }
+    else { const sp = document.createElement('span'); sp.textContent = value === null ? 'NULL' : String(value); if (kind === 'null' || kind === 'boolean') sp.className = 'db-value-tag'; node.append(sp); }
+  }
+  async function inspectCell() {
+    if (!selectedCell) return;
+    const { value, column } = selectedCell;
+    const kind = valueKind(value);
+    cellEl('db-cell-title').textContent = column;
+    cellEl('db-cell-type').textContent = kind.toUpperCase();
+    const pre = cellEl('db-cell-value');
+    pre.replaceChildren();
+    if (kind === 'json') renderJson(pre, formatJson(value));
+    else pre.textContent = value === null ? 'NULL' : String(value);
+    editTable = selectedTable || null; editInfo = null; previewRevision++;
+    editInput().value = value === null ? '' : String(value);
+    cellEl('db-cell-null').checked = false;
+    renderPreview('');
+    if (!inspector.open) inspector.showModal();
+    if (activeTab !== 'data' || !editTable) {
+      cellEl('db-cell-caption').textContent = '单元格内容';
+      cellEl('db-cell-edit').hidden = true;
+      return;
+    }
+    cellEl('db-cell-caption').textContent = '单元格内容 · 可安全修改';
+    cellEl('db-cell-edit').hidden = false;
+    cellEl('db-cell-target').textContent = editTable + ' · ' + column;
+    cellEl('db-cell-save').disabled = true; cellEl('db-cell-reset').disabled = true;
+    try {
+      const info = await request({ action: 'edit_info', table: editTable }, generation);
+      if (column !== selectedCell?.column || editTable !== selectedTable || !inspector.open) return;
+      editInfo = info;
+      editInput().disabled = !info.editable;
+      cellEl('db-cell-null').disabled = !info.editable;
+      if (!info.editable) renderPreview('', info.reason || '当前表不支持在页面内修改');
+      else if (!sameValue()) void refreshPreview();
+    } catch (err) { renderPreview('', err.message); }
+  }
+  cellEl('db-cell-close').onclick = () => inspector.close();
+  cellEl('db-cell-copy').onclick = async () => {
+    if (!selectedCell) return;
+    const ok = await copyText(selectedCell.value === null ? 'NULL' : String(selectedCell.value));
+    cellEl('db-cell-copy').textContent = ok ? '已复制' : '复制失败';
+  };
+  cellEl('db-cell-sql-copy').onclick = async () => {
+    const sql = previewEl().textContent;
+    if (!sql) return;
+    const ok = await copyText(sql);
+    cellEl('db-cell-sql-copy').textContent = ok ? '已复制语句' : '复制失败';
+  };
+  editInput().addEventListener('input', () => { cellEl('db-cell-null').checked = false; void refreshPreview(); });
+  cellEl('db-cell-null').onchange = () => { if (cellEl('db-cell-null').checked) editInput().value = ''; void refreshPreview(); };
+  cellEl('db-cell-reset').onclick = () => { if (!selectedCell) return; editInput().value = selectedCell.value === null ? '' : String(selectedCell.value); cellEl('db-cell-null').checked = false; void refreshPreview(); };
+  cellEl('db-cell-save').onclick = async () => {
+    if (savingCell || !selectedCell || !editInfo?.editable) return;
+    const cell = selectedCell, k = keyFor(editInfo);
+    if (!k) return;
+    const value = cellEl('db-cell-null').checked ? null : editInput().value;
+    if (!confirm('确认执行以下修改语句？\n\n' + (previewEl().textContent || ''))) return;
+    savingCell = true; cellEl('db-cell-save').disabled = true;
+    try {
+      const data = await request({ action: 'update', table: editTable, column: cell.column, key: k, value }, generation);
+      paintCell(cell.node, value); cell.value = value;
+      renderPreview(data.sql);
+      cellEl('db-cell-sql-state').textContent = '已执行 · 影响 ' + data.affected_rows + ' 行 · 已提交';
+      cellEl('db-cell-sql-state').dataset.tone = '';
+    } catch (err) {
+      cellEl('db-cell-sql-state').textContent = '修改失败：' + err.message;
+      cellEl('db-cell-sql-state').dataset.tone = 'error';
+    } finally { savingCell = false; }
+  };
+
+  // ---------- 渲染表格通用函数 ----------
+  function renderGrid(container, data, { selectable = false, rowOffset = 0 } = {}) {
+    if (selectable) resetCell();
+    container.replaceChildren();
+    if (!data) {
+      container.innerHTML = '<div class="db2-empty">选择左侧的表或执行 SQL 查看结果</div>';
+      return;
+    }
+    if (!data.columns?.length && data.affected_rows !== null && data.affected_rows !== undefined) {
+      container.innerHTML = `<div class="db2-exec-ok"><strong>SQL 执行成功</strong><p>影响 ${data.affected_rows} 行 · 已提交 · ${data.elapsed_ms || 0} ms</p></div>`;
+      return;
+    }
+    const table = document.createElement('table');
+    table.className = 'db2-table';
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    const nh = document.createElement('th'); nh.className = 'db-row-number'; nh.textContent = '#'; hr.append(nh);
+    for (const name of data.columns || []) {
+      const th = document.createElement('th');
+      th.textContent = name;
+      hr.append(th);
+    }
+    thead.append(hr); table.append(thead);
+    const tbody = document.createElement('tbody');
+    const rows = data.rows || [];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const tr = document.createElement('tr');
+      const num = document.createElement('td'); num.className = 'db-row-number'; num.textContent = rowOffset + i + 1; tr.append(num);
+      for (let c = 0; c < row.length; c++) {
+        const val = row[c];
+        const td = document.createElement('td');
+        paintCell(td, val);
+        if (selectable) {
+          const identity = () => Object.fromEntries(data.columns.map((col, idx) => [col, row[idx] ?? null]));
+          td.onclick = () => selectCell(td, val, data.columns[c], identity);
+          td.ondblclick = () => { selectCell(td, val, data.columns[c], identity); void inspectCell(); };
+        }
+        tr.append(td);
+      }
+      tbody.append(tr);
+    }
+    if (!rows.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = (data.columns?.length || 0) + 1;
+      td.className = 'db-no-rows';
+      td.textContent = '没有返回记录';
+      tr.append(td); tbody.append(tr);
+    }
+    table.append(tbody);
+    container.append(table);
+  }
+
+  // ---------- 顶栏 & 左侧连接列表 ----------
+  function renderTopbar() {
+    const c = activeConn();
+    const env = c?.env || 'dev';
+    const top = el('db2-topbar');
+    top.className = 'db2-topbar env-' + env;
+    const badge = el('db2-env-badge');
+    badge.className = 'db2-badge env-' + env;
+    badge.textContent = envLabel(env);
+    el('db2-conn-name').textContent = c ? c.name : '尚未添加连接';
+    el('db2-conn-meta').textContent = c
+      ? (c.kind === 'sqlite' ? 'SQLite · ' + (c.path || '').split(/[\\/]/).pop() : `MySQL · ${c.host}:${c.port} / ${c.database}`)
+      : '点击左侧「＋ 新建」添加数据库';
+    const pol = c?.agent_policy || 'rw_confirm';
+    const polBtn = el('db2-policy-btn');
+    polBtn.disabled = !c;
+    polBtn.textContent = (pol === 'deny' ? '🔒 ' : '🤖 ') + policyLabel(pol);
+    const connected = c && connectionStates[c.id] === true;
+    el('db2-power-dot').className = 'db2-dot' + (connected ? ' on' : '');
+    el('db2-power-text').textContent = connected ? '已连接' : '点击连接';
+    el('db2-power-btn').disabled = !c || executing;
+    el('db2-conn-settings').disabled = !c;
+    el('db-run').disabled = !c || executing;
+    el('db2-sql-guard').textContent = c
+      ? (c.env === 'prod' ? 'PROD 环境 · 执行前请核对语句' : `${c.env.toUpperCase()} 环境 · 选中语句优先执行`)
+      : '请先添加数据库连接';
+  }
+
+  function renderConnections() {
+    const list = el('db2-conn-list');
+    list.replaceChildren();
+    if (!connections.length) {
+      list.innerHTML = '<div class="db2-side-empty">暂无连接，点击「＋ 新建」</div>';
+      renderTopbar();
+      return;
+    }
+    for (const item of connections) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'db2-conn-card' + (item.id === el('db-list').value ? ' active' : '');
+      const env = item.env || 'dev';
+      const connected = connectionStates[item.id] === true;
+      const polIcon = item.agent_policy === 'deny' ? '🔒' : '🤖';
+      btn.innerHTML = `
+        <div class="db2-cc-top">
+          <span class="db2-cc-name"><i class="db2-dot${connected ? ' on' : ''}"></i>${escHtml(item.name)}</span>
+          <span class="db2-mini-badge env-${env}">${env.toUpperCase()}</span>
+        </div>
+        <div class="db2-cc-sub">
+          <span>${escHtml(item.kind.toUpperCase())} · ${escHtml(item.database || (item.path || '').split(/[\\/]/).pop() || '')}</span>
+          <span title="${escHtml(policyLabel(item.agent_policy))}">${polIcon}</span>
+        </div>`;
+      btn.onclick = () => {
+        if (executing) return;
+        el('db-list').value = item.id;
+        el('db-list').dispatchEvent(new Event('change'));
+      };
+      list.append(btn);
+    }
+    renderTopbar();
+  }
+
+  // ---------- 表目录 & 表视图 ----------
+  function syncTabLabels() {
+    el('db2-tab-data').textContent = selectedTable ? `表数据 · ${selectedTable}` : '表数据';
+    el('db2-tab-schema').textContent = selectedTable ? `表结构 · ${selectedTable}` : '表结构';
+  }
+
+  function switchTab(tab) {
+    activeTab = tab;
+    dialog.querySelectorAll('.db2-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    ['data', 'schema', 'sql', 'audit'].forEach(k => el('db2-pane-' + k).classList.toggle('hidden', k !== tab));
+    el('db2-toggle-side').classList.toggle('hidden', tab !== 'sql');
+    if (tab === 'audit') void loadAudit();
+    if (tab === 'data' && selectedTable && !lastGridData) void run(viewData);
+    if (tab === 'schema' && selectedTable) void run(viewSchema);
+  }
+
+  async function loadCatalog(version) {
+    const id = el('db-list').value;
+    el('db-table-list').replaceChildren();
+    if (!id) { el('db2-tree-title').textContent = '表与视图'; return; }
+    if (connectionStates[id] === false) {
+      el('db-table-list').innerHTML = '<div class="db2-side-empty">已断开，点击右上角「点击连接」</div>';
+      return;
+    }
+    await request({ action: 'connect', id }, version);
+    connectionStates[id] = true;
+    renderConnections();
+    const data = await request({ action: 'catalog', id, page: tablePage, search }, version);
+    hasTables = !!data.has_more;
+    el('db2-tree-title').textContent = `表与视图 (${data.items.length}${hasTables ? '+' : ''})`;
+    for (const item of data.items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'db2-table-item' + (selectedTable === item.name ? ' active' : '');
+      btn.title = item.comment || item.name;
+      const rowsTxt = fmtRows(item.rows);
+      btn.innerHTML = `<span class="db2-ti-name">${escHtml(item.name)}</span>${rowsTxt ? `<span class="db2-ti-rows">${rowsTxt}</span>` : ''}`;
+      btn.onclick = () => {
+        selectedTable = item.name;
+        rowPage = 0;
+        lastGridData = null;
+        el('db2-where').value = '';
+        syncTabLabels();
+        for (const n of el('db-table-list').children) n.classList.toggle('active', n === btn);
+        if (activeTab === 'schema') void run(viewSchema);
+        else { switchTab('data'); void run(viewData); }
+      };
+      el('db-table-list').append(btn);
+    }
+    if (!data.items.length) el('db-table-list').innerHTML = '<div class="db2-side-empty">没有匹配的表</div>';
+    el('db-table-page').textContent = `第 ${tablePage + 1} 页`;
+    el('db-table-prev').disabled = !tablePage;
+    el('db-table-next').disabled = !hasTables;
+  }
+
+  async function viewData(version) {
+    if (!selectedTable) { renderGrid(el('db-result'), null); setStatus('点击左侧任意表查看数据'); return; }
+    const where = el('db2-where').value.trim();
+    const data = await request({ action: 'rows', table: selectedTable, page: rowPage, where }, version);
+    lastGridData = data;
+    hasRows = !!data.has_more;
+    renderGrid(el('db-result'), data, { selectable: true, rowOffset: rowPage * 100 });
+    setStatus(`${selectedTable} · 本页 ${data.rows.length} 行 · ${data.columns.length} 列` + (where ? ` · WHERE ${where}` : '') + '（双击单元格可查看/安全修改）');
+    el('db-row-page').textContent = `第 ${rowPage + 1} 页 · 每页 100 行`;
+    el('db-row-prev').disabled = !rowPage;
+    el('db-row-next').disabled = !hasRows;
+  }
+
+  async function viewSchema(version) {
+    if (!selectedTable) {
+      el('db2-schema-title').textContent = '未选择表';
+      renderGrid(el('db2-schema-grid'), null);
+      el('db2-ddl-text').textContent = '';
+      return;
+    }
+    el('db2-schema-title').textContent = selectedTable;
+    const [schema, ddl] = await Promise.all([
+      request({ action: 'schema', table: selectedTable }, version),
+      request({ action: 'ddl', table: selectedTable }, version).catch(() => ({ ddl: '' })),
+    ]);
+    renderGrid(el('db2-schema-grid'), schema);
+    lastDdl = ddl.ddl || '';
+    el('db2-ddl-text').textContent = lastDdl || '（该连接未返回 DDL）';
+  }
+
+  // ---------- 常用 SQL & 历史查询 & Agent 审计 ----------
+  async function loadSnippets(version) {
+    if (!el('db-list').value) { snippets = []; renderSqlSide(); return; }
+    const data = await request({ action: 'snippets' }, version);
+    snippets = data.items || [];
+    renderSqlSide();
+  }
+
+  async function loadHistory(version) {
+    const data = await api('/api/databases', {
+      method: 'POST',
+      body: JSON.stringify({ global: true, action: 'history', source: 'user', limit: 100 }),
+    });
+    if (version !== undefined && !valid(version)) return;
+    userHistory = data.items || [];
+    renderSqlSide();
+  }
+
+  async function loadAudit() {
+    try {
+      const data = await api('/api/databases', {
+        method: 'POST',
+        body: JSON.stringify({ global: true, action: 'history', source: 'agent', limit: 100 }),
+      });
+      agentAudits = data.items || [];
+      renderAudit();
+    } catch {}
+  }
+
+  function renderSqlSide() {
+    const q = (el('db2-side-search').value || '').trim().toLowerCase();
+    el('db2-sn-count').textContent = snippets.length;
+    el('db2-hi-count').textContent = userHistory.length;
+    el('db2-new-snippet').classList.toggle('hidden', sqlSubTab !== 'snippets');
+    el('db2-clear-history').classList.toggle('hidden', sqlSubTab !== 'history');
+
+    const box = el('db2-side-list');
+    box.replaceChildren();
+
+    if (sqlSubTab === 'snippets') {
+      const list = snippets.filter(s => !q || (s.name || '').toLowerCase().includes(q) || (s.tag || '').toLowerCase().includes(q) || (s.sql || '').toLowerCase().includes(q));
+      if (!list.length) {
+        box.innerHTML = '<div class="db2-side-empty">暂无常用 SQL，点击「＋ 添加」或「★ 存为常用」</div>';
+        return;
+      }
+      for (const s of list) {
+        const card = document.createElement('div');
+        card.className = 'db2-sn-card';
+        card.innerHTML = `
+          <div class="db2-sn-head">
+            <strong title="${escHtml(s.name)}">${escHtml(s.name)}</strong>
+            <span class="db2-sn-meta">${s.tag ? `<em class="db2-tag">${escHtml(s.tag)}</em>` : ''}${s.scope === 'global' ? '全局' : '本库'}</span>
+          </div>
+          <pre class="db2-sn-sql">${escHtml(s.sql)}</pre>
+          <div class="db2-sn-acts">
+            <div><button type="button" class="act-fill">填入</button><button type="button" class="act-run primary">▶ 运行</button></div>
+            <div><button type="button" class="act-edit">编辑</button><button type="button" class="act-del danger">删除</button></div>
+          </div>`;
+        card.querySelector('.act-fill').onclick = () => { el('db-sql').value = s.sql; saveSqlDraft(); el('db-sql').focus(); };
+        card.querySelector('.act-run').onclick = () => { el('db-sql').value = s.sql; saveSqlDraft(); el('db-run').click(); };
+        card.querySelector('.act-edit').onclick = () => openSnippetModal(s);
+        card.querySelector('.act-del').onclick = () => void run(async v => {
+          await request({ action: 'snippet_remove', snippet_id: s.id }, v);
+          await loadSnippets(v);
+        }, setSqlStatus);
+        box.append(card);
+      }
+    } else {
+      const list = userHistory.filter(h => !q || (h.sql || '').toLowerCase().includes(q) || (h.conn_name || '').toLowerCase().includes(q));
+      if (!list.length) {
+        box.innerHTML = '<div class="db2-side-empty">暂无历史查询记录</div>';
+        return;
+      }
+      for (const h of list) {
+        const card = document.createElement('div');
+        card.className = 'db2-sn-card';
+        const env = h.env || 'dev';
+        const okTxt = h.status === 'ok'
+          ? `<span class="db2-ok">✓ ${h.elapsed_ms || 0}ms · ${h.affected_rows !== null && h.affected_rows !== undefined ? '影响 ' + h.affected_rows + ' 行' : (h.rows || 0) + ' 行'}</span>`
+          : `<span class="db2-err">✕ ${escHtml(h.error || '执行失败')}</span>`;
+        card.innerHTML = `
+          <div class="db2-sn-head">
+            <span class="db2-hi-conn"><span class="db2-mini-badge env-${env}">${env.toUpperCase()}</span>${escHtml(h.conn_name || '')}</span>
+            <span class="db2-sn-meta">${fmtTime(h.ts)}</span>
+          </div>
+          <pre class="db2-sn-sql">${escHtml(h.sql)}</pre>
+          <div class="db2-sn-acts">
+            ${okTxt}
+            <div><button type="button" class="act-fill">填入</button><button type="button" class="act-star">★ 收藏</button></div>
+          </div>`;
+        card.querySelector('.act-fill').onclick = () => { el('db-sql').value = h.sql; saveSqlDraft(); el('db-sql').focus(); };
+        card.querySelector('.act-star').onclick = () => openSnippetModal({ sql: h.sql });
+        box.append(card);
+      }
+    }
+  }
+
+  function renderAudit() {
+    el('db2-audit-badge').textContent = agentAudits.length;
+    const f = el('db2-audit-filter').value;
+    const list = agentAudits.filter(a => f === 'all' || a.status === f);
+    const box = el('db2-audit-list');
+    box.replaceChildren();
+    if (!list.length) {
+      box.innerHTML = '<div class="db2-empty">暂无 Agent 数据库查询记录（在对话中让 Agent 查库后会自动记录在此）</div>';
+      return;
+    }
+    for (const a of list) {
+      const card = document.createElement('div');
+      card.className = 'db2-audit-card';
+      const stCls = a.status === 'ok' ? 'ok' : a.status === 'blocked' ? 'blocked' : 'error';
+      const stTxt = a.status === 'ok' ? '已执行' : a.status === 'blocked' ? '已拦截' : '失败';
+      const stat = a.status === 'ok'
+        ? `${a.elapsed_ms || 0}ms · ${a.affected_rows !== null && a.affected_rows !== undefined ? '影响 ' + a.affected_rows + ' 行' : (a.rows || 0) + ' 行'}`
+        : (a.error || '');
+      card.innerHTML = `
+        <div class="db2-audit-head">
+          <div class="db2-audit-meta">
+            <span class="db2-st-badge ${stCls}">${stTxt}</span>
+            <span class="db2-mini-badge env-${a.env || 'dev'}">${(a.env || 'dev').toUpperCase()}</span>
+            <strong>${escHtml(a.conn_name || '')}</strong>
+            <span class="db2-muted">${fmtTime(a.ts)} · ${escHtml(stat)}</span>
+          </div>
+          <div class="db2-foot-acts">
+            <button type="button" class="db2-btn act-open">在 SQL 控制台打开</button>
+            <button type="button" class="db2-btn act-star">★ 存为常用</button>
+          </div>
+        </div>
+        <pre class="db2-audit-sql">${escHtml(a.sql)}</pre>`;
+      card.querySelector('.act-open').onclick = () => {
+        if (a.conn_id && connections.some(x => x.id === a.conn_id) && el('db-list').value !== a.conn_id) {
+          el('db-list').value = a.conn_id;
+          el('db-list').dispatchEvent(new Event('change'));
+        }
+        el('db-sql').value = a.sql;
+        saveSqlDraft();
+        switchTab('sql');
+      };
+      card.querySelector('.act-star').onclick = () => openSnippetModal({ tag: 'Agent', sql: a.sql });
+      box.append(card);
+    }
+  }
+
+  // ---------- 弹窗操作 ----------
+  function setConnKind() {
+    const k = cmEl('[name=kind]').value;
+    cmEl('#db-sqlite').hidden = k !== 'sqlite';
+    cmEl('#db-mysql').hidden = k !== 'mysql';
+  }
+  function openConnModal(item) {
+    const form = cmEl('#db-connect');
+    form.reset();
+    cmEl('#db2-cm-status').textContent = '';
+    if (item) {
+      cmEl('#db2-cm-title').textContent = '编辑数据库连接';
+      for (const f of ['id', 'name', 'kind', 'env', 'agent_policy', 'aliases', 'path', 'host', 'port', 'database', 'user']) {
+        const inp = cmEl('[name=' + f + ']');
+        if (inp) inp.value = item[f] ?? (f === 'port' ? '3306' : '');
+      }
+      cmEl('[name=password]').value = '';
+      cmEl('#db-test').hidden = false;
+      cmEl('#db-remove').hidden = false;
+    } else {
+      cmEl('#db2-cm-title').textContent = '新建数据库连接';
+      cmEl('[name=id]').value = '';
+      cmEl('[name=env]').value = 'dev';
+      cmEl('[name=agent_policy]').value = 'rw_confirm';
+      cmEl('#db-test').hidden = true;
+      cmEl('#db-remove').hidden = true;
+    }
+    setConnKind();
+    connModal.showModal();
+  }
+  function openSnippetModal(sn) {
+    const form = smEl('#db2-snippet-form');
+    form.reset();
+    smEl('#db2-sm-title').textContent = sn?.id ? '编辑常用 SQL' : '保存常用 SQL';
+    smEl('[name=snippet_id]').value = sn?.id || '';
+    smEl('[name=name]').value = sn?.name || '';
+    smEl('[name=tag]').value = sn?.tag || '';
+    smEl('[name=scope]').value = sn?.scope || 'current';
+    smEl('[name=sql]').value = sn?.sql ?? el('db-sql').value;
+    snippetModal.showModal();
+    smEl('[name=name]').focus();
+  }
+
+  // ---------- 加载与状态同步 ----------
+  const draftKey = () => context ? 'database-sql-connection-' + (typeof who !== 'undefined' ? who : 'u') + '-' + el('db-list').value : null;
+  function saveSqlDraft() {
+    const k = draftKey();
+    if (!k) return;
+    try { localStorage.setItem(k, JSON.stringify({ sql: el('db-sql').value, connection: el('db-list').value })); } catch {}
+  }
+  function restoreSqlDraft() {
+    el('db-sql').value = '';
+    try {
+      const d = JSON.parse(localStorage.getItem(draftKey()) || 'null');
+      if (d?.sql) el('db-sql').value = d.sql;
+    } catch {}
+    try { localStorage.setItem('database-last-' + (typeof who !== 'undefined' ? who : 'u'), el('db-list').value); } catch {}
+  }
+
+  async function refreshStatuses() {
+    if (!valid()) return;
+    const stamp = statusRevision;
+    try {
+      const r = await request({ action: 'status' });
+      if (!valid() || stamp !== statusRevision) return;
+      for (const item of connections) connectionStates[item.id] = r.statuses?.[item.id]?.connected === true;
+      renderConnections();
+    } catch {}
+  }
+
+  async function loadAll(version, selectedId) {
+    const data = await api('/api/databases?global=1');
+    if (!valid(version)) return;
+    connections = data.connections || [];
+    const sel = el('db-list');
+    sel.replaceChildren();
+    for (const item of connections) {
+      const opt = document.createElement('option');
+      opt.value = item.id; opt.textContent = item.name;
+      sel.append(opt);
+    }
+    const pref = selectedId || preferredConnection;
+    if (pref && connections.some(x => x.id === pref)) sel.value = pref;
+    preferredConnection = sel.value;
+    selectedTable = null; tablePage = 0; rowPage = 0; search = ''; lastGridData = null;
+    el('db-search').value = '';
+    syncTabLabels();
+    restoreSqlDraft();
+    renderConnections();
+    await Promise.all([loadHistory(version), loadAudit()]);
+    if (connections.length) {
+      await Promise.all([loadSnippets(version), loadCatalog(version)]);
+      setSqlStatus('按 ⌘+Enter 或点击「运行」执行查询');
+    } else {
+      snippets = []; renderSqlSide();
+      el('db-table-list').innerHTML = '<div class="db2-side-empty">请先新建数据库连接</div>';
+      setSqlStatus('请先点击左侧「＋ 新建」添加数据库连接');
+    }
+    void refreshStatuses();
+  }
+
+  function open() {
+    generation++; statusRevision++; connectionStates = {};
+    context = { key: key(), workspace: 'global' };
+    try { preferredConnection = localStorage.getItem('database-last-' + (typeof who !== 'undefined' ? who : 'u')); } catch {}
+    sqlCatalog.clear(); sqlColumnCache.clear(); sqlColumnPending.clear();
+    switchTab('sql');
+    if (!dialog.open) dialog.showModal();
+    void run(v => loadAll(v), setSqlStatus);
+  }
+
+  // ---------- SQL 自动补全（复用 SqlCompletionUI） ----------
+  const sqlCatalog = new Map(), sqlColumnCache = new Map(), sqlColumnPending = new Map();
+  const pendingTables = Object.freeze([]);
+  function sqlTables(cid) {
+    if (!cid) return [];
+    if (sqlCatalog.has(cid)) return sqlCatalog.get(cid) || [];
+    sqlCatalog.set(cid, pendingTables);
+    const names = []; let page = 0;
+    const next = () => request({ action: 'catalog', id: cid, page, search: '' }, generation).then(d => {
+      for (const it of d.items) if (!names.includes(it.name)) names.push(it.name);
+      if (d.has_more && ++page < 3) return next();
+    });
+    next().then(() => { sqlCatalog.set(cid, names); el('db-sql').dispatchEvent(new Event('sql-context')); })
+      .catch(() => sqlCatalog.set(cid, []));
+    return [];
+  }
+  function sqlColumns(cid, table) {
+    if (!cid || !table) return [];
+    const k = cid + '\u0000' + table;
+    if (sqlColumnCache.has(k)) return sqlColumnCache.get(k);
+    if (!sqlColumnPending.has(k)) {
+      sqlColumnPending.set(k, true);
+      request({ action: 'columns', id: cid, table }, generation)
+        .then(d => sqlColumnCache.set(k, d.columns || []))
+        .catch(() => {}).finally(() => sqlColumnPending.delete(k));
+    }
+    return [];
+  }
+  function sqlCompletionContext() {
+    const cid = el('db-list').value;
+    const before = typeof SqlCompletion !== 'undefined' ? SqlCompletion.strip(el('db-sql').value.slice(0, el('db-sql').selectionStart)) : '';
+    const match = [...before.matchAll(/(?:from|join|update|into)\s+[`"]?([\p{L}\p{N}_.$]+)/giu)].pop();
+    const table = match ? match[1].replace(/^[`"]|[`"]$/g, '') : '';
+    const tables = sqlTables(cid);
+    const columns = sqlColumns(cid, table);
+    const pending = Boolean(cid) && (tables === pendingTables || (table && !sqlColumnCache.has(cid + '\u0000' + table)));
+    return { columns, tables: pending ? [] : tables, notReady: pending };
+  }
+  if (window.SqlCompletionUI) SqlCompletionUI.attach(el('db-sql'), { getContext: sqlCompletionContext });
+  window.__dbSqlHints = sqlCompletionContext;
+
+  // ---------- 发给 Agent 分析 ----------
+  function sendToAgent(promptText) {
+    const inp = document.getElementById('input');
+    if (!inp) return;
+    inp.value = inp.value ? (inp.value.trimEnd() + '\n' + promptText) : promptText;
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    dialog.close();
+    inp.focus();
+    if (typeof toast === 'function') toast('已填入对话框，按 Enter 发送给 Agent');
+  }
+
+  // ---------- 事件绑定 ----------
+  chip.onclick = open;
+  window.DatabaseWorkbench = { projectPickerClosed() {}, projectChanged() {}, open };
+  el('db-close').onclick = () => dialog.close();
+  dialog.addEventListener('close', () => { resetCell(); generation++; context = null; clearTimeout(searchTimer); });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !dialog.open) return;
+    const top = [inspector, connModal, snippetModal].find(d => d.open);
+    if (!top) return;
+    e.preventDefault(); e.stopPropagation(); top.close();
+  }, true);
+
+  dialog.querySelectorAll('.db2-tab').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+  dialog.querySelectorAll('.db2-seg-btn').forEach(b => b.addEventListener('click', () => {
+    sqlSubTab = b.dataset.sub;
+    dialog.querySelectorAll('.db2-seg-btn').forEach(x => x.classList.toggle('active', x.dataset.sub === sqlSubTab));
+    renderSqlSide();
+  }));
+  el('db2-toggle-side').onclick = () => el('db2-sql-side').classList.toggle('hidden');
+  el('db2-side-search').oninput = renderSqlSide;
+
+  el('db-list').onchange = () => {
+    if (executing) return;
+    statusRevision++;
+    preferredConnection = el('db-list').value;
+    sqlCatalog.clear(); sqlColumnCache.clear(); sqlColumnPending.clear();
+    selectedTable = null; tablePage = 0; rowPage = 0; lastGridData = null; search = '';
+    el('db-search').value = '';
+    syncTabLabels();
+    restoreSqlDraft();
+    renderConnections();
+    void run(async v => { await Promise.all([loadSnippets(v), loadCatalog(v)]); }, setSqlStatus);
+  };
+
+  el('db2-policy-btn').onclick = () => {
+    const c = activeConn();
+    if (!c) return;
+    const order = ['ro', 'rw_confirm', 'deny'];
+    const next = order[(order.indexOf(c.agent_policy || 'rw_confirm') + 1) % order.length];
+    void run(async v => {
+      await request({ action: 'set_policy', id: c.id, agent_policy: next }, v);
+      c.agent_policy = next;
+      renderConnections();
+      if (typeof toast === 'function') toast(`已切换「${c.name}」为 ${policyLabel(next)}`);
+    }, setSqlStatus);
+  };
+
+  el('db2-power-btn').onclick = () => {
+    const c = activeConn();
+    if (!c || executing) return;
+    statusRevision++;
+    void run(async v => {
+      const connected = connectionStates[c.id] === true;
+      const r = await request({ action: connected ? 'disconnect' : 'connect', id: c.id }, v);
+      connectionStates[c.id] = r.connected === true;
+      renderConnections();
+      if (r.connected) await loadCatalog(v);
+      else el('db-table-list').innerHTML = '<div class="db2-side-empty">已断开，点击右上角重连</div>';
+    }, setSqlStatus);
+  };
+
+  el('db2-add-conn').onclick = () => openConnModal(null);
+  el('db2-conn-settings').onclick = () => { const c = activeConn(); if (c) openConnModal(c); };
+  cmEl('#db2-cm-close').onclick = () => connModal.close();
+  cmEl('#db2-cm-cancel').onclick = () => connModal.close();
+  cmEl('[name=kind]').onchange = setConnKind;
+  cmEl('[name=env]').onchange = () => {
+    if (!cmEl('[name=id]').value && cmEl('[name=env]').value === 'prod') cmEl('[name=agent_policy]').value = 'ro';
+  };
+  cmEl('#db-connect').onsubmit = async e => {
+    e.preventDefault();
+    if (saving) return;
+    saving = true;
+    const body = Object.fromEntries(new FormData(e.target));
+    try {
+      await run(async v => {
+        const saved = await request({ action: 'save', ...body }, v);
+        connModal.close();
+        await loadAll(v, saved.id);
+        if (typeof toast === 'function') toast('数据库连接已保存');
+      }, (msg, err) => { cmEl('#db2-cm-status').textContent = msg; cmEl('#db2-cm-status').dataset.tone = err ? 'error' : ''; });
+    } finally { saving = false; }
+  };
+  cmEl('#db-test').onclick = () => void run(async v => {
+    await request({ action: 'test', id: cmEl('[name=id]').value }, v);
+    cmEl('#db2-cm-status').textContent = '✓ 连接测试成功，只读查询可用';
+    cmEl('#db2-cm-status').dataset.tone = '';
+  }, (msg, err) => { cmEl('#db2-cm-status').textContent = msg; cmEl('#db2-cm-status').dataset.tone = err ? 'error' : ''; });
+  cmEl('#db-remove').onclick = () => {
+    if (!confirm('仅删除保存的连接配置，实际数据库和数据不会被删除。继续吗？')) return;
+    const id = cmEl('[name=id]').value;
+    void run(async v => {
+      await request({ action: 'remove', id }, v);
+      connModal.close();
+      await loadAll(v);
+    }, setSqlStatus);
+  };
+
+  // 常用 SQL 弹窗
+  el('db2-save-snippet-btn').onclick = () => openSnippetModal({ sql: el('db-sql').value });
+  el('db2-new-snippet').onclick = () => openSnippetModal({ sql: '' });
+  smEl('#db2-sm-close').onclick = () => snippetModal.close();
+  smEl('#db2-sm-cancel').onclick = () => snippetModal.close();
+  smEl('#db2-snippet-form').onsubmit = e => {
+    e.preventDefault();
+    const body = Object.fromEntries(new FormData(e.target));
+    void run(async v => {
+      await request({ action: 'snippet_save', ...body }, v);
+      snippetModal.close();
+      sqlSubTab = 'snippets';
+      dialog.querySelectorAll('.db2-seg-btn').forEach(x => x.classList.toggle('active', x.dataset.sub === 'snippets'));
+      await loadSnippets(v);
+      if (typeof toast === 'function') toast('常用 SQL 已保存');
+    }, setSqlStatus);
+  };
+  el('db2-clear-history').onclick = () => {
+    if (!confirm('确认清空个人 SQL 查询历史？')) return;
+    void run(async v => {
+      await api('/api/databases', { method: 'POST', body: JSON.stringify({ global: true, action: 'history_clear', source: 'user' }) });
+      await loadHistory(v);
+    }, setSqlStatus);
+  };
+
+  // 表浏览与搜索
+  el('db2-refresh-tables').onclick = () => { tablePage = 0; void run(loadCatalog); };
+  el('db-search').oninput = () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { search = el('db-search').value; tablePage = 0; void run(loadCatalog); }, 220);
+  };
+  el('db-table-prev').onclick = () => { if (tablePage) { tablePage--; void run(loadCatalog); } };
+  el('db-table-next').onclick = () => { if (hasTables) { tablePage++; void run(loadCatalog); } };
+  el('db2-where-run').onclick = () => { rowPage = 0; void run(viewData); };
+  el('db2-where').addEventListener('keydown', e => { if (e.key === 'Enter') { rowPage = 0; void run(viewData); } });
+  el('db2-where-reset').onclick = () => { el('db2-where').value = ''; rowPage = 0; void run(viewData); };
+  el('db-row-prev').onclick = () => { if (rowPage) { rowPage--; void run(viewData); } };
+  el('db-row-next').onclick = () => { if (hasRows) { rowPage++; void run(viewData); } };
+  el('db-wrap').onclick = () => {
+    const w = el('db-wrap').getAttribute('aria-pressed') !== 'true';
+    el('db-wrap').setAttribute('aria-pressed', String(w));
+    el('db-result').classList.toggle('db-wrap-values', w);
+  };
+  el('db-cell-open').onclick = () => { void inspectCell(); el('db-cell-open').blur(); };
+  el('db2-copy-ddl').onclick = async () => { if (lastDdl) { await copyText(lastDdl); if (typeof toast === 'function') toast('已复制 DDL'); } };
+  el('db2-export-csv').onclick = () => {
+    if (!lastGridData?.columns?.length) return;
+    const csv = [lastGridData.columns, ...(lastGridData.rows || [])]
+      .map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = (selectedTable || 'query') + '.csv';
+    a.click();
+  };
+  el('db2-ask-table').onclick = () => {
+    const c = activeConn();
+    if (!c || !selectedTable) return;
+    sendToAgent(`请帮我分析数据库「${c.name}」中的表 \`${selectedTable}\` 的数据结构与最近记录，指出潜在异常。`);
+  };
+
+  // SQL 执行
+  el('db-sql').addEventListener('input', saveSqlDraft);
+  el('db-sql').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); el('db-run').click(); } });
+  el('db2-clear-sql').onclick = () => { el('db-sql').value = ''; saveSqlDraft(); el('db-sql').focus(); };
+  el('db-run').onclick = async () => {
+    if (executing) return;
+    const editor = el('db-sql');
+    const sql = editor.selectionEnd > editor.selectionStart ? editor.value.slice(editor.selectionStart, editor.selectionEnd) : editor.value;
+    if (!sql.trim()) { setSqlStatus('请先输入 SQL', true); return; }
+    executing = true; renderTopbar();
+    try {
+      await run(async v => {
+        statusRevision++;
+        const data = await request({ action: 'execute', sql }, v);
+        lastSqlData = data;
+        connectionStates[el('db-list').value] = data.connected === true;
+        renderConnections();
+        renderGrid(el('db2-sql-result'), data);
+        setSqlStatus(
+          data.affected_rows !== null && data.affected_rows !== undefined
+            ? `✓ 执行成功 · 影响 ${data.affected_rows} 行 · ${data.elapsed_ms || 0} ms`
+            : `✓ 返回 ${data.rows.length} 行 · ${data.columns.length} 列 · ${data.elapsed_ms || 0} ms` + (data.limited ? '（已达 200 行上限）' : '')
+        );
+        if (data.affected_rows !== null && data.affected_rows !== undefined) await loadCatalog(v);
+        await loadHistory(v);
+      }, setSqlStatus);
+    } finally { executing = false; renderTopbar(); void loadHistory(); }
+  };
+  el('db2-copy-json').onclick = async () => {
+    if (!lastSqlData?.columns?.length) return;
+    const objs = (lastSqlData.rows || []).map(r => Object.fromEntries(lastSqlData.columns.map((c, i) => [c, r[i]])));
+    await copyText(JSON.stringify(objs, null, 2));
+    if (typeof toast === 'function') toast('已复制 JSON 结果');
+  };
+  el('db2-send-res-agent').onclick = () => {
+    const c = activeConn();
+    const sql = el('db-sql').value.trim();
+    if (!c || !sql) return;
+    sendToAgent(`请帮我分析在数据库「${c.name}」上执行这条 SQL 的结果并给出建议：\n\`\`\`sql\n${sql}\n\`\`\``);
+  };
+  el('db2-audit-filter').onchange = renderAudit;
+  el('db2-audit-refresh').onclick = () => void loadAudit();
+
+  setInterval(() => { if (!document.hidden && dialog.open) void refreshStatuses(); }, 12000);
 })();

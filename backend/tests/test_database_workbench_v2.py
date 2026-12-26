@@ -1,0 +1,122 @@
+"""测试数据库工作台 2.0 后端能力：环境标签、全局库发现、Agent CRUD 与生产只读拦截、大库分表检索、历史与审计。"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from types import SimpleNamespace
+
+import database_tools
+import db
+from services import database_history as history, database_snippets as snippets, databases
+
+
+def _make_db(path):
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE orders(id INTEGER PRIMARY KEY, status TEXT, amount REAL)")
+    c.execute("INSERT INTO orders(status, amount) VALUES('paid', 100), ('failed', 299)")
+    c.commit()
+    c.close()
+
+
+def test_agent_sees_global_connections_by_name_or_alias_and_enforces_policy(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "app.db")
+    db.init_db()
+    uid = db.create_user("alice", "pw-123456")["id"]
+    db.create_session("s-no-ws", uid, "无工作区会话", workspace=None)
+
+    prod_file = tmp_path / "prod.db"
+    stg_file = tmp_path / "stg.db"
+    secret_file = tmp_path / "secret.db"
+    for f in (prod_file, stg_file, secret_file):
+        _make_db(f)
+
+    ws_global = str(tmp_path.resolve())
+    prod_id = databases.save(uid, ws_global, {
+        "name": "麦芽生产主库", "kind": "sqlite", "path": str(prod_file),
+        "env": "prod", "agent_policy": "ro", "aliases": "生产库, prod",
+    })
+    stg_id = databases.save(uid, ws_global, {
+        "name": "测试环境 SIT", "kind": "sqlite", "path": str(stg_file),
+        "env": "stg", "agent_policy": "rw_confirm", "aliases": "测试库, sit",
+    })
+    databases.save(uid, ws_global, {
+        "name": "财务私库", "kind": "sqlite", "path": str(secret_file),
+        "env": "prod", "agent_policy": "deny",
+    })
+
+    ctx = SimpleNamespace(session_id="s-no-ws", workspace=None)
+
+    # 1. Agent 能列出所有允许访问的库（含全局库），过滤掉 deny，不暴露密码
+    listed = json.loads(database_tools.database_connections(ctx))
+    assert listed["ok"] is True
+    assert listed["total"] == 2
+    names = {x["name"] for x in listed["result"]}
+    assert names == {"麦芽生产主库", "测试环境 SIT"}
+
+    # 2. 支持直接按别名「生产库」查只读数据
+    q_prod = json.loads(database_tools.database_query("生产库", "SELECT status, amount FROM orders WHERE status='failed'", ctx))
+    assert q_prod["ok"] is True
+    assert q_prod["result"]["rows"] == [["failed", 299.0]]
+
+    # 3. 生产只读库执行 DELETE 被硬拦截，并写入 Agent 审计日志
+    blocked = json.loads(database_tools.database_execute("生产库", "DELETE FROM orders", ctx))
+    assert blocked["ok"] is False
+    assert "只读" in blocked["error"]
+
+    # 4. 测试库支持完整增删改查（CRUD）
+    ins = json.loads(database_tools.database_execute("测试库", "INSERT INTO orders(status, amount) VALUES('pending', 50)", ctx))
+    assert ins["ok"] is True
+    assert ins["result"]["affected_rows"] == 1
+    upd = json.loads(database_tools.database_execute(stg_id, "UPDATE orders SET status='paid' WHERE status='pending'", ctx))
+    assert upd["ok"] is True
+
+    # 5. Agent 查询审计自动记录了只读查询、拦截与写入
+    audits = history.list_history(uid, source="agent")
+    assert len(audits) >= 4
+    assert any(a["status"] == "blocked" and a["conn_id"] == prod_id for a in audits)
+    assert any(a["status"] == "ok" and "INSERT" in a["sql"] for a in audits)
+
+
+def test_schema_table_ddl_where_filter_and_large_db_search(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "app.db")
+    db.init_db()
+    uid = db.create_user("bob", "pw-123456")["id"]
+    db.create_session("s-big", uid, "大库测试", workspace=None)
+
+    big_db = tmp_path / "big.db"
+    c = sqlite3.connect(big_db)
+    for i in range(35):
+        c.execute(f"CREATE TABLE tbl_{i:02d}(id INTEGER PRIMARY KEY, note TEXT)")
+    c.execute("INSERT INTO tbl_01(note) VALUES('alpha'), ('beta')")
+    c.commit()
+    c.close()
+
+    cid = databases.save(uid, str(tmp_path.resolve()), {"name": "大库", "kind": "sqlite", "path": str(big_db)})
+    ctx = SimpleNamespace(session_id="s-big", workspace=None)
+
+    # 超过 30 张表时自动切轻量目录摘要，不撑爆上下文
+    summary = json.loads(database_tools.database_schema(cid, ctx=ctx))
+    assert summary["ok"] is True
+    assert summary["result"]["mode"] == "catalog_summary"
+    assert len(summary["result"]["items"]) == 35
+
+    # 按 search 过滤
+    filtered = json.loads(database_tools.database_schema(cid, search="tbl_01", ctx=ctx))
+    assert filtered["ok"] is True
+    assert [x["name"] for x in filtered["result"]["items"]] == ["tbl_01"]
+
+    # 按 table 查单表字段 + DDL
+    detail = json.loads(database_tools.database_schema(cid, table="tbl_01", ctx=ctx))
+    assert detail["ok"] is True
+    assert "CREATE TABLE tbl_01" in detail["result"]["ddl"]
+
+    # 表数据 WHERE 快捷筛选
+    rows = databases.table_rows(uid, str(tmp_path.resolve()), cid, "tbl_01", where="note = 'beta'")
+    assert rows["rows"] == [[2, "beta"]]
+
+    # 全局常用 SQL 与单连接常用 SQL 共存
+    snippets.save(uid, str(tmp_path.resolve()), {"name": "全局巡检", "sql": "SELECT 1", "tag": "巡检", "scope": "global"}, cid)
+    snippets.save(uid, str(tmp_path.resolve()), {"name": "本库查询", "sql": "SELECT 2", "tag": "排查", "scope": "current"}, cid)
+    sn_list = snippets.list_snippets(uid, str(tmp_path.resolve()), cid)
+    assert {s["name"] for s in sn_list} == {"全局巡检", "本库查询"}
