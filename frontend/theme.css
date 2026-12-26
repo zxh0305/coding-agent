@@ -2793,7 +2793,8 @@ main.has-composer-dock:has(#edit-banner:not(.hidden)):has(#attach-tray:not(.hidd
 }
 .float-twin-slot.is-left-anchor { align-items: flex-start; }
 .float-twin-slot.hidden { display: none; }
-.float-twin-slot.is-dragging { transform: scale(1.015); z-index: 46; }
+.float-twin-slot.is-dragging { z-index: 46; transition: none; }
+.float-twin-slot.is-dragging .float-twin-pill { transform: none; transition: none; }
 #evolution-slot.float-twin-slot { top: 100px; }
 
 .float-twin-pill {
@@ -2815,7 +2816,7 @@ main.has-composer-dock:has(#edit-banner:not(.hidden)):has(#attach-tray:not(.hidd
   transition: border-color 160ms ease, transform 120ms ease, box-shadow 180ms ease;
 }
 .float-twin-pill:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line-2)); }
-.float-twin-pill:active { cursor: grabbing; transform: scale(0.97); }
+.float-twin-pill:active { cursor: grabbing; }
 .float-twin-pill.hidden { display: none; }
 .float-twin-pill.is-drift { border-color: rgba(245, 158, 11, 0.55); }
 

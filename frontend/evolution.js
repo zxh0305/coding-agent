@@ -87,6 +87,7 @@
   var pickerBoxEl = null;
   var pickerBannerEl = null;
   var savedPos = null;
+  var slotDragging = false;
   var suppressClickUntil = 0;
   var picking = false;
 
@@ -293,6 +294,7 @@
         if (!moved) {
           if (Math.hypot(dx, dy) < 5) return;
           moved = true;
+          slotDragging = true;
           slotEl.classList.add("is-dragging");
         }
         ev.preventDefault();
@@ -303,6 +305,7 @@
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
+        slotDragging = false;
         slotEl.classList.remove("is-dragging");
         if (moved && lastPos) {
           if (isPill) suppressClickUntil = Date.now() + 220;
@@ -765,7 +768,8 @@
 
     if (typeof ResizeObserver !== "undefined") {
       new ResizeObserver(function () {
-        if (savedPos) applySlotPos(main, savedPos);
+        // 拖拽中不要回写旧位置，否则每帧会被拉回 savedPos 造成跳动
+        if (savedPos && !slotDragging) applySlotPos(main, savedPos);
       }).observe(main);
     }
     if (savedPos) applySlotPos(main, savedPos);
