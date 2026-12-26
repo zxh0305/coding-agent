@@ -16,6 +16,36 @@ _LINE_COMMENT_RE = re.compile(r"^\s*--\s*(.+)")
 _BLOCK_COMMENT_RE = re.compile(r"^\s*/\*\s*([\s\S]*?)\s*\*/")
 _TABLE_REF_RE = re.compile(r"\b(?:from|join|into|update|table)\s+[`\"']?([a-zA-Z0-9_$.]+)[`\"']?", re.I)
 
+_WORD_ZH = {
+    "user": "用户", "users": "用户", "account": "账号", "accounts": "账号",
+    "session": "会话", "sessions": "会话", "chat": "对话", "chats": "对话",
+    "message": "消息", "messages": "消息", "msg": "消息",
+    "usage": "用量", "token": "令牌", "tokens": "令牌", "auth": "认证",
+    "provider": "供应商", "providers": "供应商", "model": "模型", "models": "模型",
+    "order": "订单", "orders": "订单", "product": "商品", "products": "商品",
+    "task": "任务", "tasks": "任务", "job": "任务", "jobs": "任务",
+    "setting": "配置", "settings": "配置", "config": "配置", "configs": "配置",
+    "log": "日志", "logs": "日志", "audit": "审计", "trace": "轨迹", "traces": "轨迹",
+    "turn": "回合", "turns": "回合", "check": "检查", "checks": "检查",
+    "queue": "队列", "receipt": "回执", "receipts": "回执", "input": "输入", "inputs": "输入",
+    "role": "角色", "roles": "角色", "permission": "权限", "permissions": "权限",
+    "tenant": "租户", "tenants": "租户", "brand": "品牌", "brands": "品牌",
+    "file": "文件", "files": "文件", "doc": "文档", "docs": "文档", "document": "文档",
+    "report": "报表", "reports": "报表", "stat": "统计", "stats": "统计", "quota": "配额", "quotas": "配额",
+}
+
+
+def _humanize_table(name: str) -> str:
+    low = str(name or "").strip().lower()
+    if low in _WORD_ZH:
+        return _WORD_ZH[low]
+    parts = [p for p in re.split(r"[_\-\s]+", low) if p]
+    mapped = [_WORD_ZH[p] for p in parts if p in _WORD_ZH]
+    if mapped:
+        dedup = list(dict.fromkeys(mapped))
+        return "".join(dedup)
+    return name
+
 
 def summarize_sql(sql: str) -> str:
     """Derive a concise Chinese summary describing what a SQL statement queries or modifies."""
@@ -29,7 +59,6 @@ def summarize_sql(sql: str) -> str:
     if m and m.group(1).strip():
         return " ".join(m.group(1).split())[:80]
 
-    # Strip leading comments before inspecting SQL verb & tables
     body = re.sub(r"^\s*(?:--[^\n]*\n|/\*[\s\S]*?\*/\s*)+", "", raw).strip()
     upper = body.upper()
     tables: list[str] = []
@@ -37,29 +66,25 @@ def summarize_sql(sql: str) -> str:
         t = tm.group(1).split(".")[-1]
         if t and t.upper() not in ("SELECT", "WHERE", "SET", "VALUES", "LATERAL") and t not in tables:
             tables.append(t)
-    t_label = "、".join(tables[:2]) + (f" 等{len(tables)}表" if len(tables) > 2 else "")
+    zh_tables = list(dict.fromkeys(_humanize_table(t) for t in tables))
+    t_label = "与".join(zh_tables[:2]) + (f"等{len(zh_tables)}项" if len(zh_tables) > 2 else "")
 
     if upper.startswith(("SELECT", "WITH")):
         has_agg = bool(re.search(r"\b(COUNT|SUM|AVG|MAX|MIN)\s*\(", upper))
         has_group = "GROUP BY" in upper
-        if len(tables) >= 2:
-            return f"关联{'统计' if (has_agg or has_group) else '查询'} {t_label}"[:80]
-        if has_group:
-            return f"分组统计 {t_label or '数据'}"[:80]
-        if has_agg:
-            return f"统计 {t_label or '数据'}"[:80]
-        return f"查询 {t_label or '数据'}"[:80]
+        verb = "统计" if (has_agg or has_group) else "查询"
+        return f"{verb}{t_label or '数据'}信息"[:80]
     if upper.startswith("INSERT"):
-        return f"新增 {t_label or '数据'}"[:80]
+        return f"新增{t_label or '数据'}"[:80]
     if upper.startswith("UPDATE"):
-        return f"更新 {t_label or '数据'}"[:80]
+        return f"更新{t_label or '数据'}"[:80]
     if upper.startswith("DELETE"):
-        return f"删除 {t_label or '数据'}"[:80]
+        return f"删除{t_label or '数据'}"[:80]
     if upper.startswith(("CREATE", "ALTER", "DROP")):
-        return f"变更 {t_label or '表结构'}"[:80]
+        return f"变更{t_label or '表'}结构"[:80]
     if upper.startswith(("SHOW", "DESCRIBE", "DESC", "EXPLAIN", "PRAGMA")):
-        return f"查看 {t_label or '元数据'}"[:80]
-    return f"执行 {t_label or 'SQL'}"[:80]
+        return f"查看{t_label or '数据库'}结构"[:80]
+    return f"执行{t_label or ''} SQL"[:80]
 
 
 def _path() -> Path:
@@ -104,7 +129,8 @@ def record(
     session_id: str = "",
     title: str = "",
 ) -> dict:
-    clean_title = " ".join(str(title or "").split())[:80] or summarize_sql(sql)
+    explicit = " ".join(str(title or "").split())[:80]
+    clean_title = explicit or summarize_sql(sql)
     entry = {
         "id": uuid.uuid4().hex,
         "owner": uid,
@@ -112,6 +138,7 @@ def record(
         "conn_name": str(conn_name or "")[:100],
         "env": str(env or "dev"),
         "title": clean_title,
+        "title_source": "user" if explicit else "rule",
         "sql": str(sql or "")[:8000],
         "source": "agent" if source == "agent" else "user",
         "status": status if status in ("ok", "error", "blocked") else "ok",
@@ -158,6 +185,24 @@ def list_history(
             x = dict(x, title=summarize_sql(x.get("sql", "")))
         out.append(x)
     return out
+
+
+def update_title(entry_id: str, title: str, *, title_source: str = "ai") -> bool:
+    clean = " ".join(str(title or "").split())[:80]
+    if not entry_id or not clean:
+        return False
+    with _LOCK:
+        items = _read()
+        changed = False
+        for item in items:
+            if item.get("id") == entry_id:
+                item["title"] = clean
+                item["title_source"] = title_source
+                changed = True
+                break
+        if changed:
+            _write(items)
+        return changed
 
 
 def clear_history(uid: int, *, source: str = "user", conn_id: str | None = None) -> None:

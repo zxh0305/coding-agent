@@ -1,13 +1,17 @@
 """AI-assisted SQL generation for the Database Workbench using the active LLM."""
 from __future__ import annotations
 
+import os
 import re
+import threading
 
 import db
 from services import databases, model_resolve
 
 
 _FENCE_RE = re.compile(r"```(?:sql)?\s*([\s\S]*?)```", re.I)
+_ENRICH_LOCK = threading.Lock()
+_ENRICHING_IDS: set[str] = set()
 
 
 def _extract_sql(text: str) -> str:
@@ -204,3 +208,77 @@ def generate_sql(uid: int, workspace: str, conn_id: str, prompt: str, *, table: 
             errors.append(f"{pname}/{model}: {msg}")
 
     raise ValueError("所有可用模型均生成失败：" + "；".join(errors))
+
+
+def summarize_sql_title(sql: str) -> str:
+    """Ask an available global model to summarize a SQL query in 6-16 plain Chinese characters."""
+    text = str(sql or "").strip()
+    if not text:
+        return ""
+    candidates = _candidate_models(None)
+    if not candidates:
+        return ""
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "用 6 到 16 个中文字概括下面这条 SQL 是用来查什么或改什么的。"
+                "要求：直接说业务用途（如「查询可用模型列表」「统计用户 zxh 的任务与用量」「查询用户总数」），"
+                "不要出现英文表名、不要引号、不要句号、不要任何解释。"
+            ),
+        },
+        {"role": "user", "content": text[:1500]},
+    ]
+    for prov, model in candidates:
+        try:
+            client = model_resolve.create_client(
+                prov.get("api_format", "openai"),
+                api_key=prov.get("api_key", ""),
+                base_url=prov.get("base_url", ""),
+                model=model,
+                reasoning_replay=bool(prov.get("reasoning_replay")),
+            )
+            resp = client.chat(messages)
+            raw = _extract_response_content(resp).strip().splitlines()[0] if _extract_response_content(resp).strip() else ""
+            clean = raw.strip(" 「」『』\"'。，；：.,;:")[:40]
+            if clean:
+                return clean
+        except Exception:
+            continue
+    return ""
+
+
+def enrich_history_titles_async(entries: list[dict]) -> None:
+    """Background-enrich history entries lacking a natural Chinese title (deduplicated by SQL)."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    todo: list[tuple[str, str]] = []
+    with _ENRICH_LOCK:
+        for item in entries[:20]:
+            eid = str(item.get("id") or "")
+            if not eid or item.get("title_source") in ("user", "ai") or eid in _ENRICHING_IDS:
+                continue
+            sql = str(item.get("sql") or "").strip()
+            if not sql:
+                continue
+            _ENRICHING_IDS.add(eid)
+            todo.append((eid, sql))
+    if not todo:
+        return
+
+    def _worker() -> None:
+        from services import database_history as history
+        cache: dict[str, str] = {}
+        try:
+            for eid, sql in todo:
+                key = " ".join(sql.split())
+                if key not in cache:
+                    cache[key] = summarize_sql_title(sql)
+                if cache[key]:
+                    history.update_title(eid, cache[key], title_source="ai")
+        finally:
+            with _ENRICH_LOCK:
+                for eid, _ in todo:
+                    _ENRICHING_IDS.discard(eid)
+
+    threading.Thread(target=_worker, name="db-history-title", daemon=True).start()

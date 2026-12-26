@@ -24,7 +24,12 @@ class DatabaseRoutes:
             if self.command=='GET':return self._json({'workspace':workspace,'connections':databases.connections(uid,workspace)})
             action=body.get('action')
             from services import database_history as history, database_runtime as runtime, database_snippets as snippets
-            if action=='history':return self._json({'items':history.list_history(uid,source=body.get('source'),conn_id=body.get('conn_id'),limit=body.get('limit',100))})
+            if action=='history':
+                items=history.list_history(uid,source=body.get('source'),conn_id=body.get('conn_id'),limit=body.get('limit',100))
+                if body.get('source')=='user':
+                    from services import database_ai
+                    database_ai.enrich_history_titles_async(items)
+                return self._json({'items':items})
             if action=='history_clear':history.clear_history(uid,source=body.get('source','user'),conn_id=body.get('conn_id'));return self._json({'ok':True})
             if global_scope:
                 owned=databases.connections(uid,None)
@@ -48,13 +53,19 @@ class DatabaseRoutes:
                 sql_title=str(body.get('title') or '').strip()
                 try:
                     res=runtime.execute(uid,workspace,body.get('id'),body.get('sql'))
-                    history.record(uid,conn_meta['id'],conn_meta['name'],conn_meta['env'],body.get('sql',''),
+                    rec=history.record(uid,conn_meta['id'],conn_meta['name'],conn_meta['env'],body.get('sql',''),
                                    source='user',status='ok',elapsed_ms=res.get('elapsed_ms',0),
                                    rows=len(res.get('rows') or []),affected_rows=res.get('affected_rows'),title=sql_title)
+                    if not sql_title:
+                        from services import database_ai
+                        database_ai.enrich_history_titles_async([rec])
                     return self._json(res)
                 except ValueError as err:
-                    history.record(uid,conn_meta['id'],conn_meta['name'],conn_meta['env'],body.get('sql',''),
+                    rec=history.record(uid,conn_meta['id'],conn_meta['name'],conn_meta['env'],body.get('sql',''),
                                    source='user',status='error',error=str(err),title=sql_title)
+                    if not sql_title:
+                        from services import database_ai
+                        database_ai.enrich_history_titles_async([rec])
                     raise
             if action=='snippets':return self._json({'items':snippets.list_snippets(uid,workspace,body.get('id') if global_scope else None)})
             if action=='snippet_save':return self._json({'id':snippets.save(uid,workspace,body,body.get('id') if global_scope else None)})

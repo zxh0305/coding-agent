@@ -125,12 +125,12 @@ def test_schema_table_ddl_where_filter_and_large_db_search(tmp_path, monkeypatch
 def test_history_isolated_by_conn_id(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "agent.db")
     uid = 42
-    history.record(uid, "conn_a", "A库", "dev", "SELECT * FROM a_tbl", source="user")
-    history.record(uid, "conn_b", "B库", "stg", "SELECT * FROM b_tbl", source="user")
+    history.record(uid, "conn_a", "A库", "dev", "SELECT * FROM users", source="user")
+    history.record(uid, "conn_b", "B库", "stg", "SELECT * FROM orders", source="user")
 
     only_a = history.list_history(uid, source="user", conn_id="conn_a")
     assert len(only_a) == 1 and only_a[0]["conn_id"] == "conn_a"
-    assert only_a[0]["title"] == "查询 a_tbl"
+    assert only_a[0]["title"] == "查询用户信息"
 
     # 显式传入用途标题（如 AI 写 SQL 提示词）优先保留
     history.record(uid, "conn_a", "A库", "dev", "SELECT COUNT(*) FROM users", source="user", title="查一下总用户数")
