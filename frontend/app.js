@@ -6766,7 +6766,9 @@ function renderAttachList() {
       name.title = it.path;
       const meta = document.createElement("span");
       meta.className = "attach-meta";
-      meta.textContent = "文件夹";
+      const segs = (it.path || "").split(/[\\/]/).filter(Boolean);
+      const parentSeg = segs.length >= 2 ? segs[segs.length - 2] : "";
+      meta.textContent = parentSeg ? `文件夹 · ${parentSeg}` : "文件夹";
       li.append(name, meta);
       li.addEventListener("click", () => openFolderAttachment(it.path));
       list.appendChild(li);
@@ -6858,7 +6860,7 @@ async function openFolderAttachment(folderPath, relFile = "") {
         const row = document.createElement("button");
         row.type = "button";
         row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:7px;border:1px solid var(--line);background:var(--panel-c);color:var(--fg);cursor:pointer;text-align:left;font-size:12px;";
-        row.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(f.rel)}</span><span style="color:var(--fg-4);font-size:11px;flex:none;">${fmtBytes(f.bytes)}</span>`;
+        row.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.rel)}</span><span style="color:var(--fg-4);font-size:11px;flex:none;">${fmtBytes(f.bytes)}</span>`;
         row.onclick = () => openFolderAttachment(folderPath, f.rel);
         ul.appendChild(row);
       }
@@ -6867,7 +6869,7 @@ async function openFolderAttachment(folderPath, relFile = "") {
     view.innerHTML = "";
     view.appendChild(wrap);
   } catch (e) {
-    view.innerHTML = `<div class="attach-empty">无法查看文件夹：${escHtml(e.message || e)}</div>`;
+    view.innerHTML = `<div class="attach-empty">无法查看文件夹：${esc(e.message || String(e))}</div>`;
   }
 }
 

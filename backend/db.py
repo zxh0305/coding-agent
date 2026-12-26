@@ -1852,10 +1852,16 @@ def list_session_folder_attachments(sid: str) -> list[dict]:
         for txt in parts:
             for m in pat.finditer(txt):
                 folder_p = m.group(1).strip()
-                if not folder_p or folder_p in seen:
+                if not folder_p:
                     continue
-                seen.add(folder_p)
                 p = Path(folder_p)
+                try:
+                    norm_key = str(p.resolve())
+                except OSError:
+                    norm_key = folder_p.rstrip("/\\")
+                if norm_key in seen:
+                    continue
+                seen.add(norm_key)
                 try:
                     st = p.stat()
                     mtime = st.st_mtime
