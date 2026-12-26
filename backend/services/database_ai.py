@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 import threading
+import time
 
 import db
 from services import databases, model_resolve
@@ -12,6 +13,17 @@ from services import databases, model_resolve
 _FENCE_RE = re.compile(r"```(?:sql)?\s*([\s\S]*?)```", re.I)
 _ENRICH_LOCK = threading.Lock()
 _ENRICHING_IDS: set[str] = set()
+
+# Schema 批量缓存（TTL 5 分钟）：避免 SSH/远端库每次 AI 写 SQL 都重新查几十张表
+_SCHEMA_CACHE_TTL = 300.0
+_SCHEMA_CACHE_LOCK = threading.Lock()
+_SCHEMA_CACHE: dict[tuple[int, str], tuple[float, dict[str, list[str]]]] = {}
+
+# 模型通道健康记忆：刚成功的优先，刚失败的冷却 60s 排到末尾
+_MODEL_HEALTH_LOCK = threading.Lock()
+_LAST_GOOD_KEY: tuple[str, str] | None = None
+_MODEL_COOLDOWN: dict[tuple[str, str], float] = {}
+_COOLDOWN_SECONDS = 60.0
 
 
 def _extract_sql(text: str) -> str:
@@ -42,45 +54,126 @@ def _pick_tables_for_schema(names: list[str], *, table: str = "", prompt: str = 
     return [name for _, _, name in scored[:limit]]
 
 
-def _schema_context(uid: int, workspace: str, conn_id: str, table: str = "", prompt: str = "") -> str:
+def _fetch_all_table_columns(uid: int, workspace: str, conn_id: str, item: dict) -> dict[str, list[str]]:
+    """Fetch all table -> [col(type), ...] in a SINGLE connection, cached for 5 minutes."""
+    cache_key = (int(uid), str(conn_id))
+    now = time.monotonic()
+    with _SCHEMA_CACHE_LOCK:
+        hit = _SCHEMA_CACHE.get(cache_key)
+        if hit and now - hit[0] < _SCHEMA_CACHE_TTL:
+            return hit[1]
+
+    kind = databases._normalize_kind(item.get("kind"))
+    grouped: dict[str, list[str]] = {}
+    conn = None
+    cur = None
+    try:
+        conn = databases._connect(item, metadata=True)
+        cur = conn.cursor()
+        if kind == "sqlite":
+            cur.execute("SELECT name FROM sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            t_names = [r[0] for r in cur.fetchall()][:120]
+            for tn in t_names:
+                q = '"' + tn.replace('"', '""') + '"'
+                cur.execute(f"PRAGMA table_info({q})")
+                grouped[tn] = [f"{r[1]}({r[2]})" for r in cur.fetchall()[:40]]
+        elif kind == "postgresql":
+            cur.execute(
+                "SELECT table_name, column_name, data_type "
+                "FROM information_schema.columns "
+                "WHERE table_schema = current_schema() "
+                "ORDER BY table_name, ordinal_position"
+            )
+            for tn, cn, dt in cur.fetchall():
+                cols = grouped.setdefault(tn, [])
+                if len(cols) < 40:
+                    cols.append(f"{cn}({dt})")
+        else:
+            cur.execute(
+                "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE "
+                "FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "ORDER BY TABLE_NAME, ORDINAL_POSITION"
+            )
+            for tn, cn, dt in cur.fetchall():
+                cols = grouped.setdefault(tn, [])
+                if len(cols) < 40:
+                    cols.append(f"{cn}({dt})")
+    except Exception:
+        return grouped
+    finally:
+        for obj in (cur, conn):
+            try:
+                if obj is not None:
+                    obj.close()
+            except Exception:
+                pass
+
+    if grouped:
+        with _SCHEMA_CACHE_LOCK:
+            _SCHEMA_CACHE[cache_key] = (time.monotonic(), grouped)
+    return grouped
+
+
+def _schema_context(uid: int, workspace: str, conn_id: str, table: str = "", prompt: str = "", item: dict | None = None) -> str:
     lines: list[str] = []
     try:
-        names: list[str] = []
-        for page in range(3):
-            cat = databases.catalog(uid, workspace, conn_id, page=page, search="")
-            items = cat.get("items") or []
-            for it in items:
-                n = it.get("name")
-                if n and n not in names:
-                    names.append(n)
-            if not cat.get("has_more") or len(names) >= 120:
-                break
+        meta = item or databases._get(uid, workspace, conn_id)
+        grouped = _fetch_all_table_columns(uid, workspace, conn_id, meta)
+        names = list(grouped.keys())
         if names:
-            lines.append(f"可用表与视图（共 {len(names)} 个）：" + ", ".join(names))
+            lines.append(f"可用表与视图（共 {len(names)} 个）：" + ", ".join(names[:120]))
         targets = _pick_tables_for_schema(names, table=table, prompt=prompt, limit=40)
         for t in targets:
-            try:
-                sch = databases.table_schema(uid, workspace, conn_id, t)
-                cols = [f"{r[0]}({r[1]})" for r in (sch.get("rows") or [])[:40]]
-                if cols:
-                    prefix = "★ 当前选中表" if table and t == table else "表"
-                    lines.append(f"{prefix} {t}: " + ", ".join(cols))
-            except Exception:
-                continue
+            cols = grouped.get(t) or []
+            if cols:
+                prefix = "★ 当前选中表" if table and t == table else "表"
+                lines.append(f"{prefix} {t}: " + ", ".join(cols))
     except Exception:
         pass
     return "\n".join(lines) or "（暂无可用表结构信息）"
 
 
-def _explain_check(item: dict, sql: str) -> str | None:
-    """Run a zero-side-effect EXPLAIN check on read-only SELECT/WITH SQL using a read-only connection,
-    returning the raw database error (e.g. 'no such column: pm.model_id') so the LLM can fix the exact column.
+def _explain_check(uid: int, workspace: str, conn_id: str, item: dict, sql: str) -> str | None:
+    """Run a zero-side-effect EXPLAIN check on read-only SELECT/WITH SQL.
+    Reuses the live runtime handle if already connected (avoids extra SSH handshake!).
     """
     cleaned = str(sql or "").strip().removesuffix(";").strip()
     if not cleaned or ";" in cleaned:
         return None
     if not re.match(r"^(SELECT|WITH)\b", cleaned, re.I):
         return None
+
+    # 优先复用已建立的活跃长连接（SSH 隧道场景省去一次完整 SSH 握手）
+    try:
+        from services import database_runtime as runtime
+        key = runtime._key(uid, workspace, conn_id)
+        with runtime._LOCK:
+            entry = runtime._HANDLES.get(key)
+        if entry is not None and entry["lock"].acquire(timeout=1.0):
+            try:
+                if entry.get("conn") is not None and runtime._alive(entry):
+                    cur = entry["conn"].cursor()
+                    try:
+                        cur.execute("EXPLAIN " + cleaned)
+                        cur.fetchall()
+                        return None
+                    except Exception as exc:
+                        try:
+                            entry["conn"].rollback()
+                        except Exception:
+                            pass
+                        return str(exc).strip() or type(exc).__name__
+                    finally:
+                        try:
+                            cur.close()
+                        except Exception:
+                            pass
+            finally:
+                entry["lock"].release()
+    except Exception:
+        pass
+
     conn = None
     cur = None
     try:
@@ -130,7 +223,32 @@ def _candidate_models(sid: str | None = None) -> list[tuple[dict, str]]:
         enabled = [m["name"] for m in (prov.get("models") or []) if m.get("enabled")]
         if enabled:
             _add((prov, enabled[0]))
+
+    # 最近成功通道优先，冷却中的失败通道自动排到末尾，避免每次都撞死通道
+    now = time.monotonic()
+    with _MODEL_HEALTH_LOCK:
+        good = _LAST_GOOD_KEY
+        cooling = {k for k, until in _MODEL_COOLDOWN.items() if until > now}
+    if good or cooling:
+        candidates.sort(key=lambda pm: (
+            1 if (str(pm[0].get("id", "")), pm[1]) in cooling else 0,
+            0 if (str(pm[0].get("id", "")), pm[1]) == good else 1,
+        ))
     return candidates
+
+
+def _mark_model_ok(prov: dict, model: str) -> None:
+    global _LAST_GOOD_KEY
+    key = (str(prov.get("id", "")), str(model))
+    with _MODEL_HEALTH_LOCK:
+        _LAST_GOOD_KEY = key
+        _MODEL_COOLDOWN.pop(key, None)
+
+
+def _mark_model_failed(prov: dict, model: str) -> None:
+    key = (str(prov.get("id", "")), str(model))
+    with _MODEL_HEALTH_LOCK:
+        _MODEL_COOLDOWN[key] = time.monotonic() + _COOLDOWN_SECONDS
 
 
 def _extract_response_content(resp: object) -> str:
@@ -150,7 +268,7 @@ def generate_sql(uid: int, workspace: str, conn_id: str, prompt: str, *, table: 
     kind = databases._normalize_kind(item["kind"])
     dialect = "PostgreSQL" if kind == "postgresql" else ("MySQL" if kind == "mysql" else "SQLite")
     ro_only = item.get("env") == "prod" or item.get("agent_policy") == "ro"
-    schema_txt = _schema_context(uid, workspace, conn_id, table=str(table or "").strip(), prompt=q)
+    schema_txt = _schema_context(uid, workspace, conn_id, table=str(table or "").strip(), prompt=q, item=item)
 
     candidates = _candidate_models(sid)
     if not candidates:
@@ -184,9 +302,10 @@ def generate_sql(uid: int, workspace: str, conn_id: str, prompt: str, *, table: 
             resp = client.chat(messages)
             sql = _extract_sql(_extract_response_content(resp))
             if sql:
+                _mark_model_ok(prov, model)
                 conv = list(messages)
                 for _ in range(2):
-                    check_err = _explain_check(item, sql)
+                    check_err = _explain_check(uid, workspace, conn_id, item, sql)
                     if not check_err:
                         break
                     conv.append({"role": "assistant", "content": sql})
@@ -203,8 +322,10 @@ def generate_sql(uid: int, workspace: str, conn_id: str, prompt: str, *, table: 
                         break
                     sql = fixed
                 return {"sql": sql, "model": model, "provider": pname}
+            _mark_model_failed(prov, model)
             errors.append(f"{pname}/{model}: 未返回有效 SQL")
         except Exception as exc:
+            _mark_model_failed(prov, model)
             msg = str(exc).strip().splitlines()[0][:140] if str(exc).strip() else type(exc).__name__
             errors.append(f"{pname}/{model}: {msg}")
 
@@ -243,8 +364,10 @@ def summarize_sql_title(sql: str) -> str:
             raw = _extract_response_content(resp).strip().splitlines()[0] if _extract_response_content(resp).strip() else ""
             clean = raw.strip(" 「」『』\"'。，；：.,;:")[:40]
             if clean:
+                _mark_model_ok(prov, model)
                 return clean
         except Exception:
+            _mark_model_failed(prov, model)
             continue
     return ""
 
