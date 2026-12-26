@@ -6803,6 +6803,25 @@ function renderAttachList() {
   }
 }
 
+const folderTreeState = new Map(); // folderPath -> { expanded: Set<string>, scrollTop: number, lastFile: string }
+
+function getFolderState(folderPath) {
+  let st = folderTreeState.get(folderPath);
+  if (!st) {
+    st = { expanded: new Set(), scrollTop: 0, lastFile: "", initialized: false };
+    folderTreeState.set(folderPath, st);
+  }
+  return st;
+}
+
+function folderFileKindClass(name) {
+  const ext = (String(name || "").split(".").pop() || "").toLowerCase();
+  if (ext === "md" || ext === "markdown") return "fk-md";
+  if (["py", "js", "mjs", "ts", "tsx", "jsx", "sh", "bash", "go", "rs", "java", "c", "cpp"].includes(ext)) return "fk-code";
+  if (["json", "yaml", "yml", "toml", "env", "ini", "sql"].includes(ext)) return "fk-data";
+  return "fk-text";
+}
+
 async function openFolderAttachment(folderPath, relFile = "") {
   if (!currentSession || !folderPath) return;
   attachActive = "folder:" + folderPath;
@@ -6811,88 +6830,219 @@ async function openFolderAttachment(folderPath, relFile = "") {
   }
   const view = $("attach-view");
   if (!view) return;
+  const st = getFolderState(folderPath);
+  if (relFile) {
+    st.scrollTop = view.scrollTop || 0;
+    st.lastFile = relFile;
+  }
   view.innerHTML = '<div class="attach-empty">加载中…</div>';
   try {
     const q = `folder=${encodeURIComponent(folderPath)}` + (relFile ? `&file=${encodeURIComponent(relFile)}` : "");
     const data = await api(`/api/sessions/${encodeURIComponent(currentSession)}/attachments?${q}`);
     if (data.kind === "folder_file") {
+      const wrap = document.createElement("div");
+      wrap.className = "ft-preview";
       const head = document.createElement("div");
-      head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);font-size:12px;";
+      head.className = "ft-preview-head";
       const back = document.createElement("button");
       back.type = "button";
-      back.textContent = "← 返回文件列表";
-      back.style.cssText = "padding:3px 8px;border-radius:6px;border:1px solid var(--line-2);background:var(--panel-c);color:var(--fg);cursor:pointer;font-size:11.5px;";
+      back.className = "ft-back-btn";
+      back.innerHTML = `${ico("chevron-left", 14)}<span>返回</span>`;
       back.onclick = (e) => { e.stopPropagation(); openFolderAttachment(folderPath); };
-      const title = document.createElement("span");
-      title.textContent = `${data.file} (${fmtBytes(data.bytes)})`;
-      title.style.cssText = "color:var(--fg-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-      head.append(back, title);
-      view.innerHTML = "";
-      view.appendChild(head);
-      if (data.binary) {
-        const msg = document.createElement("div");
-        msg.className = "attach-empty";
-        msg.textContent = "二进制文件，不支持纯文本预览。";
-        view.appendChild(msg);
-      } else {
-        const pre = document.createElement("pre");
-        pre.style.cssText = "margin:0;padding:12px;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word;overflow:auto;";
-        pre.textContent = data.content + (data.truncated ? "\n\n…（文件超过 100KB，已截断预览）" : "");
-        view.appendChild(pre);
+
+      const crumbs = document.createElement("div");
+      crumbs.className = "ft-crumbs";
+      crumbs.title = data.file;
+      const parts = String(data.file || "").split("/").filter(Boolean);
+      crumbs.innerHTML = parts.map((p, i) =>
+        i === parts.length - 1
+          ? `<strong>${esc(p)}</strong>`
+          : `<span>${esc(p)}</span><em class="ft-sep">/</em>`
+      ).join("");
+
+      const right = document.createElement("div");
+      right.className = "ft-preview-acts";
+      const sz = document.createElement("span");
+      sz.className = "ft-size-pill";
+      sz.textContent = fmtBytes(data.bytes);
+      right.append(sz);
+
+      const isMd = /\.(md|markdown)$/i.test(data.file || "") && !data.binary;
+      let rawMode = false;
+      const body = document.createElement("div");
+      body.className = "ft-preview-body";
+
+      const renderBody = () => {
+        body.innerHTML = "";
+        if (data.binary) {
+          body.innerHTML = '<div class="attach-empty">二进制文件，不支持纯文本预览。</div>';
+          return;
+        }
+        if (isMd && !rawMode && typeof renderMarkdown === "function") {
+          const mdBox = document.createElement("div");
+          mdBox.className = "ft-md md";
+          mdBox.appendChild(renderMarkdown(data.content || "（空文件）"));
+          body.appendChild(mdBox);
+        } else {
+          const pre = document.createElement("pre");
+          pre.className = "ft-code";
+          pre.textContent = (data.content || "") + (data.truncated ? "\n\n…（文件超过 100KB，已截断预览）" : "");
+          body.appendChild(pre);
+        }
+      };
+
+      if (isMd) {
+        const modeBtn = document.createElement("button");
+        modeBtn.type = "button";
+        modeBtn.className = "ft-mini-btn";
+        modeBtn.textContent = "源码";
+        modeBtn.onclick = (e) => {
+          e.stopPropagation();
+          rawMode = !rawMode;
+          modeBtn.textContent = rawMode ? "渲染" : "源码";
+          renderBody();
+        };
+        right.append(modeBtn);
       }
+      if (!data.binary) {
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "ft-mini-btn";
+        copyBtn.textContent = "复制";
+        copyBtn.onclick = async (e) => {
+          e.stopPropagation();
+          const ok = await copyText(data.content || "");
+          toast(ok ? "已复制文件内容" : "复制失败");
+        };
+        right.append(copyBtn);
+      }
+
+      head.append(back, crumbs, right);
+      renderBody();
+      wrap.append(head, body);
+      view.innerHTML = "";
+      view.appendChild(wrap);
+      view.scrollTop = 0;
       return;
     }
+
     const wrap = document.createElement("div");
-    wrap.style.cssText = "padding:10px 12px;display:flex;flex-direction:column;gap:8px;";
+    wrap.className = "ft-wrap";
     const pathBar = document.createElement("div");
-    pathBar.style.cssText = "font-size:11.5px;color:var(--fg-3);word-break:break-all;padding-bottom:6px;border-bottom:1px solid var(--line);";
-    pathBar.textContent = `路径：${data.path}（共 ${(data.files || []).length} 个文件${data.truncated ? "+" : ""}）`;
-    wrap.appendChild(pathBar);
+    pathBar.className = "ft-bar";
+    const pathText = document.createElement("span");
+    pathText.className = "ft-path";
+    pathText.title = data.path;
+    pathText.innerHTML = `${ico("folder-open", 14)}<span>${esc(data.path)}</span><em class="ft-count">${(data.files || []).length} 个文件${data.truncated ? "+" : ""}</em>`;
+    pathBar.appendChild(pathText);
+
     if (!(data.files || []).length) {
+      wrap.append(pathBar);
       const empty = document.createElement("div");
       empty.className = "attach-empty";
       empty.textContent = "该文件夹内没有可展示的文件";
       wrap.appendChild(empty);
-    } else {
-      // 按层级构建目录树：文件夹在前、文件在后，支持逐层展开/收起
-      const rootNode = { dirs: new Map(), files: [] };
-      for (const f of data.files) {
-        const parts = String(f.rel || "").split("/").filter(Boolean);
-        let cur = rootNode;
-        for (let i = 0; i < parts.length - 1; i++) {
-          if (!cur.dirs.has(parts[i])) cur.dirs.set(parts[i], { dirs: new Map(), files: [] });
-          cur = cur.dirs.get(parts[i]);
-        }
-        cur.files.push({ name: parts[parts.length - 1] || f.rel, rel: f.rel, bytes: f.bytes });
-      }
-      const countFiles = (n) => n.files.length + [...n.dirs.values()].reduce((s, d) => s + countFiles(d), 0);
-      const renderTree = (node, depth = 0) => {
-        const box = document.createElement("div");
-        box.style.cssText = `display:flex;flex-direction:column;gap:3px;${depth ? "padding-left:16px;margin-top:3px;border-left:1px solid var(--line);" : ""}`;
-        for (const [dName, child] of [...node.dirs.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-          const det = document.createElement("details");
-          det.open = depth === 0 && rootNode.dirs.size <= 2;
-          const sum = document.createElement("summary");
-          sum.style.cssText = "list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:7px;background:var(--panel);border:1px solid var(--line);color:var(--fg);cursor:pointer;font-size:12px;font-weight:500;user-select:none;";
-          sum.innerHTML = `<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${ico("folder", 14)}<span>${esc(dName)}</span></span><span style="color:var(--fg-4);font-size:11px;flex:none;">${countFiles(child)} 项</span>`;
-          sum.addEventListener("click", (e) => e.stopPropagation());
-          det.append(sum, renderTree(child, depth + 1));
-          box.appendChild(det);
-        }
-        for (const f of node.files.sort((a, b) => a.name.localeCompare(b.name))) {
-          const row = document.createElement("button");
-          row.type = "button";
-          row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:7px;border:1px solid var(--line);background:var(--panel-c);color:var(--fg);cursor:pointer;text-align:left;font-size:12px;";
-          row.innerHTML = `<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${ico("file-text", 13)}<span>${esc(f.name)}</span></span><span style="color:var(--fg-4);font-size:11px;flex:none;">${fmtBytes(f.bytes)}</span>`;
-          row.onclick = (e) => { e.stopPropagation(); openFolderAttachment(folderPath, f.rel); };
-          box.appendChild(row);
-        }
-        return box;
-      };
-      wrap.appendChild(renderTree(rootNode, 0));
+      view.innerHTML = "";
+      view.appendChild(wrap);
+      return;
     }
+
+    // 构建层级目录树
+    const rootNode = { path: "", dirs: new Map(), files: [] };
+    const allDirPaths = [];
+    for (const f of data.files) {
+      const parts = String(f.rel || "").split("/").filter(Boolean);
+      let cur = rootNode;
+      let acc = "";
+      for (let i = 0; i < parts.length - 1; i++) {
+        acc = acc ? `${acc}/${parts[i]}` : parts[i];
+        if (!cur.dirs.has(parts[i])) {
+          cur.dirs.set(parts[i], { path: acc, dirs: new Map(), files: [] });
+          allDirPaths.push(acc);
+        }
+        cur = cur.dirs.get(parts[i]);
+      }
+      cur.files.push({ name: parts[parts.length - 1] || f.rel, rel: f.rel, bytes: f.bytes });
+    }
+
+    // 首次打开时，若顶层目录不多（<=2）默认展开第一层；之后始终尊重用户已展开状态
+    if (!st.initialized) {
+      st.initialized = true;
+      if (rootNode.dirs.size <= 2) {
+        for (const d of rootNode.dirs.values()) st.expanded.add(d.path);
+      }
+    }
+
+    if (allDirPaths.length) {
+      const toggleAll = document.createElement("button");
+      toggleAll.type = "button";
+      toggleAll.className = "ft-mini-btn";
+      const allOpen = allDirPaths.every(p => st.expanded.has(p));
+      toggleAll.textContent = allOpen ? "全部收起" : "全部展开";
+      toggleAll.onclick = (e) => {
+        e.stopPropagation();
+        if (allDirPaths.every(p => st.expanded.has(p))) st.expanded.clear();
+        else allDirPaths.forEach(p => st.expanded.add(p));
+        openFolderAttachment(folderPath);
+      };
+      pathBar.appendChild(toggleAll);
+    }
+    wrap.appendChild(pathBar);
+
+    const countFiles = (n) => n.files.length + [...n.dirs.values()].reduce((s, d) => s + countFiles(d), 0);
+    const renderTree = (node, depth = 0) => {
+      const ul = document.createElement("div");
+      ul.className = depth ? "ft-children" : "ft-tree";
+      for (const [dName, child] of [...node.dirs.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        const isOpen = st.expanded.has(child.path);
+        const branch = document.createElement("div");
+        branch.className = "ft-branch" + (isOpen ? " open" : "");
+
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "ft-row ft-dir";
+        row.innerHTML =
+          `<span class="ft-caret">▸</span>` +
+          `<span class="ft-ico fk-dir">${ico(isOpen ? "folder-open" : "folder", 14)}</span>` +
+          `<span class="ft-name">${esc(dName)}</span>` +
+          `<span class="ft-meta">${countFiles(child)}</span>`;
+
+        const childrenBox = renderTree(child, depth + 1);
+        childrenBox.hidden = !isOpen;
+        row.onclick = (e) => {
+          e.stopPropagation();
+          const next = !st.expanded.has(child.path);
+          if (next) st.expanded.add(child.path);
+          else st.expanded.delete(child.path);
+          branch.classList.toggle("open", next);
+          childrenBox.hidden = !next;
+          const icoEl = row.querySelector(".ft-ico");
+          if (icoEl) icoEl.innerHTML = ico(next ? "folder-open" : "folder", 14);
+        };
+        branch.append(row, childrenBox);
+        ul.appendChild(branch);
+      }
+      for (const f of node.files.sort((a, b) => a.name.localeCompare(b.name))) {
+        const row = document.createElement("button");
+        row.type = "button";
+        const kindCls = folderFileKindClass(f.name);
+        const icoName = kindCls === "fk-code" ? "file-code" : "file-text";
+        row.className = "ft-row ft-file" + (st.lastFile === f.rel ? " active" : "");
+        row.innerHTML =
+          `<span class="ft-caret-pad"></span>` +
+          `<span class="ft-ico ${kindCls}">${ico(icoName, 14)}</span>` +
+          `<span class="ft-name">${esc(f.name)}</span>` +
+          `<span class="ft-meta">${fmtBytes(f.bytes)}</span>`;
+        row.onclick = (e) => { e.stopPropagation(); openFolderAttachment(folderPath, f.rel); };
+        ul.appendChild(row);
+      }
+      return ul;
+    };
+
+    wrap.appendChild(renderTree(rootNode, 0));
     view.innerHTML = "";
     view.appendChild(wrap);
+    if (st.scrollTop) view.scrollTop = st.scrollTop;
   } catch (e) {
     view.innerHTML = `<div class="attach-empty">无法查看文件夹：${esc(e.message || String(e))}</div>`;
   }

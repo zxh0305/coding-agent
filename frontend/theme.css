@@ -2274,6 +2274,92 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 }
 .q-btn.steer:hover { background: color-mix(in srgb, var(--warn, #d97706) 20%, transparent) !important; }
 
+/* ---------- 会话附件 · 文件夹目录树与预览（VS Code / Finder 风格） ---------- */
+.ft-wrap { display: flex; flex-direction: column; padding: 8px 10px 14px; gap: 6px; }
+.ft-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 4px 6px 8px; border-bottom: 1px solid var(--line);
+}
+.ft-path {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+  font-size: 11.5px; color: var(--fg-3);
+}
+.ft-path > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ft-count {
+  font-style: normal; flex: none; padding: 1px 6px; border-radius: 99px;
+  background: var(--fill-hover); color: var(--fg-3); font-size: 10.5px;
+}
+.ft-tree { display: flex; flex-direction: column; gap: 1px; }
+.ft-children {
+  display: flex; flex-direction: column; gap: 1px;
+  margin-left: 11px; padding-left: 11px;
+  border-left: 1px solid color-mix(in srgb, var(--line-2) 70%, transparent);
+}
+.ft-children[hidden] { display: none !important; }
+.ft-row {
+  width: 100%; height: 30px; padding: 0 8px; border: none; border-radius: 7px;
+  background: transparent; color: var(--fg); cursor: pointer;
+  display: flex; align-items: center; gap: 6px; text-align: left; font-size: 12.5px;
+  transition: background .12s ease;
+}
+.ft-row:hover { background: var(--fill-hover); }
+.ft-row.ft-file.active {
+  background: var(--accent-soft); color: var(--accent); font-weight: 500;
+}
+.ft-dir { font-weight: 500; }
+.ft-caret {
+  width: 12px; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10px; color: var(--fg-4); transition: transform .15s ease;
+}
+.ft-branch.open > .ft-dir .ft-caret { transform: rotate(90deg); color: var(--fg-2); }
+.ft-caret-pad { width: 12px; flex: none; }
+.ft-ico { display: inline-flex; align-items: center; flex: none; opacity: .88; }
+.ft-ico.fk-dir { color: #d97706; }
+.ft-ico.fk-md { color: var(--accent); }
+.ft-ico.fk-code { color: #10b981; }
+.ft-ico.fk-data { color: #8b5cf6; }
+.ft-ico.fk-text { color: var(--fg-3); }
+.ft-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ft-meta {
+  flex: none; font-family: var(--font-mono); font-size: 11px; color: var(--fg-4);
+}
+
+.ft-preview { display: flex; flex-direction: column; height: 100%; }
+.ft-preview-head {
+  position: sticky; top: 0; z-index: 2;
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  border-bottom: 1px solid var(--line); background: var(--panel-c);
+}
+.ft-back-btn {
+  display: inline-flex; align-items: center; gap: 3px; height: 26px; padding: 0 9px 0 6px;
+  border-radius: 7px; border: 1px solid var(--line-2); background: var(--panel);
+  color: var(--fg); font-size: 12px; font-weight: 500; cursor: pointer; flex: none;
+  transition: background .12s;
+}
+.ft-back-btn:hover { background: var(--fill-hover); }
+.ft-crumbs {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px;
+  font-size: 12px; color: var(--fg-3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.ft-crumbs strong { color: var(--fg); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.ft-sep { font-style: normal; opacity: .45; }
+.ft-preview-acts { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.ft-size-pill { font-family: var(--font-mono); font-size: 11px; color: var(--fg-4); }
+.ft-mini-btn {
+  height: 24px; padding: 0 8px; border-radius: 6px;
+  border: 1px solid var(--line-2); background: var(--panel-c); color: var(--fg-2);
+  font-size: 11.5px; cursor: pointer; flex: none; transition: background .12s, color .12s;
+}
+.ft-mini-btn:hover { background: var(--fill-hover); color: var(--fg); }
+.ft-preview-body { flex: 1; min-height: 0; overflow: auto; }
+.ft-md { padding: 14px 18px; font-size: 13px; line-height: 1.65; }
+.ft-code {
+  margin: 10px 12px; padding: 12px 14px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--canvas); color: var(--fg);
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.6;
+  white-space: pre-wrap; word-break: break-word; overflow-x: auto;
+}
+
 /* 弹窗顶层通知条（位于 dialog 内部，不被 showModal Top-Layer 遮挡） */
 .db2-toast {
   position: absolute; top: 56px; left: 50%; transform: translateX(-50%); z-index: 40;
