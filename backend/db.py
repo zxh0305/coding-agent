@@ -3329,6 +3329,31 @@ def list_evolution_rules(level: str | None = None, enabled_only: bool = True) ->
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
 
+def update_evolution_rule(rule_id: str, *, rule_value: str | None = None, enabled: bool | None = None) -> dict | None:
+    sets, vals = [], []
+    if rule_value is not None:
+        sets.append("rule_value=?")
+        vals.append(rule_value.strip()[:300])
+    if enabled is not None:
+        sets.append("enabled=?")
+        vals.append(1 if enabled else 0)
+    if not sets:
+        return None
+    sets.append("updated_at=?")
+    vals.append(time.time())
+    vals.append(rule_id)
+    with _conn() as conn:
+        conn.execute(f"UPDATE evolution_rules SET {','.join(sets)} WHERE id=?", vals)
+        row = conn.execute("SELECT * FROM evolution_rules WHERE id=?", (rule_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def delete_evolution_rule(rule_id: str) -> bool:
+    with _conn() as conn:
+        cur = conn.execute("DELETE FROM evolution_rules WHERE id=?", (rule_id,))
+    return cur.rowcount > 0
+
+
 def get_session_evolution_metrics(sid: str) -> dict:
     """0-Token 聚合本会话的真实耗时、累计 Token 与用户摩擦次数。"""
     if not sid:

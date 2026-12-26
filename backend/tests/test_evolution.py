@@ -13,7 +13,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 import db
-from services import evolution_planner, evolution_probe, evolution_release, intent_guard
+from services import evolution_planner, evolution_probe, evolution_release, evolution_worker, intent_guard
 
 
 @pytest.fixture()
@@ -171,9 +171,44 @@ def test_ai_deep_diagnosis_parse_and_persist(isolated_db, monkeypatch):
                 '"summary":"轨迹显示重复读取相同文件","suggested_diff":"+ [L1 规则] 同一回合已读文件不重复读取"}]\n```'
             }
 
-    monkeypatch.setattr(evolution_planner.evolution_worker, "_list_candidate_llms", lambda: [(_FakeLLM(), "fake/model")])
+    monkeypatch.setattr(evolution_planner.evolution_worker, "_list_candidate_llms", lambda: [(_FakeLLM(), "fake/model", False)])
     res = evolution_planner.run_ai_deep_diagnosis(session_id="s_diag")
     assert res["ok"] is True
     assert res["found"] == 1
     assert res["items"][0]["level"] == "L1"
     assert res["items"][0]["status"] == "hot_ready"
+
+
+def test_multimodal_image_blocks_and_rules_lifecycle(isolated_db, monkeypatch):
+    # 1. 多模态截图加载成 image_url 块
+    png_b64 = base64.b64encode(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
+        b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+    ).decode("ascii")
+    item = evolution_probe.create_manual_report(
+        session_id="s_mm",
+        title="按钮重叠",
+        screenshots=[{"label": "现场", "data_url": f"data:image/png;base64,{png_b64}"}],
+    )
+    blocks = evolution_worker._load_item_image_blocks(item)
+    assert len(blocks) == 1
+    assert blocks[0]["type"] == "image_url"
+    assert blocks[0]["image_url"]["url"].startswith("data:image/png;base64,")
+
+    # 2. L1 规则 CRUD 与 AI 精简合并
+    r1 = db.upsert_evolution_rule(item_id=None, level="L1", rule_key="l1:a", rule_value="分析任务不要改代码")
+    r2 = db.upsert_evolution_rule(item_id=None, level="L1", rule_key="l1:b", rule_value="只读分析时禁止修改源码")
+    upd = db.update_evolution_rule(r1["id"], rule_value="分析类任务默认只读", enabled=False)
+    assert upd["enabled"] == 0 and upd["rule_value"] == "分析类任务默认只读"
+    db.update_evolution_rule(r1["id"], enabled=True)
+
+    class _CompactLLM:
+        def chat(self, messages, temperature=0.1):
+            return {"content": '["分析与只读调研任务禁止修改项目源码"]'}
+
+    monkeypatch.setattr(evolution_planner.evolution_worker, "_list_candidate_llms", lambda: [(_CompactLLM(), "fake/m", False)])
+    comp = evolution_planner.compact_l1_rules()
+    assert comp["ok"] is True
+    assert comp["before_count"] == 2 and comp["after_count"] == 1
+    assert db.delete_evolution_rule(comp["rules"][0]["id"]) is True

@@ -3139,7 +3139,16 @@ html[data-theme="dark"] .intent-drift-title { color: #fbbf24; }
 .evo-diff-ln { padding: 2px 12px; white-space: pre; }
 .evo-diff-ln.is-add { background: rgba(16, 185, 129, 0.12); color: #10b981; }
 .evo-diff-ln.is-del { background: rgba(239, 68, 68, 0.12); color: #ef4444; }
-.evo-rel-list { display: flex; flex-direction: column; gap: 10px; }
+.evo-rel-list, .evo-rules-list { display: flex; flex-direction: column; gap: 10px; }
+.evo-rule-card.is-disabled { opacity: 0.62; }
+.evo-rule-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.evo-rule-badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+.evo-rule-badge.is-l1 { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.evo-rule-badge.is-l2 { background: rgba(245, 158, 11, 0.16); color: #d97706; }
+.evo-rule-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fg-3); cursor: pointer; }
+.evo-rule-input { width: 100%; box-sizing: border-box; resize: vertical; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel-c); color: var(--fg); font-size: 12px; padding: 8px 10px; line-height: 1.5; outline: none; }
+.evo-rule-input:focus { border-color: var(--accent); }
+.evo-compact-rules-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .evo-rel-card { flex-direction: row; align-items: flex-start; justify-content: space-between; }
 .evo-rel-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 6px; }
 .evo-rel-items { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.6; }

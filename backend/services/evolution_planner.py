@@ -166,7 +166,7 @@ def run_ai_deep_diagnosis(*, session_id: str | None = None, max_sessions: int = 
     raw_reply = ""
     used_model = ""
     last_err = None
-    for client, label in clients:
+    for client, label, _ in clients:
         try:
             msg = client.chat([{"role": "user", "content": prompt}], temperature=0.2)
             raw_reply = msg.get("content") if isinstance(msg, dict) else str(msg or "")
@@ -208,6 +208,64 @@ def run_ai_deep_diagnosis(*, session_id: str | None = None, max_sessions: int = 
         "items": saved,
         "model": used_model,
         "last_run": now,
+    }
+
+
+def compact_l1_rules() -> dict[str, Any]:
+    """用大模型将多条重复/零散的 L1 生效规则合并精简为 <= 8 条高密度规则，防止系统提示词稀释。"""
+    rules = db.list_evolution_rules(level="L1", enabled_only=True)
+    if len(rules) <= 1:
+        return {"ok": True, "before_count": len(rules), "after_count": len(rules), "rules": db.list_evolution_rules(enabled_only=False), "message": "当前规则已足够精简"}
+
+    clients = evolution_worker._list_candidate_llms()
+    if not clients:
+        return {"ok": False, "message": "没有可用的 LLM 模型通道"}
+
+    bullet_list = "\n".join(f"{i+1}. {r['rule_value']}" for i, r in enumerate(rules))
+    prompt = (
+        "以下是 AI Coding Agent 积累的 L1 行为规则列表。请去重、合并语义重叠的条目，保留所有核心约束，"
+        "精简为最多 8 条简明、无歧义的中文规则。\n"
+        "严格只输出 JSON 字符串数组（如 [\"规则1\", \"规则2\"]），不要多余解释：\n\n"
+        f"{bullet_list}"
+    )
+
+    merged: list[str] = []
+    last_err = None
+    for client, label, _ in clients:
+        try:
+            msg = client.chat([{"role": "user", "content": prompt}], temperature=0.1)
+            raw = (msg.get("content") if isinstance(msg, dict) else str(msg or "")).strip()
+            raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.I)
+            raw = re.sub(r"\s*```$", "", raw)
+            m = re.search(r"\[[\s\S]*\]", raw)
+            if m:
+                arr = json.loads(m.group(0))
+                if isinstance(arr, list):
+                    merged = [str(x).strip()[:200] for x in arr if str(x).strip()][:8]
+                    if merged:
+                        break
+        except Exception as exc:
+            last_err = f"{label}: {exc}"
+            continue
+
+    if not merged:
+        return {"ok": False, "message": f"精简失败：{last_err or '模型未返回有效规则列表'}"}
+
+    before_cnt = len(rules)
+    for r in rules:
+        db.delete_evolution_rule(r["id"])
+    for text in merged:
+        db.upsert_evolution_rule(
+            item_id=None,
+            level="L1",
+            rule_key=f"l1:compact_{_short_hash(text)}",
+            rule_value=text,
+        )
+    return {
+        "ok": True,
+        "before_count": before_cnt,
+        "after_count": len(merged),
+        "rules": db.list_evolution_rules(enabled_only=False),
     }
 
 

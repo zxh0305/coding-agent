@@ -523,6 +523,7 @@
             '<button type="button" data-nav="cat:token" class="evo-nav-btn"><span>Token 浪费</span><span class="mono" data-cnt="token">0</span></button>' +
             '<button type="button" data-nav="cat:friction" class="evo-nav-btn"><span>体验与视觉</span><span class="mono" data-cnt="friction">0</span></button>' +
             '<div class="evo-nav-sep"></div>' +
+            '<button type="button" data-nav="rules" class="evo-nav-btn"><span>生效规则管理</span><span class="mono" data-cnt="rules">0</span></button>' +
             '<button type="button" data-nav="releases" class="evo-nav-btn"><span>发布历史与回滚</span><span class="mono" data-cnt="releases">0</span></button>' +
             '<button type="button" data-nav="ignored" class="evo-nav-btn"><span>已忽略指纹</span><span class="mono" data-cnt="ignored">0</span></button>' +
           '</nav>' +
@@ -930,6 +931,8 @@
     mergeAllBtn.classList.toggle("hidden", !readyItems.length);
     mergeAllBtn.textContent = "一键合并全部 L3 (" + readyItems.length + ") 并重启 :8000";
 
+    var rules = studioData.rules || [];
+    var enabledRulesCnt = rules.filter(function (x) { return Number(x.enabled) === 1; }).length;
     var cnts = {
       ready: readyItems.length,
       hot: active.filter(function (x) { return x.status === "hot_ready"; }).length,
@@ -938,6 +941,7 @@
       latency: active.filter(function (x) { return x.category === "latency"; }).length,
       token: active.filter(function (x) { return x.category === "token"; }).length,
       friction: active.filter(function (x) { return x.category === "friction"; }).length,
+      rules: enabledRulesCnt,
       releases: releases.length,
       ignored: items.filter(function (x) { return x.status === "ignored"; }).length,
     };
@@ -950,6 +954,11 @@
     });
 
     var midEl = studioEl.querySelector(".evo-studio-mid");
+    if (studioNav === "rules") {
+      midEl.classList.add("hidden");
+      renderRulesManager(rules);
+      return;
+    }
     if (studioNav === "releases") {
       midEl.classList.add("hidden");
       renderReleases(releases);
@@ -1087,6 +1096,94 @@
         else if (a === "restore") doRestore(cur.id);
         else if (a === "discard") doDiscard(cur.id);
         else if (a === "rebase") doRebase(cur.id);
+      });
+    });
+  }
+
+  function renderRulesManager(rules) {
+    var det = studioEl.querySelector(".evo-studio-detail");
+    var list = Array.isArray(rules) ? rules : [];
+    var l1Enabled = list.filter(function (r) { return r.level === "L1" && Number(r.enabled) === 1; }).length;
+    var warnBloat = l1Enabled > 10;
+
+    det.innerHTML =
+      '<div class="evo-det-wrap">' +
+        '<div class="evo-det-top">' +
+          '<div>' +
+            '<h3 class="evo-det-title">L1 / L2 生效规则管理（0 重启即时生效）</h3>' +
+            '<p class="evo-det-sum">当前生效 <strong>' + l1Enabled + '</strong> 条 L1 行为规则' +
+              (warnBloat ? '（<span class="is-warn">已超过 10 条，建议精简合并以防提示词稀释</span>）' : '（建议保持 ≤ 10 条高密度规则以防提示词稀释）') +
+            '</p>' +
+          '</div>' +
+          '<button type="button" class="evo-btn-pri evo-compact-rules-btn"' + (l1Enabled < 2 ? ' disabled' : '') + '>AI 一键精简合并 L1 规则</button>' +
+        '</div>' +
+        (!list.length
+          ? '<div class="evo-detail-empty" style="height:220px;">暂未启用任何 L1/L2 热生效规则</div>'
+          : '<div class="evo-rules-list">' + list.map(function (r) {
+              var on = Number(r.enabled) === 1;
+              return '<div class="evo-det-card evo-rule-card ' + (on ? '' : 'is-disabled') + '" data-rid="' + esc(r.id) + '">' +
+                '<div class="evo-rule-top">' +
+                  '<div class="evo-det-tags">' +
+                    '<span class="evo-rule-badge ' + (r.level === "L1" ? "is-l1" : "is-l2") + '">' + esc(r.level) + (r.level === "L1" ? " 行为规则" : " 参数阈值") + '</span>' +
+                    '<span class="mono evo-fp">' + esc(r.rule_key) + '</span>' +
+                  '</div>' +
+                  '<div class="evo-det-acts">' +
+                    '<label class="evo-rule-toggle"><input type="checkbox" class="evo-rule-en" ' + (on ? 'checked' : '') + ' /><span>' + (on ? '已启用' : '已停用') + '</span></label>' +
+                    '<button type="button" class="evo-btn-ghost evo-rule-save">保存</button>' +
+                    '<button type="button" class="evo-btn-err evo-rule-del">删除</button>' +
+                  '</div>' +
+                '</div>' +
+                '<textarea class="evo-rule-input" rows="2">' + esc(r.rule_value) + '</textarea>' +
+              '</div>';
+            }).join("") + '</div>') +
+      '</div>';
+
+    var cmpBtn = det.querySelector(".evo-compact-rules-btn");
+    if (cmpBtn) {
+      cmpBtn.addEventListener("click", async function () {
+        cmpBtn.disabled = true;
+        cmpBtn.textContent = "合并精简中…";
+        try {
+          var res = await apiJson("/api/evolution/rules/compact", { method: "POST" });
+          if (res.ok && res.data && res.data.ok) {
+            showHint("规则已精简：" + res.data.before_count + " 条 → " + res.data.after_count + " 条");
+            fetchStudioData();
+          } else {
+            showHint((res.data && res.data.message) || "精简失败");
+          }
+        } finally {
+          cmpBtn.disabled = false;
+          cmpBtn.textContent = "AI 一键精简合并 L1 规则";
+        }
+      });
+    }
+
+    det.querySelectorAll(".evo-rule-card").forEach(function (card) {
+      var rid = card.getAttribute("data-rid");
+      var enChk = card.querySelector(".evo-rule-en");
+      var txtEl = card.querySelector(".evo-rule-input");
+      enChk.addEventListener("change", async function () {
+        var r = await apiJson("/api/evolution/rules/" + encodeURIComponent(rid), {
+          method: "PATCH",
+          body: JSON.stringify({ enabled: enChk.checked }),
+        });
+        showHint(r.ok ? (enChk.checked ? "规则已启用（即时生效）" : "规则已停用") : "更新失败");
+        fetchStudioData();
+      });
+      card.querySelector(".evo-rule-save").addEventListener("click", async function () {
+        var val = (txtEl.value || "").trim();
+        if (!val) { showHint("规则内容不能为空"); return; }
+        var r = await apiJson("/api/evolution/rules/" + encodeURIComponent(rid), {
+          method: "PATCH",
+          body: JSON.stringify({ rule_value: val }),
+        });
+        showHint(r.ok ? "规则已保存并即时生效" : "保存失败");
+        fetchStudioData();
+      });
+      card.querySelector(".evo-rule-del").addEventListener("click", async function () {
+        var r = await apiJson("/api/evolution/rules/" + encodeURIComponent(rid), { method: "DELETE" });
+        showHint(r.ok ? "规则已删除" : "删除失败");
+        fetchStudioData();
       });
     });
   }

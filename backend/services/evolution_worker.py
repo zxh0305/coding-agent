@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import queue
 import subprocess
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import db
+from services import evolution_probe
 
 log = logging.getLogger(__name__)
 
@@ -122,14 +124,16 @@ def run_verification_gate(cwd: Path = WORKTREE_DIR) -> dict[str, Any]:
     }
 
 
-def _list_candidate_llms() -> list[tuple[Any, str]]:
-    """列出所有可用的全局 LLM 客户端（优先当前激活模型，其余启用供应商按序兜底）。"""
+def _list_candidate_llms(*, prefer_vision: bool = False) -> list[tuple[Any, str, bool]]:
+    """列出所有可用的全局 LLM 客户端（优先当前激活模型；含截图时优先支持视觉的模型）。"""
     from services import model_resolve
     from llm_client import create_client
 
-    pairs: list[tuple[dict, str]] = []
+    pairs: list[tuple[dict, str, bool]] = []
     try:
-        pairs.append(model_resolve._resolve_active(None))
+        p0, m0 = model_resolve._resolve_active(None)
+        v0 = any(m.get("name") == m0 and bool(m.get("vision")) for m in (p0.get("models") or []))
+        pairs.append((p0, m0, v0))
     except Exception:
         pass
     try:
@@ -138,13 +142,16 @@ def _list_candidate_llms() -> list[tuple[Any, str]]:
                 continue
             for m in prov.get("models") or []:
                 if m.get("enabled"):
-                    if not any(p["id"] == prov["id"] and mn == m["name"] for p, mn in pairs):
-                        pairs.append((prov, m["name"]))
+                    if not any(p["id"] == prov["id"] and mn == m["name"] for p, mn, _ in pairs):
+                        pairs.append((prov, m["name"], bool(m.get("vision"))))
     except Exception:
         pass
 
-    clients: list[tuple[Any, str]] = []
-    for prov, model_name in pairs:
+    if prefer_vision:
+        pairs.sort(key=lambda x: (0 if x[2] else 1))
+
+    clients: list[tuple[Any, str, bool]] = []
+    for prov, model_name, is_vision in pairs:
         base_url = prov.get("base_url") or ""
         api_key = prov.get("api_key") or ""
         if not base_url or not model_name:
@@ -157,18 +164,52 @@ def _list_candidate_llms() -> list[tuple[Any, str]]:
                 model=model_name,
                 reasoning_replay=bool(prov.get("reasoning_replay")),
             )
-            clients.append((client, f"{prov.get('name', prov['id'])}/{model_name}"))
+            clients.append((client, f"{prov.get('name', prov['id'])}/{model_name}", is_vision))
         except Exception:
             continue
     return clients
 
 
+def _load_item_image_blocks(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """将条目附带的现场截图编码为 OpenAI 多模态 image_url 块，直接喂给后台修复 Agent。"""
+    blocks: list[dict[str, Any]] = []
+    mime_map = {
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".webp": "image/webp", ".gif": "image/gif",
+    }
+    for sh in (item.get("shots") or [])[:4]:
+        if not isinstance(sh, dict) or sh.get("type") == "after":
+            continue
+        fname = sh.get("filename") or ""
+        if not fname:
+            continue
+        path = evolution_probe.resolve_screenshot_file(fname)
+        if not path:
+            continue
+        mime = mime_map.get(path.suffix.lower())
+        if not mime:
+            continue
+        try:
+            raw = path.read_bytes()
+            if len(raw) > 4 * 1024 * 1024:
+                continue
+            b64 = base64.b64encode(raw).decode("ascii")
+            blocks.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime};base64,{b64}"},
+            })
+        except Exception:
+            continue
+    return blocks
+
+
 def _run_autonomous_fix(item: dict[str, Any]) -> tuple[bool, str]:
-    """在隔离 worktree 中运行真实的 Coding Agent 定位并修复问题（多模型自动兜底）。"""
+    """在隔离 worktree 中运行真实的 Coding Agent 定位并修复问题（支持多模态截图 + 多模型自动兜底）。"""
     from agent import Agent
     from tools import CODING_CORE_TOOLSET
 
-    clients = _list_candidate_llms()
+    image_blocks = _load_item_image_blocks(item)
+    clients = _list_candidate_llms(prefer_vision=bool(image_blocks))
     if not clients:
         raise RuntimeError("没有可用的 LLM 模型通道，请先在设置里启用至少一个模型")
 
@@ -184,10 +225,10 @@ def _run_autonomous_fix(item: dict[str, Any]) -> tuple[bool, str]:
         )
     shots_part = ""
     if item.get("shots"):
-        shots_part = "\n【附带截图文件】\n" + "\n".join(
-            f"- {s.get('label', '截图')}: {s.get('filename', s.get('url', ''))}"
+        shots_part = "\n【附带截图说明】\n" + "\n".join(
+            f"- {s.get('label', '截图')} ({s.get('filename', s.get('url', ''))})"
             for s in item["shots"]
-        ) + "\n"
+        ) + (f"\n（已直接附带 {len(image_blocks)} 张多模态图片，请结合图片视觉现象与 DOM 选择器精准定位样式/交互问题）\n" if image_blocks else "\n")
 
     prompt = (
         f"你正在隔离 git worktree（目录：{WORKTREE_DIR}，分支：{EVOLVE_BRANCH}）中执行一次自进化修复任务。\n"
@@ -204,12 +245,18 @@ def _run_autonomous_fix(item: dict[str, Any]) -> tuple[bool, str]:
     )
 
     last_err = None
-    for llm, model_label in clients:
+    for llm, model_label, is_vision in clients:
         try:
+            use_vision = bool(image_blocks and is_vision)
+            user_msg = (
+                {"role": "user", "content": [{"type": "text", "text": prompt}, *image_blocks]}
+                if use_vision else None
+            )
             agent = Agent(
                 llm=llm,
                 max_rounds=10,
                 verbose=False,
+                vision_supported=use_vision,
                 workspace=str(WORKTREE_DIR),
                 allowed_tools=CODING_CORE_TOOLSET,
                 context_window=128000,
@@ -218,7 +265,7 @@ def _run_autonomous_fix(item: dict[str, Any]) -> tuple[bool, str]:
             steps: list[str] = []
             final_answer = ""
             turn_error: str | None = None
-            for kind, payload in agent.run(prompt):
+            for kind, payload in agent.run(prompt, user_message=user_msg):
                 if kind == "tool_call" and isinstance(payload, dict):
                     steps.append(f"• {payload.get('name', 'tool')}")
                 elif kind == "done" and isinstance(payload, dict):
@@ -229,7 +276,8 @@ def _run_autonomous_fix(item: dict[str, Any]) -> tuple[bool, str]:
             if turn_error:
                 raise RuntimeError(turn_error)
             steps_txt = ("步骤：" + " ".join(steps[-12:]) + "\n") if steps else ""
-            return True, f"[{model_label}]\n{steps_txt}{final_answer.strip()[:800]}"
+            vis_tag = f" · 已喂 {len(image_blocks)} 张截图" if use_vision else ""
+            return True, f"[{model_label}{vis_tag}]\n{steps_txt}{final_answer.strip()[:800]}"
         except Exception as exc:
             last_err = f"{model_label}: {exc}"
             log.warning("自进化 Worker 模型 %s 调用失败，尝试下一个通道：%s", model_label, exc)

@@ -101,11 +101,46 @@ def install_evolution_routes(app, require_user, owned_sid) -> None:
         return _json({
             "items": items,
             "releases": db.list_evolution_releases(limit=30),
-            "rules": db.list_evolution_rules(enabled_only=True),
+            "rules": db.list_evolution_rules(enabled_only=False),
             "active_runs": evolution_release.count_active_runs(),
             "branch": evolution_worker.get_branch_status(),
             "last_ai_diag": db.get_setting("evolution_last_ai_diag"),
         })
+
+    @app.patch("/api/evolution/rules/{rule_id}")
+    async def evolution_update_rule(rule_id: str, request: Request):
+        user, err = require_user(request)
+        if err is not None:
+            return err
+        body = await _body_json(request)
+        rv = body.get("rule_value") if "rule_value" in body else None
+        en = bool(body.get("enabled")) if "enabled" in body else None
+        rule = db.update_evolution_rule(
+            rule_id,
+            rule_value=str(rv) if rv is not None else None,
+            enabled=en,
+        )
+        if not rule:
+            return _json({"error": "规则不存在"}, 404)
+        return _json({"ok": True, "rule": rule})
+
+    @app.delete("/api/evolution/rules/{rule_id}")
+    async def evolution_delete_rule(rule_id: str, request: Request):
+        user, err = require_user(request)
+        if err is not None:
+            return err
+        ok = db.delete_evolution_rule(rule_id)
+        if not ok:
+            return _json({"error": "规则不存在"}, 404)
+        return _json({"ok": True})
+
+    @app.post("/api/evolution/rules/compact")
+    async def evolution_compact_rules(request: Request):
+        user, err = require_user(request)
+        if err is not None:
+            return err
+        res = evolution_planner.compact_l1_rules()
+        return _json(res, 200 if res.get("ok") else 500)
 
     @app.post("/api/evolution/diagnose")
     async def evolution_ai_diagnose(request: Request):
