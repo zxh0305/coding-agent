@@ -110,19 +110,6 @@ window.ConversationInputsUI = (() => {
         steerDock.append(row);
       }
     }
-    // 同步在对话流最底部渲染待注入胶囊，让用户盯输出时也能看到
-    const oldBanner = document.getElementById("timeline-steer-banner");
-    if (oldBanner) oldBanner.remove();
-    const chat = document.getElementById("chat");
-    if (running && list.length && chat) {
-      const b = document.createElement("div");
-      b.id = "timeline-steer-banner";
-      b.className = "timeline-steer-banner";
-      const preview = list.map(x => (x.text || "").replace(/\s+/g, " ").trim()).join("；");
-      b.innerHTML = `<span class="sd-dot"></span><span class="tsb-tag">待注入插话</span><span class="tsb-text"></span><span class="tsb-sub">等待当前工具完成后注入…</span>`;
-      b.querySelector(".tsb-text").textContent = preview;
-      chat.appendChild(b);
-    }
   }
   function sync(isRunning=!!streaming) {
     running=!!isRunning;
