@@ -122,13 +122,23 @@ class WorkspaceRoutes:
                 ws = None
 
         if ws:
-            # 绑定工作区优先且独占：docs/src 这类大众名在主目录下几乎必然撞车，
-            # 混进候选会把"唯一命中直接附带"劣化成"多候选人工确认"。
+            # 绑定工作区优先：未传子项指纹时工作区独占（避免 docs/src 等大众名与 home 撞车）；
+            # 若前端传了子项指纹（拖拽文件夹），先校验工作区候选是否真的匹配子项——
+            # 只有子项命中时才直接返回工作区候选，否则回落到主目录（如 Desktop/skills），
+            # 防止把工作区里毫不相干的同名目录指鹿为马当成用户从桌面拖入的目录。
             raw = _find_dir_by_name(Path(ws), name, 6, _RESOLVE_CAP)
-            cands = [str(p.resolve()) for p in raw]
-            cands.sort(key=lambda s: (s.count(os.sep), s))
-            best = cands[0] if len(cands) == 1 else None
-            return self._json({"candidates": cands[:_RESOLVE_CAP], "best": best})
+            ws_cands = [str(p.resolve()) for p in raw]
+            if ws_cands:
+                if wanted:
+                    matched = [s for s in ws_cands if _child_match(Path(s), wanted) > 0]
+                    if matched:
+                        matched.sort(key=lambda s: (-_child_match(Path(s), wanted), s.count(os.sep), s))
+                        best = matched[0] if len(matched) == 1 else None
+                        return self._json({"candidates": matched[:_RESOLVE_CAP], "best": best})
+                else:
+                    ws_cands.sort(key=lambda s: (s.count(os.sep), s))
+                    best = ws_cands[0] if len(ws_cands) == 1 else None
+                    return self._json({"candidates": ws_cands[:_RESOLVE_CAP], "best": best})
 
         # 没绑工作区：主目录浅层兜底，按来源分层 + 子项指纹打分。
         # 遍历阶段使用更宽的扫描上限（_RESOLVE_SCAN_CAP），避免同名目录过多时

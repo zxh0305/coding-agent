@@ -114,6 +114,28 @@ class TestResolveFolderRoute(ResolveTestBase):
         finally:
             rw._home = orig
 
+    def test_workspace_child_mismatch_falls_back_to_desktop(self):
+        """绑定工作区里有同名目录但子项指纹完全不匹配 → 回落到 Desktop 精准命中真身。"""
+        import routes.workspace as rw
+        (self.ws / "skills" / "pptx").mkdir(parents=True, exist_ok=True)
+        fake_home = Path(self.tmp) / "fakehome"
+        desk_skills = fake_home / "Desktop" / "skills"
+        (desk_skills / "mai-portal-db").mkdir(parents=True)
+        (desk_skills / "geo-db-connect").mkdir(parents=True)
+        orig = rw._home
+        rw._home = lambda: fake_home
+        try:
+            h = FakeHandler({
+                "name": ["skills"],
+                "children": ["mai-portal-db,geo-db-connect"],
+                "session_id": ["s1"],
+            })
+            h._handle_fs_resolve_folder()
+            self.assertEqual(h.status, 200)
+            self.assertEqual(h.out["best"], str(desk_skills.resolve()))
+        finally:
+            rw._home = orig
+
     def test_home_fallback_when_no_workspace(self):
         """没绑工作区：按主目录浅层兜底（主目录指向临时目录，不碰真 home）。"""
         import routes.workspace as rw
