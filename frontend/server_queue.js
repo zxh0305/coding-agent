@@ -81,6 +81,44 @@ window.ServerQueueUI = (() => {
         row.title = item.reason; text.textContent = `${item.reason} · ${text.textContent}`;
         add("继续排队","resume");
       }
+      if (streaming && activeTurnMid && !(item.attachments && item.attachments.length)) {
+        const steerBtn = document.createElement("button");
+        steerBtn.type = "button";
+        steerBtn.className = "q-btn steer";
+        steerBtn.textContent = "⚡ 立即插话";
+        steerBtn.title = "转为中途插话：不中断当前工具，完成后立即注入当前回合";
+        steerBtn.onclick = async () => {
+          if (!streaming || !activeTurnMid || sid !== currentSession) {
+            toast("当前没有正在进行的回合，已保留在排队中");
+            return;
+          }
+          steerBtn.disabled = true;
+          try {
+            const original = await api(`/api/sessions/${encodeURIComponent(sid)}/queue?mid=${encodeURIComponent(item.mid)}`);
+            if (sid !== currentSession) return;
+            const fullText = (original.text || "").trim();
+            if (!fullText) throw new Error("空内容无法转为插话");
+            const nonce = crypto.randomUUID?.() || (Date.now().toString(16) + Math.random().toString(16).slice(2));
+            await api(`/api/sessions/${encodeURIComponent(sid)}/inputs`, {
+              method: "POST",
+              body: JSON.stringify({
+                message: fullText,
+                nonce,
+                user_mid: activeTurnMid,
+                expected_workspace: typeof confirmedWorkspace !== "undefined" ? confirmedWorkspace : undefined,
+              }),
+            });
+            try { await change(sid, { ...item, revision: original.revision }, "cancel"); } catch {}
+            toast("✓ 已转为立即插话，当前工具完成后注入");
+            void ConversationInputsUI.refresh();
+          } catch (error) {
+            if (sid === currentSession) toast("转为插话失败：" + error.message);
+          } finally {
+            await refresh();
+          }
+        };
+        controls.append(steerBtn);
+      }
       add("上移","up",index===0); add("下移","down",index===items.length-1);
       add("编辑","edit",item.editable===false); add("移除","cancel"); row.append(controls); bar.append(row);
     }

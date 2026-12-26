@@ -6822,7 +6822,7 @@ async function openFolderAttachment(folderPath, relFile = "") {
       back.type = "button";
       back.textContent = "← 返回文件列表";
       back.style.cssText = "padding:3px 8px;border-radius:6px;border:1px solid var(--line-2);background:var(--panel-c);color:var(--fg);cursor:pointer;font-size:11.5px;";
-      back.onclick = () => openFolderAttachment(folderPath);
+      back.onclick = (e) => { e.stopPropagation(); openFolderAttachment(folderPath); };
       const title = document.createElement("span");
       title.textContent = `${data.file} (${fmtBytes(data.bytes)})`;
       title.style.cssText = "color:var(--fg-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
@@ -6861,7 +6861,7 @@ async function openFolderAttachment(folderPath, relFile = "") {
         row.type = "button";
         row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:7px;border:1px solid var(--line);background:var(--panel-c);color:var(--fg);cursor:pointer;text-align:left;font-size:12px;";
         row.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.rel)}</span><span style="color:var(--fg-4);font-size:11px;flex:none;">${fmtBytes(f.bytes)}</span>`;
-        row.onclick = () => openFolderAttachment(folderPath, f.rel);
+        row.onclick = (e) => { e.stopPropagation(); openFolderAttachment(folderPath, f.rel); };
         ul.appendChild(row);
       }
       wrap.appendChild(ul);

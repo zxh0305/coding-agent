@@ -2266,6 +2266,13 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 .mid-btn.queue { border: none; background: var(--accent); color: #fff; }
 .mid-btn.queue:hover { opacity: .9; }
 .mid-kbd { opacity: .75; font-size: 11px; }
+.q-btn.steer {
+  border-color: color-mix(in srgb, var(--warn, #d97706) 45%, var(--line)) !important;
+  background: color-mix(in srgb, var(--warn, #d97706) 12%, transparent) !important;
+  color: var(--warn, #d97706) !important;
+  font-weight: 500;
+}
+.q-btn.steer:hover { background: color-mix(in srgb, var(--warn, #d97706) 20%, transparent) !important; }
 
 /* 弹窗顶层通知条（位于 dialog 内部，不被 showModal Top-Layer 遮挡） */
 .db2-toast {
