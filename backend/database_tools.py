@@ -152,9 +152,18 @@ def _parse_connection_url(url: str) -> dict:
             "user": unquote(parsed.username or ""),
             "password": unquote(parsed.password or ""),
         }
+    if scheme in ("postgresql", "postgres", "postgresql+psycopg2", "postgresql+psycopg"):
+        return {
+            "kind": "postgresql",
+            "host": parsed.hostname or "",
+            "port": parsed.port or 5432,
+            "database": unquote((parsed.path or "").lstrip("/")),
+            "user": unquote(parsed.username or ""),
+            "password": unquote(parsed.password or ""),
+        }
     if scheme == "sqlite":
         return {"kind": "sqlite", "path": unquote(parsed.path or "")}
-    raise ValueError(f"暂不支持该连接协议「{scheme or raw}」，目前支持 MySQL 与 SQLite")
+    raise ValueError(f"暂不支持该连接协议「{scheme or raw}」，目前支持 MySQL、PostgreSQL 与 SQLite")
 
 
 def database_save_connection(
@@ -167,6 +176,12 @@ def database_save_connection(
     database=None,
     user=None,
     password=None,
+    ssh_enabled=False,
+    ssh_host=None,
+    ssh_port=22,
+    ssh_user=None,
+    ssh_password=None,
+    ssh_key_path=None,
     env="dev",
     agent_policy=None,
     aliases="",
@@ -182,7 +197,7 @@ def database_save_connection(
 
     try:
         parsed = _parse_connection_url(url) if url else {}
-        final_kind = str(kind or parsed.get("kind") or ("sqlite" if (path or parsed.get("path")) else "mysql")).strip().lower()
+        final_kind = databases._normalize_kind(kind or parsed.get("kind") or ("sqlite" if (path or parsed.get("path")) else "mysql"))
         final_env = str(env or "dev").strip().lower()
         if final_env not in ("prod", "stg", "dev"):
             final_env = "dev"
@@ -212,11 +227,20 @@ def database_save_connection(
                 p = Path(workspace) / p
             body["path"] = str(p.resolve()) if raw_path else ""
         else:
+            default_port = 5432 if final_kind == "postgresql" else 3306
             body["host"] = str(host or parsed.get("host") or "").strip()
-            body["port"] = int(port or parsed.get("port") or 3306)
+            body["port"] = int(port or parsed.get("port") or default_port)
             body["database"] = str(database or parsed.get("database") or "").strip()
             body["user"] = str(user or parsed.get("user") or "").strip()
             body["password"] = str(password if password is not None else parsed.get("password", ""))
+            use_ssh = bool(ssh_enabled or ssh_host)
+            body["ssh_enabled"] = use_ssh
+            if use_ssh:
+                body["ssh_host"] = str(ssh_host or "").strip()
+                body["ssh_port"] = int(ssh_port or 22)
+                body["ssh_user"] = str(ssh_user or "").strip()
+                body["ssh_password"] = str(ssh_password or "")
+                body["ssh_key_path"] = str(ssh_key_path or "").strip()
 
         cid = databases.save(uid, workspace, body)
         connected = False
@@ -229,6 +253,8 @@ def database_save_connection(
                 connect_error = str(err)
 
         target = body["path"] if final_kind == "sqlite" else f"{body['host']}:{body['port']}/{body['database']}"
+        if body.get("ssh_enabled"):
+            target += f" (via SSH {body['ssh_host']}:{body['ssh_port']})"
         return json.dumps({
             "ok": True,
             "result": {
@@ -238,6 +264,7 @@ def database_save_connection(
                 "env": final_env,
                 "agent_policy": final_policy,
                 "aliases": body["aliases"],
+                "ssh_enabled": bool(body.get("ssh_enabled")),
                 "target": target,
                 "updated_existing": bool(existing),
                 "connected": connected,
@@ -335,22 +362,28 @@ SCHEMAS = [
         "type": "function",
         "function": {
             "name": "database_save_connection",
-            "description": "创建或更新一个数据库连接并保存到「数据库工作台」（支持 MySQL 和 SQLite，支持直接传 mysql:// 或 sqlite:/// 连接串，或分别传 host/port/database/user/password/path）。保存后默认测试连通性，绝不在返回中暴露密码。",
+            "description": "创建或更新一个数据库连接并保存到「数据库工作台」（支持 MySQL、PostgreSQL 和 SQLite，支持 SSH 跳板机隧道，支持直接传 mysql://、postgresql:// 或 sqlite:/// 连接串，或分别传 host/port/database/user/password/ssh_* 参数）。保存后默认测试连通性，绝不在返回中暴露密码。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "连接名称（如：测试库、本地业务库）"},
-                    "kind": {"type": "string", "enum": ["mysql", "sqlite"], "description": "数据库类型（传 url 或 path 时可省略自动推断）"},
-                    "url": {"type": "string", "description": "可选：连接串，如 mysql://user:pass@host:3306/dbname 或 sqlite:////abs/path.db"},
+                    "name": {"type": "string", "description": "连接名称（如：GEO 生产库、麦芽生产库）"},
+                    "kind": {"type": "string", "enum": ["mysql", "postgresql", "sqlite"], "description": "数据库类型（传 url 或 path 时可省略自动推断）"},
+                    "url": {"type": "string", "description": "可选：连接串，如 postgresql://user:pass@127.0.0.1:5450/geo 或 mysql://user:pass@host:3306/dbname"},
                     "path": {"type": "string", "description": "SQLite 文件路径"},
-                    "host": {"type": "string", "description": "MySQL 主机地址"},
-                    "port": {"type": "integer", "description": "MySQL 端口，默认 3306"},
-                    "database": {"type": "string", "description": "MySQL 数据库名"},
-                    "user": {"type": "string", "description": "MySQL 用户名"},
-                    "password": {"type": "string", "description": "MySQL 密码"},
+                    "host": {"type": "string", "description": "MySQL/PostgreSQL 主机地址（启用 SSH 隧道时填跳板机视角地址如 127.0.0.1）"},
+                    "port": {"type": "integer", "description": "数据库端口（MySQL 默认 3306，PostgreSQL 默认 5432）"},
+                    "database": {"type": "string", "description": "数据库名"},
+                    "user": {"type": "string", "description": "数据库用户名"},
+                    "password": {"type": "string", "description": "数据库密码"},
+                    "ssh_enabled": {"type": "boolean", "description": "是否启用 SSH 隧道（传入 ssh_host 时自动为 true）"},
+                    "ssh_host": {"type": "string", "description": "SSH 跳板机主机地址"},
+                    "ssh_port": {"type": "integer", "description": "SSH 端口，默认 22"},
+                    "ssh_user": {"type": "string", "description": "SSH 用户名"},
+                    "ssh_password": {"type": "string", "description": "SSH 密码"},
+                    "ssh_key_path": {"type": "string", "description": "可选：SSH 私钥文件路径"},
                     "env": {"type": "string", "enum": ["dev", "stg", "prod"], "description": "环境标签：dev(本地/开发)、stg(测试)、prod(生产)，默认 dev"},
                     "agent_policy": {"type": "string", "enum": ["ro", "rw_confirm", "deny"], "description": "Agent 访问策略：ro(仅只读)、rw_confirm(允许读写)、deny(禁止访问)；prod 默认 ro，其他默认 rw_confirm"},
-                    "aliases": {"type": "string", "description": "可选：别名/备注，便于后续口语查库（如：生产库, 订单主库）"},
+                    "aliases": {"type": "string", "description": "可选：别名/备注，便于后续口语查库（如：生产库, geo测试库）"},
                     "test": {"type": "boolean", "description": "保存后是否立即测试连接，默认 true"},
                 },
                 "required": ["name"],

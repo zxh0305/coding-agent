@@ -34,7 +34,11 @@ def _alive(entry):
     try:
         if time.monotonic()-entry['used']>900:_close(entry);return False
         if hasattr(conn,'ping'):conn.ping(reconnect=False)
-        else:conn.execute('SELECT 1').close()
+        elif hasattr(conn,'execute'):conn.execute('SELECT 1').close()
+        else:
+            with conn.cursor() as cur:
+                cur.execute('SELECT 1')
+                cur.fetchone()
         return True
     except Exception:_close(entry);return False
 
@@ -107,7 +111,9 @@ def execute(uid,workspace,ident,sql):
                 except Exception:_close(entry)
             reason={1045:'数据库账号认证失败',1142:'数据库账号没有执行该操作的权限',1143:'数据库账号没有所需字段权限',1290:'数据库服务拒绝写入（只读实例或账号限制）',1064:'SQL 语法错误',1146:'表不存在',2003:'无法连接数据库服务',2006:'连接已断开，执行结果未确认；请先核对数据库',2013:'连接中断，执行结果未确认；请先核对数据库，勿直接重复写入',3024:'SQL 执行超时'}.get(code)
             if isinstance(error,ValueError):raise
-            raise ValueError(reason or ('SQL 执行失败：'+str(error) if item['kind']=='sqlite' else 'SQL 执行失败，请检查语法、账号权限与连接状态')) from None
+            if item['kind'] in ('sqlite','postgresql'):
+                raise ValueError(reason or ('SQL 执行失败：'+str(error).strip().splitlines()[0][:240])) from None
+            raise ValueError(reason or 'SQL 执行失败，请检查语法、账号权限与连接状态') from None
         finally:
             if cursor is not None:
                 try:cursor.close()

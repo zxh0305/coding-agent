@@ -1,5 +1,7 @@
-# Installed by the default project requirements, including MySQL authentication.
+# Installed by the default project requirements, including MySQL, PostgreSQL & SSH tunnel support.
 PyMySQL[rsa]==1.2.3
+psycopg2-binary==2.9.13
+paramiko==5.1.0
 
 # 内置浏览器（browser_* 工具）。只装 Python 包；浏览器内核由 start.py 单独
 # 执行 `playwright install chromium` 装（约 190MB，失败不阻断启动）。

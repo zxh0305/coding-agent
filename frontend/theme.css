@@ -2179,6 +2179,11 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
   color: var(--fg-3); display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
 }
 .db2-pw-eye:hover { background: var(--fill-hover); color: var(--fg); }
+.db2-ssh-box { margin-top: 8px; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 8px; }
+.db2-ssh-toggle { display: flex !important; flex-direction: row !important; align-items: center; gap: 7px; cursor: pointer; font-weight: 500; color: var(--fg); margin: 0; }
+.db2-ssh-toggle input[type=checkbox] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+#db2-ssh-fields { display: flex; flex-direction: column; gap: 8px; }
+#db2-ssh-fields[hidden] { display: none !important; }
 
 /* 弹窗顶层通知条（位于 dialog 内部，不被 showModal Top-Layer 遮挡） */
 .db2-toast {

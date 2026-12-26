@@ -147,7 +147,8 @@ def generate_sql(uid: int, workspace: str, conn_id: str, prompt: str, *, table: 
     if not q or len(q) > 1000:
         raise ValueError("请输入想查询的中文描述（1–1000 字）")
     item = databases._normalize_meta(databases._get(uid, workspace, conn_id))
-    dialect = "MySQL" if item["kind"] == "mysql" else "SQLite"
+    kind = databases._normalize_kind(item["kind"])
+    dialect = "PostgreSQL" if kind == "postgresql" else ("MySQL" if kind == "mysql" else "SQLite")
     ro_only = item.get("env") == "prod" or item.get("agent_policy") == "ro"
     schema_txt = _schema_context(uid, workspace, conn_id, table=str(table or "").strip(), prompt=q)
 

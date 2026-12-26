@@ -76,7 +76,7 @@ class DatabaseRoutes:
             if action=='ddl':return self._json(databases.table_ddl(uid,workspace,body.get('id'),body.get('table')))
             if action=='reveal_password':
                 item=databases._get(uid,workspace,body.get('id'))
-                return self._json({'password':item.get('password','')})
+                return self._json({'password':item.get('password',''), 'ssh_password':item.get('ssh_password','')})
             if action=='ai_sql':
                 from services import database_ai
                 msid=body.get('model_session_id') or sid or None

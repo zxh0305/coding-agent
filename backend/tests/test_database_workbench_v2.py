@@ -223,3 +223,33 @@ def test_agent_can_save_connection_to_workbench(tmp_path, monkeypatch):
     assert r2["result"]["agent_policy"] == "ro"
     assert r2["result"]["target"] == "10.0.0.8:3307/prod_biz"
     assert "TopSecretPass99" not in json.dumps(r2)
+
+    # 4. PostgreSQL + SSH 隧道保存，密码与 SSH 密码均不泄露到列表或工具返回
+    r3 = json.loads(database_tools.database_save_connection(
+        name="GEO 生产库",
+        kind="postgresql",
+        host="127.0.0.1",
+        port=5450,
+        database="geo",
+        user="geo",
+        password="PgSecretPassword",
+        ssh_enabled=True,
+        ssh_host="47.93.227.168",
+        ssh_port=32122,
+        ssh_user="deploy",
+        ssh_password="SshSecretPassword",
+        env="prod",
+        aliases="geo生产",
+        test=False,
+        ctx=ctx,
+    ))
+    assert r3["ok"] is True
+    assert r3["result"]["kind"] == "postgresql"
+    assert r3["result"]["ssh_enabled"] is True
+    assert r3["result"]["agent_policy"] == "ro"
+    assert "PgSecretPassword" not in json.dumps(r3)
+    assert "SshSecretPassword" not in json.dumps(r3)
+    conns = databases.connections(uid, None)
+    pg_conn = next(x for x in conns if x["name"] == "GEO 生产库")
+    assert pg_conn["ssh_enabled"] is True
+    assert "password" not in pg_conn and "ssh_password" not in pg_conn

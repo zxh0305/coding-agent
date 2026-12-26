@@ -206,7 +206,7 @@
         <label>环境标签<select name="env"><option value="prod">🔴 生产环境 (PROD)</option><option value="stg">🟡 测试/预发 (STG)</option><option value="dev" selected>🟢 本地/开发 (DEV)</option></select></label>
       </div>
       <div class="db2-form-grid">
-        <label>数据库类型<select name="kind"><option value="sqlite">SQLite</option><option value="mysql">MySQL</option></select></label>
+        <label>数据库类型<select name="kind"><option value="sqlite">SQLite</option><option value="mysql">MySQL</option><option value="postgresql">PostgreSQL</option></select></label>
         <label>Agent 访问权限<select name="agent_policy"><option value="ro">仅只读查询（生产推荐）</option><option value="rw_confirm" selected>允许读写（增删改查）</option><option value="deny">禁止 Agent 访问</option></select></label>
       </div>
       <label>别名 / 备注（帮 Agent 识别“查生产库”“查测试库”等口语）<input name="aliases" placeholder="例如：生产库, prod, 订单主库" maxlength="200"></label>
@@ -215,6 +215,14 @@
         <div class="db2-form-grid db2-host-grid"><label>主机地址<input name="host" placeholder="127.0.0.1" spellcheck="false"></label><label>端口<input name="port" type="number" value="3306"></label></div>
         <label>数据库名称<input name="database" placeholder="数据库名" spellcheck="false"></label>
         <div class="db2-form-grid"><label>用户名<input name="user" placeholder="数据库用户名" autocomplete="off"></label><label>密码<div class="db2-pw-wrap"><input id="db2-pw-input" name="password" type="password" placeholder="输入连接密码" autocomplete="new-password"><button type="button" id="db2-pw-toggle" class="db2-pw-eye" title="显示/隐藏密码" aria-label="显示/隐藏密码">${icon('eye', 14)}</button></div></label></div>
+        <div class="db2-ssh-box">
+          <label class="db2-ssh-toggle"><input type="checkbox" id="db2-ssh-enabled" name="ssh_enabled"> 使用 SSH 隧道（跳板机转发）</label>
+          <div id="db2-ssh-fields" hidden>
+            <div class="db2-form-grid db2-host-grid"><label>SSH 主机<input name="ssh_host" placeholder="跳板机 IP 或域名" spellcheck="false"></label><label>SSH 端口<input name="ssh_port" type="number" value="22"></label></div>
+            <div class="db2-form-grid"><label>SSH 用户名<input name="ssh_user" placeholder="deploy / root" autocomplete="off"></label><label>SSH 密码<div class="db2-pw-wrap"><input id="db2-ssh-pw-input" name="ssh_password" type="password" placeholder="输入 SSH 密码" autocomplete="new-password"><button type="button" id="db2-ssh-pw-toggle" class="db2-pw-eye" title="显示/隐藏 SSH 密码" aria-label="显示/隐藏 SSH 密码">${icon('eye', 14)}</button></div></label></div>
+            <label>SSH 私钥路径（可选，留空则用密码认证）<input name="ssh_key_path" placeholder="例如：~/.ssh/id_rsa" spellcheck="false"></label>
+          </div>
+        </div>
       </div>
       <p id="db2-cm-status" class="db-help" role="status"></p>
       <footer class="db2-modal-foot">
@@ -537,8 +545,11 @@
     badge.className = 'db2-badge env-' + env;
     badge.textContent = envLabel(env);
     el('db2-conn-name').textContent = c ? c.name : '尚未添加连接';
+    const kindLabel = k => (k === 'postgresql' ? 'PostgreSQL' : k === 'mysql' ? 'MySQL' : 'SQLite');
     el('db2-conn-meta').textContent = c
-      ? (c.kind === 'sqlite' ? 'SQLite · ' + (c.path || '').split(/[\\/]/).pop() : `MySQL · ${c.host}:${c.port} / ${c.database}`)
+      ? (c.kind === 'sqlite'
+        ? 'SQLite · ' + (c.path || '').split(/[\\/]/).pop()
+        : `${kindLabel(c.kind)} · ${c.host}:${c.port} / ${c.database}${c.ssh_enabled ? ' · SSH 隧道' : ''}`)
       : '点击左侧「＋ 新建」添加数据库';
     const pol = c?.agent_policy || 'rw_confirm';
     const polBtn = el('db2-policy-btn');
@@ -568,12 +579,12 @@
       const card = document.createElement('div');
       card.className = 'db2-conn-card' + (item.id === el('db-list').value ? ' active' : '');
       const env = String(item.env || 'dev').toLowerCase();
-      const kind = String(item.kind || 'db').toUpperCase();
+      const kind = String(item.kind || 'db').toLowerCase() === 'postgresql' ? 'PG' : String(item.kind || 'db').toUpperCase();
       const connected = connectionStates[item.id] === true;
       const isConnecting = connectingIds.has(item.id);
       const stCls = isConnecting ? 'busy' : connected ? 'on' : 'off';
       const stTxt = isConnecting ? '连接中…' : connected ? '已连接' : '未连接';
-      const dbSub = item.database || (item.path || '').split(/[\\/]/).pop() || '';
+      const dbSub = (item.database || (item.path || '').split(/[\\/]/).pop() || '') + (item.ssh_enabled ? ' (SSH)' : '');
       card.innerHTML = `
         <div class="db2-cc-top">
           <span class="db2-cc-name" title="${escHtml(item.name)}">${escHtml(item.name)}</span>
@@ -837,22 +848,75 @@
   // ---------- 弹窗操作 ----------
   function setConnKind() {
     const k = cmEl('[name=kind]').value;
+    const isRemote = k === 'mysql' || k === 'postgresql';
     cmEl('#db-sqlite').hidden = k !== 'sqlite';
-    cmEl('#db-mysql').hidden = k !== 'mysql';
+    cmEl('#db-mysql').hidden = !isRemote;
+    const portInp = cmEl('[name=port]');
+    if (!cmEl('[name=id]').value && portInp) {
+      if (k === 'postgresql' && (!portInp.value || portInp.value === '3306')) portInp.value = '5432';
+      if (k === 'mysql' && (!portInp.value || portInp.value === '5432')) portInp.value = '3306';
+    }
+    syncSshFields();
+  }
+  function syncSshFields() {
+    const box = cmEl('#db2-ssh-fields');
+    const chk = cmEl('#db2-ssh-enabled');
+    if (box && chk) box.hidden = !chk.checked;
   }
   let pwLoadedForId = null, pwMaskedSentinel = false;
-  function resetPwField(isEditMysql) {
+  let sshPwLoadedForId = null, sshPwMaskedSentinel = false;
+  function resetPwField(isEditRemote, isEditSsh) {
     const inp = cmEl('#db2-pw-input');
     const eye = cmEl('#db2-pw-toggle');
-    if (!inp) return;
-    pwLoadedForId = null;
-    pwMaskedSentinel = !!isEditMysql;
-    inp.type = 'password';
-    inp.value = isEditMysql ? '••••••••' : '';
-    inp.placeholder = isEditMysql ? '点击右侧眼睛查看或直接输入新密码' : '输入连接密码';
-    if (eye) eye.innerHTML = icon('eye', 14);
+    if (inp) {
+      pwLoadedForId = null;
+      pwMaskedSentinel = !!isEditRemote;
+      inp.type = 'password';
+      inp.value = isEditRemote ? '••••••••' : '';
+      inp.placeholder = isEditRemote ? '点击右侧眼睛查看或直接输入新密码' : '输入连接密码';
+      if (eye) eye.innerHTML = icon('eye', 14);
+    }
+    const sinp = cmEl('#db2-ssh-pw-input');
+    const seye = cmEl('#db2-ssh-pw-toggle');
+    if (sinp) {
+      sshPwLoadedForId = null;
+      sshPwMaskedSentinel = !!isEditSsh;
+      sinp.type = 'password';
+      sinp.value = isEditSsh ? '••••••••' : '';
+      sinp.placeholder = isEditSsh ? '点击右侧眼睛查看或直接输入新 SSH 密码' : '输入 SSH 密码';
+      if (seye) seye.innerHTML = icon('eye', 14);
+    }
   }
   cmEl('#db2-pw-input').addEventListener('input', () => { pwMaskedSentinel = false; });
+  cmEl('#db2-ssh-pw-input').addEventListener('input', () => { sshPwMaskedSentinel = false; });
+  cmEl('#db2-ssh-enabled').addEventListener('change', syncSshFields);
+  cmEl('#db2-ssh-pw-toggle').onclick = async () => {
+    const inp = cmEl('#db2-ssh-pw-input');
+    const eye = cmEl('#db2-ssh-pw-toggle');
+    const id = cmEl('[name=id]').value;
+    if (inp.type === 'password') {
+      if (id && sshPwMaskedSentinel && sshPwLoadedForId !== id) {
+        try {
+          const r = await api('/api/databases', {
+            method: 'POST',
+            body: JSON.stringify({ global: true, id, action: 'reveal_password' }),
+          });
+          inp.value = r.ssh_password || '';
+          sshPwLoadedForId = id;
+          sshPwMaskedSentinel = false;
+        } catch (err) {
+          cmEl('#db2-cm-status').textContent = '读取 SSH 密码失败：' + err.message;
+          cmEl('#db2-cm-status').dataset.tone = 'error';
+          return;
+        }
+      }
+      inp.type = 'text';
+      if (eye) eye.innerHTML = icon('eye-off', 14) || icon('eye', 14);
+    } else {
+      inp.type = 'password';
+      if (eye) eye.innerHTML = icon('eye', 14);
+    }
+  };
   cmEl('#db2-pw-toggle').onclick = async () => {
     const inp = cmEl('#db2-pw-input');
     const eye = cmEl('#db2-pw-toggle');
@@ -889,12 +953,14 @@
       cmEl('#db2-cm-title').textContent = '编辑数据库连接';
       const env = item.env || 'dev';
       const policy = item.agent_policy || (env === 'prod' ? 'ro' : 'rw_confirm');
-      const defaults = { env, agent_policy: policy, port: '3306', kind: 'sqlite' };
-      for (const f of ['id', 'name', 'kind', 'env', 'agent_policy', 'aliases', 'path', 'host', 'port', 'database', 'user']) {
+      const defPort = item.kind === 'postgresql' ? '5432' : '3306';
+      const defaults = { env, agent_policy: policy, port: defPort, ssh_port: '22', kind: 'sqlite' };
+      for (const f of ['id', 'name', 'kind', 'env', 'agent_policy', 'aliases', 'path', 'host', 'port', 'database', 'user', 'ssh_host', 'ssh_port', 'ssh_user', 'ssh_key_path']) {
         const inp = cmEl('[name=' + f + ']');
         if (inp) inp.value = (item[f] !== undefined && item[f] !== null && item[f] !== '') ? item[f] : (defaults[f] ?? '');
       }
-      resetPwField(item.kind === 'mysql');
+      cmEl('#db2-ssh-enabled').checked = !!item.ssh_enabled;
+      resetPwField(item.kind === 'mysql' || item.kind === 'postgresql', !!item.ssh_enabled);
       cmEl('#db-test').hidden = false;
       cmEl('#db-remove').hidden = false;
     } else {
@@ -902,7 +968,9 @@
       cmEl('[name=id]').value = '';
       cmEl('[name=env]').value = 'dev';
       cmEl('[name=agent_policy]').value = 'rw_confirm';
-      resetPwField(false);
+      cmEl('#db2-ssh-enabled').checked = false;
+      cmEl('[name=ssh_port]').value = '22';
+      resetPwField(false, false);
       cmEl('#db-test').hidden = true;
       cmEl('#db-remove').hidden = true;
     }
@@ -1137,8 +1205,10 @@
     if (saving) return;
     saving = true;
     const body = Object.fromEntries(new FormData(e.target));
+    body.ssh_enabled = !!cmEl('#db2-ssh-enabled')?.checked;
     // 未改动掩码占位时传空串，后端自动保留原密码
     if (pwMaskedSentinel) body.password = '';
+    if (sshPwMaskedSentinel) body.ssh_password = '';
     try {
       await run(async v => {
         const saved = await request({ action: 'save', ...body }, v);
