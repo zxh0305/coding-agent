@@ -45,15 +45,16 @@ class DatabaseRoutes:
             if action=='status':return self._json({'statuses':{item['id']:runtime.status(uid,workspace,item['id']) for item in databases.connections(uid,workspace)}})
             if action=='execute':
                 conn_meta=databases._normalize_meta(databases._get(uid,workspace,body.get('id')))
+                sql_title=str(body.get('title') or '').strip()
                 try:
                     res=runtime.execute(uid,workspace,body.get('id'),body.get('sql'))
                     history.record(uid,conn_meta['id'],conn_meta['name'],conn_meta['env'],body.get('sql',''),
                                    source='user',status='ok',elapsed_ms=res.get('elapsed_ms',0),
-                                   rows=len(res.get('rows') or []),affected_rows=res.get('affected_rows'))
+                                   rows=len(res.get('rows') or []),affected_rows=res.get('affected_rows'),title=sql_title)
                     return self._json(res)
                 except ValueError as err:
                     history.record(uid,conn_meta['id'],conn_meta['name'],conn_meta['env'],body.get('sql',''),
-                                   source='user',status='error',error=str(err))
+                                   source='user',status='error',error=str(err),title=sql_title)
                     raise
             if action=='snippets':return self._json({'items':snippets.list_snippets(uid,workspace,body.get('id') if global_scope else None)})
             if action=='snippet_save':return self._json({'id':snippets.save(uid,workspace,body,body.get('id') if global_scope else None)})

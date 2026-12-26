@@ -130,6 +130,12 @@ def test_history_isolated_by_conn_id(tmp_path, monkeypatch):
 
     only_a = history.list_history(uid, source="user", conn_id="conn_a")
     assert len(only_a) == 1 and only_a[0]["conn_id"] == "conn_a"
+    assert only_a[0]["title"] == "查询 a_tbl"
+
+    # 显式传入用途标题（如 AI 写 SQL 提示词）优先保留
+    history.record(uid, "conn_a", "A库", "dev", "SELECT COUNT(*) FROM users", source="user", title="查一下总用户数")
+    titled = history.list_history(uid, source="user", conn_id="conn_a")
+    assert titled[0]["title"] == "查一下总用户数"
 
     only_b = history.list_history(uid, source="user", conn_id="conn_b")
     assert len(only_b) == 1 and only_b[0]["conn_id"] == "conn_b"

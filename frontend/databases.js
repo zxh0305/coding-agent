@@ -278,6 +278,7 @@
   let selectedTable = null, tablePage = 0, rowPage = 0, hasTables = false, hasRows = false;
   let activeTab = 'sql', sqlSubTab = 'snippets', search = '', searchTimer = null;
   let lastGridData = null, lastSqlData = null, lastDdl = '', selectedCell = null;
+  let lastSqlMeta = { sql: '', title: '' };
 
   const key = () => JSON.stringify([typeof authToken !== 'undefined' ? authToken : '']);
   const valid = v => dialog.open && context && context.key === key() && (v === undefined || v === generation);
@@ -748,8 +749,8 @@
             <div><button type="button" class="act-fill">填入</button><button type="button" class="act-run primary">▶ 运行</button></div>
             <div><button type="button" class="act-edit">编辑</button><button type="button" class="act-del danger">删除</button></div>
           </div>`;
-        card.querySelector('.act-fill').onclick = () => { el('db-sql').value = s.sql; saveSqlDraft(); el('db-sql').focus(); };
-        card.querySelector('.act-run').onclick = () => { el('db-sql').value = s.sql; saveSqlDraft(); el('db-run').click(); };
+        card.querySelector('.act-fill').onclick = () => { el('db-sql').value = s.sql; lastSqlMeta = { sql: s.sql.trim(), title: s.name || '' }; saveSqlDraft(); el('db-sql').focus(); };
+        card.querySelector('.act-run').onclick = () => { el('db-sql').value = s.sql; lastSqlMeta = { sql: s.sql.trim(), title: s.name || '' }; saveSqlDraft(); el('db-run').click(); };
         card.querySelector('.act-edit').onclick = () => openSnippetModal(s);
         card.querySelector('.act-del').onclick = () => void run(async v => {
           await request({ action: 'snippet_remove', snippet_id: s.id }, v);
@@ -758,7 +759,7 @@
         box.append(card);
       }
     } else {
-      const list = userHistory.filter(h => !q || (h.sql || '').toLowerCase().includes(q) || (h.conn_name || '').toLowerCase().includes(q));
+      const list = userHistory.filter(h => !q || (h.title || '').toLowerCase().includes(q) || (h.sql || '').toLowerCase().includes(q) || (h.conn_name || '').toLowerCase().includes(q));
       if (!list.length) {
         box.innerHTML = '<div class="db2-side-empty">暂无历史查询记录</div>';
         return;
@@ -766,13 +767,13 @@
       for (const h of list) {
         const card = document.createElement('div');
         card.className = 'db2-sn-card';
-        const env = h.env || 'dev';
+        const titleTxt = h.title || 'SQL 查询';
         const okTxt = h.status === 'ok'
           ? `<span class="db2-ok">✓ ${h.elapsed_ms || 0}ms · ${h.affected_rows !== null && h.affected_rows !== undefined ? '影响 ' + h.affected_rows + ' 行' : (h.rows || 0) + ' 行'}</span>`
           : `<span class="db2-err">✕ ${escHtml(h.error || '执行失败')}</span>`;
         card.innerHTML = `
           <div class="db2-sn-head">
-            <span class="db2-hi-conn"><span class="db2-mini-badge env-${env}">${env.toUpperCase()}</span>${escHtml(h.conn_name || '')}</span>
+            <strong title="${escHtml(titleTxt)}">${escHtml(titleTxt)}</strong>
             <span class="db2-sn-meta">${fmtTime(h.ts)}</span>
           </div>
           <pre class="db2-sn-sql">${escHtml(h.sql)}</pre>
@@ -780,8 +781,8 @@
             ${okTxt}
             <div><button type="button" class="act-fill">填入</button><button type="button" class="act-star">★ 收藏</button></div>
           </div>`;
-        card.querySelector('.act-fill').onclick = () => { el('db-sql').value = h.sql; saveSqlDraft(); el('db-sql').focus(); };
-        card.querySelector('.act-star').onclick = () => openSnippetModal({ sql: h.sql });
+        card.querySelector('.act-fill').onclick = () => { el('db-sql').value = h.sql; lastSqlMeta = { sql: (h.sql || '').trim(), title: titleTxt }; saveSqlDraft(); el('db-sql').focus(); };
+        card.querySelector('.act-star').onclick = () => openSnippetModal({ name: titleTxt, sql: h.sql });
         box.append(card);
       }
     }
@@ -1249,6 +1250,7 @@
       const msid = typeof currentSession !== 'undefined' ? currentSession : null;
       const data = await request({ action: 'ai_sql', prompt, table: selectedTable || '', model_session_id: msid }, generation);
       el('db-sql').value = data.sql || '';
+      lastSqlMeta = { sql: (data.sql || '').trim(), title: prompt };
       saveSqlDraft();
       const label = data.provider ? `${data.provider} / ${data.model || 'AI'}` : (data.model || 'AI');
       setSqlStatus(`✓ 已生成 SQL（${label}），按 ⌘+Enter 执行`);
@@ -1278,7 +1280,9 @@
     try {
       await run(async v => {
         statusRevision++;
-        const data = await request({ action: 'execute', sql }, v);
+        const trimmed = sql.trim();
+        const title = lastSqlMeta.sql && lastSqlMeta.sql === trimmed ? lastSqlMeta.title : '';
+        const data = await request({ action: 'execute', sql, title }, v);
         lastSqlData = data;
         connectionStates[el('db-list').value] = data.connected === true;
         renderConnections();
