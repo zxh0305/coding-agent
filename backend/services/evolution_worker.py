@@ -239,9 +239,10 @@ def _run_autonomous_fix(item: dict[str, Any]) -> tuple[bool, str]:
         f"{el_part}{shots_part}"
         f"【原始触发证据】\n{(item.get('evidence') or '')[:4000]}\n\n"
         f"要求：\n"
-        f"1. 先用 read_file / grep 确认当前 worktree 里的真实代码（注意路径相对于工作区根目录）；\n"
-        f"2. 用 edit_file 做最小精准修复，必要时补充单元测试；\n"
-        f"3. 修复完成后简要说明改了哪几个文件、为什么这样改即可（无需自行 git commit，门禁与提交由系统统一执行）。"
+        f"1. 最多用 3~4 轮 grep / read_file 定位到目标函数（注意路径相对于工作区根目录）；\n"
+        f"2. 确认根因后立刻调用 apply_patch（或 write_file）做最小精准修复，必要时补充单元测试；\n"
+        f"3. 不要反复调用 run_bash 查 git 历史或跑全量测试（单测门禁与 git commit 由系统在你结束后统一执行）；\n"
+        f"4. 修复完成后简要说明改了哪几个文件、为什么这样改即可。"
     )
 
     last_err = None
@@ -254,7 +255,7 @@ def _run_autonomous_fix(item: dict[str, Any]) -> tuple[bool, str]:
             )
             agent = Agent(
                 llm=llm,
-                max_rounds=10,
+                max_rounds=24,
                 verbose=False,
                 vision_supported=use_vision,
                 workspace=str(WORKTREE_DIR),
