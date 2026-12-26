@@ -6854,17 +6854,42 @@ async function openFolderAttachment(folderPath, relFile = "") {
       empty.textContent = "该文件夹内没有可展示的文件";
       wrap.appendChild(empty);
     } else {
-      const ul = document.createElement("div");
-      ul.style.cssText = "display:flex;flex-direction:column;gap:4px;";
+      // 按层级构建目录树：文件夹在前、文件在后，支持逐层展开/收起
+      const rootNode = { dirs: new Map(), files: [] };
       for (const f of data.files) {
-        const row = document.createElement("button");
-        row.type = "button";
-        row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:7px;border:1px solid var(--line);background:var(--panel-c);color:var(--fg);cursor:pointer;text-align:left;font-size:12px;";
-        row.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.rel)}</span><span style="color:var(--fg-4);font-size:11px;flex:none;">${fmtBytes(f.bytes)}</span>`;
-        row.onclick = (e) => { e.stopPropagation(); openFolderAttachment(folderPath, f.rel); };
-        ul.appendChild(row);
+        const parts = String(f.rel || "").split("/").filter(Boolean);
+        let cur = rootNode;
+        for (let i = 0; i < parts.length - 1; i++) {
+          if (!cur.dirs.has(parts[i])) cur.dirs.set(parts[i], { dirs: new Map(), files: [] });
+          cur = cur.dirs.get(parts[i]);
+        }
+        cur.files.push({ name: parts[parts.length - 1] || f.rel, rel: f.rel, bytes: f.bytes });
       }
-      wrap.appendChild(ul);
+      const countFiles = (n) => n.files.length + [...n.dirs.values()].reduce((s, d) => s + countFiles(d), 0);
+      const renderTree = (node, depth = 0) => {
+        const box = document.createElement("div");
+        box.style.cssText = `display:flex;flex-direction:column;gap:3px;${depth ? "padding-left:16px;margin-top:3px;border-left:1px solid var(--line);" : ""}`;
+        for (const [dName, child] of [...node.dirs.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+          const det = document.createElement("details");
+          det.open = depth === 0 && rootNode.dirs.size <= 2;
+          const sum = document.createElement("summary");
+          sum.style.cssText = "list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:7px;background:var(--panel);border:1px solid var(--line);color:var(--fg);cursor:pointer;font-size:12px;font-weight:500;user-select:none;";
+          sum.innerHTML = `<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${ico("folder", 14)}<span>${esc(dName)}</span></span><span style="color:var(--fg-4);font-size:11px;flex:none;">${countFiles(child)} 项</span>`;
+          sum.addEventListener("click", (e) => e.stopPropagation());
+          det.append(sum, renderTree(child, depth + 1));
+          box.appendChild(det);
+        }
+        for (const f of node.files.sort((a, b) => a.name.localeCompare(b.name))) {
+          const row = document.createElement("button");
+          row.type = "button";
+          row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:7px;border:1px solid var(--line);background:var(--panel-c);color:var(--fg);cursor:pointer;text-align:left;font-size:12px;";
+          row.innerHTML = `<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${ico("file-text", 13)}<span>${esc(f.name)}</span></span><span style="color:var(--fg-4);font-size:11px;flex:none;">${fmtBytes(f.bytes)}</span>`;
+          row.onclick = (e) => { e.stopPropagation(); openFolderAttachment(folderPath, f.rel); };
+          box.appendChild(row);
+        }
+        return box;
+      };
+      wrap.appendChild(renderTree(rootNode, 0));
     }
     view.innerHTML = "";
     view.appendChild(wrap);
