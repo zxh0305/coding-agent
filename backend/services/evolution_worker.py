@@ -122,11 +122,98 @@ def run_verification_gate(cwd: Path = WORKTREE_DIR) -> dict[str, Any]:
     }
 
 
+def _build_evolution_llm():
+    """挑选一个可用的全局 LLM 客户端（优先当前激活模型，失败时按启用供应商依次兜底）。"""
+    from services import model_resolve
+    from llm_client import create_client
+
+    candidates: list[tuple[dict, str]] = []
+    try:
+        candidates.append(model_resolve._resolve_active(None))
+    except Exception:
+        pass
+    try:
+        for prov in db.list_providers():
+            if not prov.get("enabled"):
+                continue
+            for m in prov.get("models") or []:
+                if m.get("enabled"):
+                    pair = (prov, m["name"])
+                    if not any(p["id"] == prov["id"] and mn == m["name"] for p, mn in candidates):
+                        candidates.append(pair)
+    except Exception:
+        pass
+
+    last_err = None
+    for prov, model_name in candidates:
+        try:
+            client = create_client(
+                api_url=prov["api_url"],
+                api_key=prov["api_key"],
+                model=model_name,
+                api_format=prov.get("api_format") or "openai",
+            )
+            return client, f"{prov.get('name', prov['id'])}/{model_name}"
+        except Exception as exc:
+            last_err = exc
+    raise RuntimeError(f"没有可用的 LLM 模型通道：{last_err}")
+
+
+def _run_autonomous_fix(item: dict[str, Any]) -> tuple[bool, str]:
+    """在隔离 worktree 中运行真实的 Coding Agent 定位并修复问题。"""
+    from agent import Agent
+    from tools import CODING_CORE_TOOLSET
+
+    llm, model_label = _build_evolution_llm()
+    agent = Agent(
+        llm=llm,
+        verbose=False,
+        allowed_tools=CODING_CORE_TOOLSET,
+        context_window=128000,
+    )
+    agent.ctx.workspace = str(WORKTREE_DIR)
+    agent.ctx.permission_mode = "auto"
+
+    el_part = ""
+    if item.get("element_capture"):
+        ec = item["element_capture"]
+        el_part = (
+            f"\n【前端捕获元素】\n"
+            f"selector: {ec.get('selector', '')}\n"
+            f"rect: {ec.get('rect', '')}\n"
+            f"styles: {ec.get('styles', '')}\n"
+            f"html: {ec.get('html', '')}\n"
+        )
+    shots_part = ""
+    if item.get("shots"):
+        shots_part = "\n【附带截图文件】\n" + "\n".join(
+            f"- {s.get('label', '截图')}: {s.get('filename', s.get('url', ''))}"
+            for s in item["shots"]
+        ) + "\n"
+
+    prompt = (
+        f"你正在隔离 git worktree（目录：{WORKTREE_DIR}，分支：{EVOLVE_BRANCH}）中执行一次自进化修复任务。\n"
+        f"请根据以下现场证据定位根因，并在当前 worktree 内做最小、精准、安全的源码修复（严禁修改 docs/*.md，严禁泄露任何密码/密钥）。\n\n"
+        f"【问题标题】{item.get('title', '')}\n"
+        f"【分类 / 级别】{item.get('category', '')} / {item.get('level', 'L3')}\n"
+        f"【摘要】{item.get('summary', '')}\n"
+        f"{el_part}{shots_part}"
+        f"【原始触发证据】\n{(item.get('evidence') or '')[:4000]}\n\n"
+        f"要求：\n"
+        f"1. 先用 read_file / grep 确认当前 worktree 里的真实代码（注意路径相对于工作区根目录）；\n"
+        f"2. 用 edit_file 做最小精准修复，必要时补充单元测试；\n"
+        f"3. 修复完成后简要说明改了哪几个文件、为什么这样改即可（无需自行 git commit，门禁与提交由系统统一执行）。"
+    )
+
+    reply = agent.run(prompt, max_rounds=10)
+    return True, f"[{model_label}] {str(reply or '').strip()[:600]}"
+
+
 def _process_single_item(item_id: str) -> None:
     item = db.get_evolution_item(item_id)
     if not item:
         return
-    db.update_evolution_item(item_id, status="fixing")
+    db.update_evolution_item(item_id, status="fixing", metric="正在隔离分支 evolve/next 自动分析并修复…")
 
     ok, msg = ensure_worktree()
     if not ok:
@@ -139,40 +226,34 @@ def _process_single_item(item_id: str) -> None:
         return
 
     try:
-        # 检查是否已有未提交或人工准备的补丁；若无则执行门禁体检并生成诊断摘要
-        st = _git(["status", "--porcelain"], cwd=WORKTREE_DIR)
-        dirty = bool((st.stdout or "").strip())
+        # 若隔离 worktree 领先 main 为 0，先快进到最新 main，避免修在旧代码上
+        ahead = _git(["rev-list", "--count", f"{MAIN_BRANCH}..{EVOLVE_BRANCH}"], cwd=WORKTREE_DIR)
+        if ahead.returncode == 0 and ahead.stdout.strip() == "0":
+            _git(["reset", "--hard", MAIN_BRANCH], cwd=WORKTREE_DIR)
+        else:
+            _git(["checkout", "--", "."], cwd=WORKTREE_DIR)
 
-        if not dirty:
-            # 在隔离分支写一条结构化自进化修复记录（待接入完整自动编码 Agent 时替换为实际源码补丁）
-            # 并真实运行前后端单测门禁验证隔离分支健康度
-            gate = run_verification_gate(WORKTREE_DIR)
-            if not gate["ok"]:
-                db.update_evolution_item(
-                    item_id,
-                    status="failed",
-                    metric="隔离分支单测门禁未通过",
-                    gate=gate,
-                )
-                return
-            # 若 worktree 暂无源码改动，提示用户可在隔离目录完成补丁或等待自动编码补丁
-            db.update_evolution_item(
-                item_id,
-                status="pending",
-                metric="隔离 worktree 门禁健康 · 待生成源码补丁",
-                gate=gate,
-                summary=(item.get("summary") or "") + f"\n[worktree] {WORKTREE_DIR} 已就绪（分支 {EVOLVE_BRANCH}），单测门禁通过。",
-            )
-            return
+        agent_ok, agent_note = _run_autonomous_fix(item)
+        st = _git(["status", "--porcelain", "--", "backend/", "frontend/"], cwd=WORKTREE_DIR)
+        dirty_lines = [ln for ln in (st.stdout or "").splitlines() if ln.strip()]
 
-        # 若隔离 worktree 内已有源码改动：运行完整门禁 -> 提交到 evolve/next -> 标为 ready
-        gate = run_verification_gate(WORKTREE_DIR)
-        if not gate["ok"]:
+        if not dirty_lines:
             db.update_evolution_item(
                 item_id,
                 status="failed",
-                metric="修复补丁未通过单测门禁",
-                gate=gate,
+                metric="自动修复未产生代码变更（可能已在主分支修复）",
+                gate={"files": 0, "py": "未变更", "js": "未变更", "ok": False, "log": agent_note or "Agent 未修改任何源码文件"},
+            )
+            return
+
+        gate = run_verification_gate(WORKTREE_DIR)
+        if not gate["ok"]:
+            _git(["checkout", "--", "."], cwd=WORKTREE_DIR)
+            db.update_evolution_item(
+                item_id,
+                status="failed",
+                metric="修复补丁未通过单测门禁（已还原隔离区）",
+                gate={**gate, "log": f"{agent_note}\n\n{gate['log']}"},
             )
             return
 
@@ -196,14 +277,15 @@ def _process_single_item(item_id: str) -> None:
             commit_hash=commit_hash,
             diff_text=diff_txt or item.get("diff_text") or "",
             metric=f"已在 {EVOLVE_BRANCH} 就绪 ({commit_hash}) · 门禁通过",
-            gate=gate,
+            gate={**gate, "log": f"{agent_note}\n\n{gate['log']}"},
         )
     except Exception as exc:
         log.exception("自进化 Worker 处理 %s 失败", item_id)
+        _git(["checkout", "--", "."], cwd=WORKTREE_DIR)
         db.update_evolution_item(
             item_id,
             status="failed",
-            metric="后台 Worker 执行异常",
+            metric="后台自动修复异常",
             gate={"files": 0, "py": "异常", "js": "异常", "ok": False, "log": str(exc)},
         )
 

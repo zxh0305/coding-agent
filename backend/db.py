@@ -3342,10 +3342,10 @@ def get_session_evolution_metrics(sid: str) -> dict:
         ).fetchone()
         total_tokens = int(u_row["total_tok"] or 0) if u_row else 0
 
-        # 回合平均耗时（来自 session_turns）
+        # 回合平均耗时（来自 session_turns：列名为 started / ended）
         t_row = conn.execute(
-            "SELECT AVG(finished_at - started_at) AS avg_s "
-            "FROM session_turns WHERE session_id=? AND finished_at IS NOT NULL AND started_at IS NOT NULL",
+            "SELECT AVG(ended - started) AS avg_s "
+            "FROM session_turns WHERE session_id=? AND ended IS NOT NULL AND started IS NOT NULL",
             (sid,),
         ).fetchone()
         avg_latency = float(t_row["avg_s"] or 0.0) if t_row else 0.0

@@ -137,3 +137,19 @@ def test_merge_active_run_guard(isolated_db, monkeypatch):
     assert res["ok"] is False
     assert res["needs_confirm"] is True
     assert res["active_runs"] == 1
+
+
+def test_session_evolution_metrics_uses_real_schema_columns(isolated_db):
+    with db._conn() as conn:
+        conn.execute(
+            "INSERT INTO session_turns(session_id,user_mid,state,started,ended,rounds) "
+            "VALUES('s1','m1','done',100.0,104.5,2)"
+        )
+        conn.execute(
+            "INSERT INTO message_usage(session_id,mid,prompt_tokens,completion_tokens) "
+            "VALUES('s1','m1',1200,300)"
+        )
+    m = db.get_session_evolution_metrics("s1")
+    assert m["avg_latency_s"] == 4.5
+    assert m["total_tokens"] == 1500
+    assert m["friction_count"] == 0
