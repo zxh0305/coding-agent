@@ -122,14 +122,14 @@ def run_verification_gate(cwd: Path = WORKTREE_DIR) -> dict[str, Any]:
     }
 
 
-def _build_evolution_llm():
-    """挑选一个可用的全局 LLM 客户端（优先当前激活模型，失败时按启用供应商依次兜底）。"""
+def _list_candidate_llms() -> list[tuple[Any, str]]:
+    """列出所有可用的全局 LLM 客户端（优先当前激活模型，其余启用供应商按序兜底）。"""
     from services import model_resolve
     from llm_client import create_client
 
-    candidates: list[tuple[dict, str]] = []
+    pairs: list[tuple[dict, str]] = []
     try:
-        candidates.append(model_resolve._resolve_active(None))
+        pairs.append(model_resolve._resolve_active(None))
     except Exception:
         pass
     try:
@@ -138,41 +138,39 @@ def _build_evolution_llm():
                 continue
             for m in prov.get("models") or []:
                 if m.get("enabled"):
-                    pair = (prov, m["name"])
-                    if not any(p["id"] == prov["id"] and mn == m["name"] for p, mn in candidates):
-                        candidates.append(pair)
+                    if not any(p["id"] == prov["id"] and mn == m["name"] for p, mn in pairs):
+                        pairs.append((prov, m["name"]))
     except Exception:
         pass
 
-    last_err = None
-    for prov, model_name in candidates:
+    clients: list[tuple[Any, str]] = []
+    for prov, model_name in pairs:
+        base_url = prov.get("base_url") or ""
+        api_key = prov.get("api_key") or ""
+        if not base_url or not model_name:
+            continue
         try:
             client = create_client(
-                api_url=prov["api_url"],
-                api_key=prov["api_key"],
+                prov.get("api_format") or "openai",
+                api_key=api_key,
+                base_url=base_url,
                 model=model_name,
-                api_format=prov.get("api_format") or "openai",
+                reasoning_replay=bool(prov.get("reasoning_replay")),
             )
-            return client, f"{prov.get('name', prov['id'])}/{model_name}"
-        except Exception as exc:
-            last_err = exc
-    raise RuntimeError(f"没有可用的 LLM 模型通道：{last_err}")
+            clients.append((client, f"{prov.get('name', prov['id'])}/{model_name}"))
+        except Exception:
+            continue
+    return clients
 
 
 def _run_autonomous_fix(item: dict[str, Any]) -> tuple[bool, str]:
-    """在隔离 worktree 中运行真实的 Coding Agent 定位并修复问题。"""
+    """在隔离 worktree 中运行真实的 Coding Agent 定位并修复问题（多模型自动兜底）。"""
     from agent import Agent
     from tools import CODING_CORE_TOOLSET
 
-    llm, model_label = _build_evolution_llm()
-    agent = Agent(
-        llm=llm,
-        verbose=False,
-        allowed_tools=CODING_CORE_TOOLSET,
-        context_window=128000,
-    )
-    agent.ctx.workspace = str(WORKTREE_DIR)
-    agent.ctx.permission_mode = "auto"
+    clients = _list_candidate_llms()
+    if not clients:
+        raise RuntimeError("没有可用的 LLM 模型通道，请先在设置里启用至少一个模型")
 
     el_part = ""
     if item.get("element_capture"):
@@ -205,8 +203,24 @@ def _run_autonomous_fix(item: dict[str, Any]) -> tuple[bool, str]:
         f"3. 修复完成后简要说明改了哪几个文件、为什么这样改即可（无需自行 git commit，门禁与提交由系统统一执行）。"
     )
 
-    reply = agent.run(prompt, max_rounds=10)
-    return True, f"[{model_label}] {str(reply or '').strip()[:600]}"
+    last_err = None
+    for llm, model_label in clients:
+        try:
+            agent = Agent(
+                llm=llm,
+                verbose=False,
+                allowed_tools=CODING_CORE_TOOLSET,
+                context_window=128000,
+            )
+            agent.ctx.workspace = str(WORKTREE_DIR)
+            agent.ctx.permission_mode = "auto"
+            reply = agent.run(prompt, max_rounds=10)
+            return True, f"[{model_label}] {str(reply or '').strip()[:600]}"
+        except Exception as exc:
+            last_err = f"{model_label}: {exc}"
+            log.warning("自进化 Worker 模型 %s 调用失败，尝试下一个通道：%s", model_label, exc)
+            continue
+    raise RuntimeError(f"所有模型通道均调用失败：{last_err}")
 
 
 def _process_single_item(item_id: str) -> None:

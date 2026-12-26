@@ -193,7 +193,7 @@
     } catch (_) {}
   }
 
-  function applySlotPos(main, pos) {
+  function applySlotPos(main, pos, preserveAlign) {
     if (!slotEl || !main) return;
     if (!pos) {
       slotEl.style.left = "";
@@ -212,12 +212,12 @@
       var right = Math.max(10, Math.min(maxH, Math.round(pos.right)));
       slotEl.style.right = right + "px";
       slotEl.style.left = "auto";
-      slotEl.classList.remove("is-left-anchor");
+      if (!preserveAlign) slotEl.classList.remove("is-left-anchor");
     } else {
       var left = Math.max(10, Math.min(maxH, Math.round(pos.left || 0)));
       slotEl.style.left = left + "px";
       slotEl.style.right = "auto";
-      slotEl.classList.add("is-left-anchor");
+      if (!preserveAlign) slotEl.classList.add("is-left-anchor");
     }
   }
 
@@ -244,7 +244,7 @@
         }
         ev.preventDefault();
         lastPos = { side: "left", left: origLeft + dx, top: origTop + dy };
-        applySlotPos(main, lastPos);
+        applySlotPos(main, lastPos, true);
       }
 
       function onUp() {
