@@ -2180,6 +2180,13 @@ html[data-theme="dark"] .intent-pill.is-drift { color: #fbbf24; }
 }
 /* 双胶囊可见时，「↓ 最新」自动上移一层，绝不与双胶囊重叠 */
 main.has-composer-dock .back-bottom { bottom: 192px; }
+/* 回退编辑横幅或附件托盘展开时，输入框增高：同步抬升悬浮双胶囊与「↓ 最新」，绝不遮挡横幅 */
+main.main:has(#edit-banner:not(.hidden)) .composer-dock { bottom: 198px; }
+main.has-composer-dock:has(#edit-banner:not(.hidden)) .back-bottom { bottom: 238px; }
+main.main:has(#attach-tray:not(.hidden)) .composer-dock { bottom: 204px; }
+main.has-composer-dock:has(#attach-tray:not(.hidden)) .back-bottom { bottom: 244px; }
+main.main:has(#edit-banner:not(.hidden)):has(#attach-tray:not(.hidden)) .composer-dock { bottom: 248px; }
+main.has-composer-dock:has(#edit-banner:not(.hidden)):has(#attach-tray:not(.hidden)) .back-bottom { bottom: 288px; }
 .composer-dock.hidden { display: none; }
 .dock-pills {
   pointer-events: auto; display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px;

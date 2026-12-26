@@ -136,7 +136,10 @@
       var raw = localStorage.getItem(STORAGE_POS_KEY);
       if (!raw) return null;
       var p = JSON.parse(raw);
-      if (p && typeof p.left === "number" && typeof p.top === "number") return p;
+      if (!p || typeof p.top !== "number") return null;
+      if (p.side === "right" && typeof p.right === "number") return p;
+      if (p.side === "left" && typeof p.left === "number") return p;
+      if (typeof p.left === "number") return { side: "left", left: p.left, top: p.top };
     } catch (_) {}
     return null;
   }
@@ -159,13 +162,19 @@
     }
     var w = slotEl.offsetWidth || 244;
     var h = slotEl.offsetHeight || 40;
-    var maxL = Math.max(8, main.clientWidth - w - 8);
+    var maxH = Math.max(8, main.clientWidth - w - 8);
     var maxT = Math.max(56, main.clientHeight - h - 12);
-    var left = Math.max(8, Math.min(maxL, Math.round(pos.left)));
     var top = Math.max(56, Math.min(maxT, Math.round(pos.top)));
-    slotEl.style.left = left + "px";
     slotEl.style.top = top + "px";
-    slotEl.style.right = "auto";
+    if (pos.side === "right" && typeof pos.right === "number") {
+      var right = Math.max(8, Math.min(maxH, Math.round(pos.right)));
+      slotEl.style.right = right + "px";
+      slotEl.style.left = "auto";
+    } else {
+      var left = Math.max(8, Math.min(maxH, Math.round(pos.left || 0)));
+      slotEl.style.left = left + "px";
+      slotEl.style.right = "auto";
+    }
   }
 
   function bindSlotDrag(main, handleEl, isPill) {
@@ -190,7 +199,7 @@
           slotEl.classList.add("is-dragging");
         }
         ev.preventDefault();
-        lastPos = { left: origLeft + dx, top: origTop + dy };
+        lastPos = { side: "left", left: origLeft + dx, top: origTop + dy };
         applySlotPos(main, lastPos);
       }
 
@@ -203,7 +212,15 @@
           if (isPill) suppressPillClickUntil = Date.now() + 220;
           var r = slotEl.getBoundingClientRect();
           var mr = main.getBoundingClientRect();
-          persistPos({ left: Math.round(r.left - mr.left), top: Math.round(r.top - mr.top) });
+          var centerX = (r.left + r.right) / 2 - mr.left;
+          var topVal = Math.round(r.top - mr.top);
+          // 右半屏按右边距锚定，左半屏按左边距锚定：这样宽卡片收起成窄胶囊时
+          // 会稳稳贴在原侧边缘，不会从右侧向左跳到正文中间。
+          var anchored = centerX >= mr.width / 2
+            ? { side: "right", right: Math.max(8, Math.round(mr.right - r.right)), top: topVal }
+            : { side: "left", left: Math.max(8, Math.round(r.left - mr.left)), top: topVal };
+          persistPos(anchored);
+          applySlotPos(main, anchored);
         }
       }
 

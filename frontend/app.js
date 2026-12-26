@@ -2140,6 +2140,14 @@ async function openMessageSkill(trigger, skill, loadBody) {
 function buildUserBubble(text, atts, skills = [], mid = null, instruction = text, references = []) {
   const div = document.createElement("div");
   div.className = "bubble user";
+  // 记录本轮原始附件快照，供「回退编辑」把附件一并还原回输入框托盘
+  div._editAtts = (atts || []).map(a => ({
+    kind: a.kind || "text",
+    name: a.name || "",
+    path: a.path || "",
+    mime: a.mime || "",
+    preview: a.preview || "",
+  }));
   if (text) {
     const t = document.createElement("div");
     t.className = "ub-text";  // 回退编辑时按类名取原文（不碰附件节点）
@@ -2283,18 +2291,50 @@ async function hydrateUserImage(mid) {
 let editTarget = null;      // {mid}：正在回退编辑的用户消息
 let lastTruncateAt = 0;     // 本 tab 刚执行过回退的时间戳：history_truncated 回放去重
 
+function _restoreAttachmentsFromBubble(bubbleEl) {
+  const list = Array.isArray(bubbleEl?._editAtts) ? bubbleEl._editAtts : [];
+  const restored = [];
+  for (const a of list) {
+    if (a.kind === "folder") {
+      if (a.path) restored.push({ kind: "folder", name: a.name || a.path, path: a.path, data: "" });
+    } else if (a.kind === "image") {
+      const m = typeof a.preview === "string" && /^data:([^;]+);base64,(.+)$/.exec(a.preview);
+      if (m) {
+        restored.push({
+          kind: "image", name: a.name || "image.png", mime: m[1],
+          data: m[2], preview: a.preview, reading: false,
+        });
+      }
+    } else if (a.name) {
+      // 文本/文件附件已在会话附件区落盘，标记 uploaded: true，重发时直接复用磁盘文件
+      restored.push({
+        kind: a.kind || "text", name: a.name, mime: a.mime || "",
+        data: "", uploaded: true, reading: false,
+      });
+    }
+  }
+  return restored;
+}
+
 function startEdit(bubbleEl) {
   if (streaming) { toast("生成中：请先停止或等回合结束再回退", "error"); return; }
   const mid = bubbleEl && bubbleEl.dataset.mid;
   if (!mid) { toast("这条消息还没有落库，稍等片刻再试", "error"); return; }
   const textEl = bubbleEl.querySelector(".ub-text");
-  editTarget = { mid };
+  const prevAttachments = editTarget?.prevAttachments ? editTarget.prevAttachments : attachments.slice();
+  editTarget = { mid, prevAttachments };
   inputEl.value = textEl ? textEl.textContent : "";
+  attachments = _restoreAttachmentsFromBubble(bubbleEl);
+  renderAttachTray();
   $("edit-banner").classList.remove("hidden");
   inputEl.focus();
 }
 
 function cancelEdit() {
+  if (editTarget?.prevAttachments) {
+    attachments = editTarget.prevAttachments.slice();
+    renderAttachTray();
+  }
   editTarget = null;
   $("edit-banner").classList.add("hidden");
 }
