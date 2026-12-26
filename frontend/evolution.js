@@ -513,6 +513,7 @@
             '</button>' +
           '</div>' +
         '</header>' +
+        '<div class="evo-studio-banner hidden"><span class="evo-banner-txt"></span><div class="evo-banner-acts"><button type="button" class="evo-banner-reload hidden">立即刷新页面</button><button type="button" class="evo-banner-close">✕</button></div></div>' +
         '<div class="evo-studio-body">' +
           '<nav class="evo-studio-nav">' +
             '<div class="evo-nav-sec">处理队列</div>' +
@@ -713,6 +714,12 @@
       showHint(r.ok ? ("日志扫描完成，发现 " + (r.data.found || 0) + " 条异常") : "日志扫描失败");
       fetchStudioData();
       fetchSessionView();
+    });
+    studioEl.querySelector(".evo-banner-close").addEventListener("click", function () {
+      studioEl.querySelector(".evo-studio-banner").classList.add("hidden");
+    });
+    studioEl.querySelector(".evo-banner-reload").addEventListener("click", function () {
+      window.location.reload();
     });
     studioEl.querySelector(".evo-merge-all-btn").addEventListener("click", function () {
       requestMerge(null);
@@ -1215,7 +1222,12 @@
           method: "POST",
           body: JSON.stringify({ restart: true }),
         });
-        showHint(res.ok ? ("已回滚 " + rid + "，正在重启 :8000…") : ((res.data && res.data.message) || "回滚失败"));
+        if (res.ok) {
+          showStudioBanner("正在回滚 " + rid + " 并重启 :8000 服务…", "warn", false);
+          waitForServerRestart("✓ 已回滚 " + rid + "，:8000 服务已重启就绪");
+        } else {
+          showStudioBanner((res.data && res.data.message) || "回滚失败", "err", false);
+        }
         fetchStudioData();
       });
     });
@@ -1255,6 +1267,37 @@
     pendingMergeIds = ids;
     await executeMerge(ids, false);
   }
+  function showStudioBanner(msg, tone, showReload) {
+    if (!studioEl) return;
+    var bar = studioEl.querySelector(".evo-studio-banner");
+    bar.className = "evo-studio-banner is-" + (tone || "ok");
+    bar.querySelector(".evo-banner-txt").textContent = msg;
+    bar.querySelector(".evo-banner-reload").classList.toggle("hidden", !showReload);
+  }
+
+  function waitForServerRestart(doneMsg) {
+    var attempts = 0;
+    setTimeout(function poll() {
+      attempts += 1;
+      fetch("/api/evolution/items?scope=all", { headers: authHeaders(), cache: "no-store" })
+        .then(function (r) {
+          if (r.ok) {
+            showStudioBanner(doneMsg, "ok", true);
+            showHint(doneMsg);
+            fetchStudioData();
+            fetchSessionView();
+            return;
+          }
+          if (attempts < 18) setTimeout(poll, 1000);
+          else showStudioBanner("重启等待超时，请手动刷新页面确认 :8000 状态", "warn", true);
+        })
+        .catch(function () {
+          if (attempts < 18) setTimeout(poll, 1000);
+          else showStudioBanner("重启等待超时，请手动刷新页面确认 :8000 状态", "warn", true);
+        });
+    }, 1800);
+  }
+
   async function executeMerge(ids, force) {
     var r = await apiJson("/api/evolution/merge", {
       method: "POST",
@@ -1266,11 +1309,14 @@
     }
     if (r.ok && r.data && r.data.ok) {
       checkedIds.clear();
-      showHint("已一次性合并 " + r.data.merged_count + " 项到 main，正在重启 :8000…");
-      fetchSessionView();
-      if (studioOpen) fetchStudioData();
+      var cnt = r.data.merged_count;
+      showStudioBanner("已一次性合并 " + cnt + " 项到 main，正在重启 :8000 服务…", "warn", false);
+      showHint("已合并 " + cnt + " 项到 main，正在重启 :8000…");
+      waitForServerRestart("✓ :8000 服务已重启完成（已合入 " + cnt + " 项修复），刷新页面即可生效");
     } else {
-      showHint((r.data && r.data.message) || "合并失败");
+      var errMsg = (r.data && r.data.message) || "合并失败";
+      showStudioBanner(errMsg, "err", false);
+      showHint(errMsg);
       if (studioOpen) fetchStudioData();
     }
   }

@@ -3072,6 +3072,18 @@ html[data-theme="dark"] .intent-drift-title { color: #fbbf24; }
 .evo-backdrop.hidden { display: none; }
 .evo-studio-shell { width: min(1140px, 100%); height: min(86vh, 820px); border-radius: 16px; border: 1px solid var(--line-2); background: var(--canvas); color: var(--fg); display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 28px 70px -16px rgba(0,0,0,0.34); animation: ftPopSpring 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 .evo-studio-head { height: 52px; padding: 0 16px; border-bottom: 1px solid var(--line); background: var(--panel-c); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; }
+.evo-studio-banner { padding: 8px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; font-weight: 500; flex-shrink: 0; }
+.evo-studio-banner.hidden { display: none; }
+.evo-studio-banner.is-ok { background: rgba(16, 185, 129, 0.12); color: #059669; }
+.evo-studio-banner.is-warn { background: rgba(245, 158, 11, 0.12); color: #d97706; }
+.evo-studio-banner.is-err { background: rgba(239, 68, 68, 0.12); color: #dc2626; }
+html[data-theme="dark"] .evo-studio-banner.is-ok { color: #34d399; }
+html[data-theme="dark"] .evo-studio-banner.is-warn { color: #fbbf24; }
+html[data-theme="dark"] .evo-studio-banner.is-err { color: #f87171; }
+.evo-banner-acts { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.evo-banner-reload { border: none; border-radius: 6px; background: #10b981; color: #fff; font-size: 11px; font-weight: 500; padding: 4px 10px; cursor: pointer; }
+.evo-banner-reload.hidden { display: none; }
+.evo-banner-close { border: none; background: transparent; color: inherit; cursor: pointer; opacity: 0.7; }
 .evo-studio-head-l, .evo-studio-head-r { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .evo-studio-title { font-size: 14px; font-weight: 600; color: var(--fg); }
 .evo-scope-seg { display: inline-flex; padding: 2px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--canvas); }
