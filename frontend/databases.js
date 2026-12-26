@@ -1290,7 +1290,10 @@
         );
         if (data.affected_rows !== null && data.affected_rows !== undefined) await loadCatalog(v);
         await loadHistory(v);
-      }, setSqlStatus);
+      }, (msg, err) => {
+        if (err) { lastSqlData = null; el('db2-sql-result').replaceChildren(); }
+        setSqlStatus(msg, err);
+      });
     } finally { executing = false; renderTopbar(); void loadHistory(); }
   };
   el('db2-copy-json').onclick = async () => {

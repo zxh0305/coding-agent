@@ -68,20 +68,32 @@ def _schema_context(uid: int, workspace: str, conn_id: str, table: str = "", pro
     return "\n".join(lines) or "（暂无可用表结构信息）"
 
 
-def _explain_check(uid: int, workspace: str, conn_id: str, sql: str) -> str | None:
-    """Run a zero-side-effect EXPLAIN check on read-only SELECT/WITH SQL.
-    Returns error message if invalid, or None if valid / not applicable.
+def _explain_check(item: dict, sql: str) -> str | None:
+    """Run a zero-side-effect EXPLAIN check on read-only SELECT/WITH SQL using a read-only connection,
+    returning the raw database error (e.g. 'no such column: pm.model_id') so the LLM can fix the exact column.
     """
     cleaned = str(sql or "").strip().removesuffix(";").strip()
     if not cleaned or ";" in cleaned:
         return None
     if not re.match(r"^(SELECT|WITH)\b", cleaned, re.I):
         return None
+    conn = None
+    cur = None
     try:
-        databases.query(uid, workspace, conn_id, "EXPLAIN " + cleaned)
+        conn = databases._connect(item)
+        cur = conn.cursor()
+        cur.execute("EXPLAIN " + cleaned)
+        cur.fetchall()
         return None
     except Exception as exc:
         return str(exc).strip() or type(exc).__name__
+    finally:
+        for obj in (cur, conn):
+            try:
+                if obj is not None:
+                    obj.close()
+            except Exception:
+                pass
 
 
 def _candidate_models(sid: str | None = None) -> list[tuple[dict, str]]:
@@ -167,15 +179,24 @@ def generate_sql(uid: int, workspace: str, conn_id: str, prompt: str, *, table: 
             resp = client.chat(messages)
             sql = _extract_sql(_extract_response_content(resp))
             if sql:
-                check_err = _explain_check(uid, workspace, conn_id, sql)
-                if check_err:
-                    fix_resp = client.chat(messages + [
-                        {"role": "assistant", "content": sql},
-                        {"role": "user", "content": f"这条 SQL 在数据库预检时报错：{check_err}\n请严格对照【表结构】修正字段名或表名，只输出修正后的纯 SQL。"},
-                    ])
+                conv = list(messages)
+                for _ in range(2):
+                    check_err = _explain_check(item, sql)
+                    if not check_err:
+                        break
+                    conv.append({"role": "assistant", "content": sql})
+                    conv.append({
+                        "role": "user",
+                        "content": (
+                            f"这条 SQL 在数据库 EXPLAIN 预检时报错：{check_err}\n"
+                            "请严格对照上方【数据库元信息】中的真实表名与字段名修正错误，只输出修正后的纯 SQL。"
+                        ),
+                    })
+                    fix_resp = client.chat(conv)
                     fixed = _extract_sql(_extract_response_content(fix_resp))
-                    if fixed:
-                        sql = fixed
+                    if not fixed:
+                        break
+                    sql = fixed
                 return {"sql": sql, "model": model, "provider": pname}
             errors.append(f"{pname}/{model}: 未返回有效 SQL")
         except Exception as exc:
