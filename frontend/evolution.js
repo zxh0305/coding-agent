@@ -502,7 +502,8 @@
             '<span class="evo-branch-pill mono">main :8000 ← evolve/next</span>' +
           '</div>' +
           '<div class="evo-studio-head-r">' +
-            '<button type="button" class="evo-scan-btn">扫描日志</button>' +
+            '<button type="button" class="evo-diag-btn" title="用大模型深度复盘近期会话，挖掘绕弯/隐性摩擦/工具缺陷">AI 深度诊断</button>' +
+            '<button type="button" class="evo-scan-btn" title="0-Token 立即扫描后端日志堆栈（后台已每 5 分钟自动扫描）">扫描日志</button>' +
             '<button type="button" class="evo-merge-all-btn hidden"></button>' +
             '<button type="button" class="evo-studio-close float-twin-icon-btn" aria-label="关闭">' +
               '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>' +
@@ -676,6 +677,29 @@
         studioNav = b.getAttribute("data-nav");
         renderStudio();
       });
+    });
+    studioEl.querySelector(".evo-diag-btn").addEventListener("click", async function (e) {
+      var btn = e.currentTarget;
+      if (btn.disabled) return;
+      btn.disabled = true;
+      var oldTxt = btn.textContent;
+      btn.textContent = "诊断中…";
+      try {
+        var r = await apiJson("/api/evolution/diagnose", {
+          method: "POST",
+          body: JSON.stringify({ scope: studioScope, session_id: activeSid }),
+        });
+        if (r.ok && r.data && r.data.ok) {
+          showHint("AI 深度诊断完成（" + (r.data.model || "模型") + "），发现 " + (r.data.found || 0) + " 条隐性改进项");
+          fetchStudioData();
+          fetchSessionView();
+        } else {
+          showHint((r.data && (r.data.message || r.data.error)) || "AI 深度诊断失败");
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldTxt;
+      }
     });
     studioEl.querySelector(".evo-scan-btn").addEventListener("click", async function () {
       var r = await apiJson("/api/evolution/scan", {

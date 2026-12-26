@@ -260,4 +260,6 @@ def install_native_routes(app) -> None:
         )
 
     from routes.evolution import install_evolution_routes
+    from services.evolution_planner import start_background_scheduler
     install_evolution_routes(app, _require_user, _owned_sid)
+    start_background_scheduler()

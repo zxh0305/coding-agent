@@ -9,7 +9,7 @@ from fastapi import Request, Response
 from fastapi.responses import FileResponse
 
 import db
-from services import evolution_probe, evolution_release, evolution_worker, intent_guard
+from services import evolution_planner, evolution_probe, evolution_release, evolution_worker, intent_guard
 
 
 def _json(obj, status: int = 200) -> Response:
@@ -104,7 +104,24 @@ def install_evolution_routes(app, require_user, owned_sid) -> None:
             "rules": db.list_evolution_rules(enabled_only=True),
             "active_runs": evolution_release.count_active_runs(),
             "branch": evolution_worker.get_branch_status(),
+            "last_ai_diag": db.get_setting("evolution_last_ai_diag"),
         })
+
+    @app.post("/api/evolution/diagnose")
+    async def evolution_ai_diagnose(request: Request):
+        user, err = require_user(request)
+        if err is not None:
+            return err
+        body = await _body_json(request)
+        scope = str(body.get("scope") or "all")
+        sid = str(body.get("session_id") or "").strip() or None
+        if scope == "session" and sid and db.session_owner(sid) != user["id"]:
+            return _json({"error": "任务不存在或不属于当前用户"}, 404)
+        res = evolution_planner.run_ai_deep_diagnosis(
+            session_id=sid if scope == "session" else None,
+            max_sessions=6,
+        )
+        return _json(res, 200 if res.get("ok") else 500)
 
     @app.post("/api/evolution/scan")
     async def evolution_scan(request: Request):

@@ -299,7 +299,7 @@ def create_manual_report(
 
     if session_id:
         try:
-            msgs = db.load_messages(session_id) or []
+            msgs = db.get_messages(session_id) or []
             recent = [
                 f"{m.get('role')}: {str(m.get('content') or '')[:180]}"
                 for m in msgs[-6:]

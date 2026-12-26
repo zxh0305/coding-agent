@@ -13,7 +13,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 import db
-from services import evolution_probe, evolution_release, intent_guard
+from services import evolution_planner, evolution_probe, evolution_release, intent_guard
 
 
 @pytest.fixture()
@@ -153,3 +153,27 @@ def test_session_evolution_metrics_uses_real_schema_columns(isolated_db):
     assert m["avg_latency_s"] == 4.5
     assert m["total_tokens"] == 1500
     assert m["friction_count"] == 0
+
+
+def test_ai_deep_diagnosis_parse_and_persist(isolated_db, monkeypatch):
+    uid = db.create_user("u1", "pass1234")["id"]
+    db.create_session("s_diag", uid, "测试诊断会话")
+    db.save_messages("s_diag", [
+        {"role": "user", "content": "不要改代码，帮我查一下目录"},
+        {"role": "assistant", "content": "好的"},
+    ], {})
+
+    class _FakeLLM:
+        def chat(self, messages, temperature=0.2):
+            return {
+                "content": '```json\n[{"session_id":"s_diag","category":"latency","level":"L1",'
+                '"title":"只读调研时避免重复读同一文件","metric":"预计少 3 步调用",'
+                '"summary":"轨迹显示重复读取相同文件","suggested_diff":"+ [L1 规则] 同一回合已读文件不重复读取"}]\n```'
+            }
+
+    monkeypatch.setattr(evolution_planner.evolution_worker, "_list_candidate_llms", lambda: [(_FakeLLM(), "fake/model")])
+    res = evolution_planner.run_ai_deep_diagnosis(session_id="s_diag")
+    assert res["ok"] is True
+    assert res["found"] == 1
+    assert res["items"][0]["level"] == "L1"
+    assert res["items"][0]["status"] == "hot_ready"
