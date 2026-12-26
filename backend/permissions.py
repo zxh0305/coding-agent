@@ -414,6 +414,7 @@ BROWSER_ASK_RULES = [
     Rule("database_connections", None, ASK, "查看项目数据库连接"),
     Rule("database_schema", None, ASK, "读取数据库结构"),
     Rule("database_execute", None, ASK, "执行数据库SQL（含数据与表结构变更）"),
+    Rule("database_save_connection", None, ASK, "保存数据库连接配置到数据库工作台"),
     Rule("database_query", None, ASK, "执行只读数据库查询"),
     Rule("browser_snapshot", None, ASK, "读取浏览器页面摘要"),
     Rule("browser_press", None, ASK, "操作浏览器按键"),
@@ -602,7 +603,7 @@ def _confirm_why(tool: str, arguments: dict, reason: str, mode: str) -> str:
     for keys, why in _WHY_RULES:
         if any(k in reason for k in keys):
             return why
-    if tool in ("database_connections", "database_schema", "database_execute", "database_query") \
+    if tool in ("database_connections", "database_schema", "database_execute", "database_query", "database_save_connection") \
             or tool.startswith("browser_"):
         return "它会操作真实的数据库连接或浏览器页面，可能读写项目之外的数据"
     if tool in _WRITE_TOOLS:

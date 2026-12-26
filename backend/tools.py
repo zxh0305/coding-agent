@@ -569,7 +569,7 @@ CODING_CORE_TOOLSET: frozenset[str] = frozenset({
     "todo_write",
     "spawn_subagent",
 })
-TOOL_READ_ONLY.update({name: name != "database_execute" for name in DATABASE_TOOLS})
+TOOL_READ_ONLY.update({name: name not in ("database_execute", "database_save_connection") for name in DATABASE_TOOLS})
 # 统一规格表（tool_specs.py）是调度/权限的唯一事实来源：并入后覆盖上面各模块
 # 的零散标记，保证 is_read_only / is_concurrent_safe / permissions 读同一份数据。
 from tool_specs import TOOL_SPECS, spec_for, read_only_names, write_tool_names

@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import re
 import time
+from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 
 _READ_ONLY_SQL_RE = re.compile(r"^\s*(?:SELECT|WITH|EXPLAIN|SHOW|DESCRIBE|DESC|PRAGMA\s+table_info)\b", re.I)
@@ -132,6 +134,121 @@ def _run(ctx, action: str, connection=None, sql=None, *, table=None, search=None
         return json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False)
 
 
+def _parse_connection_url(url: str) -> dict:
+    raw = str(url or "").strip()
+    if not raw:
+        return {}
+    if raw.lower().startswith("sqlite:///"):
+        p = raw[len("sqlite:///"):]
+        return {"kind": "sqlite", "path": unquote(p)}
+    parsed = urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    if scheme in ("mysql", "mysql+pymysql", "mysql2", "mariadb"):
+        return {
+            "kind": "mysql",
+            "host": parsed.hostname or "",
+            "port": parsed.port or 3306,
+            "database": unquote((parsed.path or "").lstrip("/")),
+            "user": unquote(parsed.username or ""),
+            "password": unquote(parsed.password or ""),
+        }
+    if scheme == "sqlite":
+        return {"kind": "sqlite", "path": unquote(parsed.path or "")}
+    raise ValueError(f"暂不支持该连接协议「{scheme or raw}」，目前支持 MySQL 与 SQLite")
+
+
+def database_save_connection(
+    name,
+    kind=None,
+    url=None,
+    path=None,
+    host=None,
+    port=None,
+    database=None,
+    user=None,
+    password=None,
+    env="dev",
+    agent_policy=None,
+    aliases="",
+    test=True,
+    ctx=None,
+):
+    import db
+    from services import database_runtime as runtime, databases
+
+    uid, sid = _owner_uid(ctx)
+    if uid is None:
+        return json.dumps({"ok": False, "error": "数据库工具需要有效的用户会话"}, ensure_ascii=False)
+
+    try:
+        parsed = _parse_connection_url(url) if url else {}
+        final_kind = str(kind or parsed.get("kind") or ("sqlite" if (path or parsed.get("path")) else "mysql")).strip().lower()
+        final_env = str(env or "dev").strip().lower()
+        if final_env not in ("prod", "stg", "dev"):
+            final_env = "dev"
+        final_policy = str(agent_policy or ("ro" if final_env == "prod" else "rw_confirm")).strip().lower()
+
+        session_ws = db.get_session_workspace(sid) if sid else None
+        ctx_ws = getattr(ctx, "workspace", None)
+        workspace = str(Path(session_ws or ctx_ws or db.DB_PATH.parent).expanduser().resolve())
+
+        # If an owned connection with the exact same name already exists, update it in place.
+        existing = next((x for x in databases.connections(uid, None) if x.get("name", "").strip().lower() == str(name or "").strip().lower()), None)
+        body = {
+            "name": str(name or "").strip(),
+            "kind": final_kind,
+            "env": final_env,
+            "agent_policy": final_policy,
+            "aliases": str(aliases or "").strip(),
+        }
+        if existing:
+            body["id"] = existing["id"]
+            workspace = existing["workspace"]
+
+        if final_kind == "sqlite":
+            raw_path = str(path or parsed.get("path") or "").strip()
+            p = Path(raw_path).expanduser()
+            if raw_path and not p.is_absolute():
+                p = Path(workspace) / p
+            body["path"] = str(p.resolve()) if raw_path else ""
+        else:
+            body["host"] = str(host or parsed.get("host") or "").strip()
+            body["port"] = int(port or parsed.get("port") or 3306)
+            body["database"] = str(database or parsed.get("database") or "").strip()
+            body["user"] = str(user or parsed.get("user") or "").strip()
+            body["password"] = str(password if password is not None else parsed.get("password", ""))
+
+        cid = databases.save(uid, workspace, body)
+        connected = False
+        connect_error = ""
+        if test is not False:
+            try:
+                res = runtime.connect(uid, workspace, cid)
+                connected = bool(res.get("connected"))
+            except Exception as err:
+                connect_error = str(err)
+
+        target = body["path"] if final_kind == "sqlite" else f"{body['host']}:{body['port']}/{body['database']}"
+        return json.dumps({
+            "ok": True,
+            "result": {
+                "id": cid,
+                "name": body["name"],
+                "kind": final_kind,
+                "env": final_env,
+                "agent_policy": final_policy,
+                "aliases": body["aliases"],
+                "target": target,
+                "updated_existing": bool(existing),
+                "connected": connected,
+                "connect_error": connect_error,
+                "hint": "已保存到数据库工作台，打开右上角「数据库工作台」即可查看与使用。",
+            },
+        }, ensure_ascii=False)
+    except ValueError as error:
+        return json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False)
+
+
 def database_connections(ctx=None):
     return _run(ctx, "list")
 
@@ -150,7 +267,13 @@ def database_query(connection, sql, ctx=None):
 
 REGISTRY = {
     name: globals()[name]
-    for name in ("database_connections", "database_schema", "database_query", "database_execute")
+    for name in (
+        "database_connections",
+        "database_schema",
+        "database_query",
+        "database_execute",
+        "database_save_connection",
+    )
 }
 
 SCHEMAS = [
@@ -205,6 +328,32 @@ SCHEMAS = [
                     "sql": {"type": "string", "description": "要执行的单条 SQL 语句"},
                 },
                 "required": ["connection", "sql"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "database_save_connection",
+            "description": "创建或更新一个数据库连接并保存到「数据库工作台」（支持 MySQL 和 SQLite，支持直接传 mysql:// 或 sqlite:/// 连接串，或分别传 host/port/database/user/password/path）。保存后默认测试连通性，绝不在返回中暴露密码。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "连接名称（如：测试库、本地业务库）"},
+                    "kind": {"type": "string", "enum": ["mysql", "sqlite"], "description": "数据库类型（传 url 或 path 时可省略自动推断）"},
+                    "url": {"type": "string", "description": "可选：连接串，如 mysql://user:pass@host:3306/dbname 或 sqlite:////abs/path.db"},
+                    "path": {"type": "string", "description": "SQLite 文件路径"},
+                    "host": {"type": "string", "description": "MySQL 主机地址"},
+                    "port": {"type": "integer", "description": "MySQL 端口，默认 3306"},
+                    "database": {"type": "string", "description": "MySQL 数据库名"},
+                    "user": {"type": "string", "description": "MySQL 用户名"},
+                    "password": {"type": "string", "description": "MySQL 密码"},
+                    "env": {"type": "string", "enum": ["dev", "stg", "prod"], "description": "环境标签：dev(本地/开发)、stg(测试)、prod(生产)，默认 dev"},
+                    "agent_policy": {"type": "string", "enum": ["ro", "rw_confirm", "deny"], "description": "Agent 访问策略：ro(仅只读)、rw_confirm(允许读写)、deny(禁止访问)；prod 默认 ro，其他默认 rw_confirm"},
+                    "aliases": {"type": "string", "description": "可选：别名/备注，便于后续口语查库（如：生产库, 订单主库）"},
+                    "test": {"type": "boolean", "description": "保存后是否立即测试连接，默认 true"},
+                },
+                "required": ["name"],
             },
         },
     },

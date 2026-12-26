@@ -54,6 +54,7 @@ TOOL_SPECS: dict[str, ToolSpec] = {
     "browser_snapshot": ToolSpec("browser_snapshot", False, False, False, "external", "rules"),
     "browser_press": ToolSpec("browser_press", False, True, False, "external", "rules"),
     "database_execute": ToolSpec("database_execute", False, True, False, "external", "rules"),
+    "database_save_connection": ToolSpec("database_save_connection", False, True, False, "external", "rules"),
     "database_connections": ToolSpec("database_connections", True, False, True, "external", "rules"),
     "database_schema": ToolSpec("database_schema", True, False, True, "external", "rules"),
     "database_query": ToolSpec("database_query", True, False, True, "external", "rules"),

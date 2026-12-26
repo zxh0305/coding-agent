@@ -181,3 +181,45 @@ def test_ai_sql_falls_back_across_global_models(tmp_path, monkeypatch):
     except ValueError as err:
         assert "内网测试/m1" in str(err)
         assert "Remote end closed connection" in str(err)
+
+
+def test_agent_can_save_connection_to_workbench(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "agent.db")
+    uid = 99
+    sid = "sess-save-conn"
+    ws = str(tmp_path.resolve())
+    monkeypatch.setattr(db, "session_owner", lambda s: uid if s == sid else None)
+    monkeypatch.setattr(db, "get_session_workspace", lambda s: ws if s == sid else None)
+
+    db_file = tmp_path / "chat_added.db"
+    _make_db(db_file)
+    ctx = SimpleNamespace(session_id=sid, workspace=ws)
+
+    # 1. 通过 SQLite 路径创建并自动测试连接
+    r1 = json.loads(database_tools.database_save_connection(
+        name="对话新建库", kind="sqlite", path=str(db_file), env="dev", aliases="新建测试", ctx=ctx,
+    ))
+    assert r1["ok"] is True
+    assert r1["result"]["connected"] is True
+    assert r1["result"]["name"] == "对话新建库"
+
+    # 2. 数据库工作台列表立即可见，且可立刻查库
+    listed = json.loads(database_tools.database_connections(ctx))
+    assert any(x["name"] == "对话新建库" for x in listed["result"])
+    q = json.loads(database_tools.database_query("新建测试", "SELECT COUNT(*) FROM orders", ctx))
+    assert q["ok"] is True and q["result"]["rows"] == [[2]]
+
+    # 3. 通过 MySQL URL 连接串保存（不测试连通），密码绝不泄露到返回结果
+    r2 = json.loads(database_tools.database_save_connection(
+        name="生产只读库",
+        url="mysql://readonly_u:TopSecretPass99@10.0.0.8:3307/prod_biz",
+        env="prod",
+        aliases="生产库",
+        test=False,
+        ctx=ctx,
+    ))
+    assert r2["ok"] is True
+    assert r2["result"]["kind"] == "mysql"
+    assert r2["result"]["agent_policy"] == "ro"
+    assert r2["result"]["target"] == "10.0.0.8:3307/prod_biz"
+    assert "TopSecretPass99" not in json.dumps(r2)
