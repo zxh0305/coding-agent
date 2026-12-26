@@ -187,6 +187,10 @@
         </section>
       </main>
     </div>
+    <div id="db2-toast" class="db2-toast hidden" role="alert">
+      <span id="db2-toast-msg"></span>
+      <button id="db2-toast-x" type="button" aria-label="关闭提示">×</button>
+    </div>
   `;
   document.body.append(dialog);
 
@@ -210,7 +214,7 @@
       <div id="db-mysql" hidden>
         <div class="db2-form-grid db2-host-grid"><label>主机地址<input name="host" placeholder="127.0.0.1" spellcheck="false"></label><label>端口<input name="port" type="number" value="3306"></label></div>
         <label>数据库名称<input name="database" placeholder="数据库名" spellcheck="false"></label>
-        <div class="db2-form-grid"><label>用户名<input name="user" placeholder="数据库用户名" autocomplete="off"></label><label>密码<input name="password" type="password" placeholder="编辑留空保留原密码" autocomplete="new-password"></label></div>
+        <div class="db2-form-grid"><label>用户名<input name="user" placeholder="数据库用户名" autocomplete="off"></label><label>密码<div class="db2-pw-wrap"><input id="db2-pw-input" name="password" type="password" placeholder="输入连接密码" autocomplete="new-password"><button type="button" id="db2-pw-toggle" class="db2-pw-eye" title="显示/隐藏密码" aria-label="显示/隐藏密码">${icon('eye', 14)}</button></div></label></div>
       </div>
       <p id="db2-cm-status" class="db-help" role="status"></p>
       <footer class="db2-modal-foot">
@@ -278,6 +282,17 @@
   const key = () => JSON.stringify([typeof authToken !== 'undefined' ? authToken : '']);
   const valid = v => dialog.open && context && context.key === key() && (v === undefined || v === generation);
   const activeConn = () => connections.find(x => x.id === el('db-list').value) || null;
+
+  let toastTimer = null;
+  function db2Notify(msg, tone = 'info') {
+    const box = el('db2-toast');
+    if (!box) return;
+    box.className = 'db2-toast ' + tone;
+    el('db2-toast-msg').textContent = msg;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => box.classList.add('hidden'), tone === 'error' ? 5000 : 2800);
+  }
+  el('db2-toast-x').onclick = () => el('db2-toast').classList.add('hidden');
 
   function setStatus(text, isErr = false) {
     const s = el('db-state');
@@ -603,17 +618,18 @@
     }
     connectingIds.add(id);
     renderConnections();
-    try {
-      await request({ action: 'connect', id }, version);
-      connectionStates[id] = true;
-    } catch (err) {
-      connectionStates[id] = false;
-      el('db-table-list').innerHTML = `<div class="db2-side-empty err">连接失败：${escHtml(err.message || '请检查配置')}</div>`;
-      throw err;
-    } finally {
-      connectingIds.delete(id);
-      renderConnections();
-    }
+      try {
+        await request({ action: 'connect', id }, version);
+        connectionStates[id] = true;
+      } catch (err) {
+        connectionStates[id] = false;
+        el('db-table-list').innerHTML = `<div class="db2-side-empty err">连接失败：${escHtml(err.message || '请检查配置')}</div>`;
+        db2Notify('连接失败：' + (err.message || '请检查配置'), 'error');
+        throw err;
+      } finally {
+        connectingIds.delete(id);
+        renderConnections();
+      }
     const data = await request({ action: 'catalog', id, page: tablePage, search }, version);
     hasTables = !!data.has_more;
     el('db2-tree-title').textContent = `表与视图 (${data.items.length}${hasTables ? '+' : ''})`;
@@ -821,6 +837,47 @@
     cmEl('#db-sqlite').hidden = k !== 'sqlite';
     cmEl('#db-mysql').hidden = k !== 'mysql';
   }
+  let pwLoadedForId = null, pwMaskedSentinel = false;
+  function resetPwField(isEditMysql) {
+    const inp = cmEl('#db2-pw-input');
+    const eye = cmEl('#db2-pw-toggle');
+    if (!inp) return;
+    pwLoadedForId = null;
+    pwMaskedSentinel = !!isEditMysql;
+    inp.type = 'password';
+    inp.value = isEditMysql ? '••••••••' : '';
+    inp.placeholder = isEditMysql ? '点击右侧眼睛查看或直接输入新密码' : '输入连接密码';
+    if (eye) eye.innerHTML = icon('eye', 14);
+  }
+  cmEl('#db2-pw-input').addEventListener('input', () => { pwMaskedSentinel = false; });
+  cmEl('#db2-pw-toggle').onclick = async () => {
+    const inp = cmEl('#db2-pw-input');
+    const eye = cmEl('#db2-pw-toggle');
+    const id = cmEl('[name=id]').value;
+    if (inp.type === 'password') {
+      if (id && pwMaskedSentinel && pwLoadedForId !== id) {
+        try {
+          const r = await api('/api/databases', {
+            method: 'POST',
+            body: JSON.stringify({ global: true, id, action: 'reveal_password' }),
+          });
+          inp.value = r.password || '';
+          pwLoadedForId = id;
+          pwMaskedSentinel = false;
+        } catch (err) {
+          cmEl('#db2-cm-status').textContent = '读取密码失败：' + err.message;
+          cmEl('#db2-cm-status').dataset.tone = 'error';
+          return;
+        }
+      }
+      inp.type = 'text';
+      if (eye) eye.innerHTML = icon('eye-off', 14) || icon('eye', 14);
+    } else {
+      inp.type = 'password';
+      if (eye) eye.innerHTML = icon('eye', 14);
+    }
+  };
+
   function openConnModal(item) {
     const form = cmEl('#db-connect');
     form.reset();
@@ -834,7 +891,7 @@
         const inp = cmEl('[name=' + f + ']');
         if (inp) inp.value = (item[f] !== undefined && item[f] !== null && item[f] !== '') ? item[f] : (defaults[f] ?? '');
       }
-      cmEl('[name=password]').value = '';
+      resetPwField(item.kind === 'mysql');
       cmEl('#db-test').hidden = false;
       cmEl('#db-remove').hidden = false;
     } else {
@@ -842,6 +899,7 @@
       cmEl('[name=id]').value = '';
       cmEl('[name=env]').value = 'dev';
       cmEl('[name=agent_policy]').value = 'rw_confirm';
+      resetPwField(false);
       cmEl('#db-test').hidden = true;
       cmEl('#db-remove').hidden = true;
     }
@@ -1024,21 +1082,38 @@
       await request({ action: 'set_policy', id: c.id, agent_policy: next }, v);
       c.agent_policy = next;
       renderConnections();
-      if (typeof toast === 'function') toast(`已切换「${c.name}」为 ${policyLabel(next)}`);
-    }, setSqlStatus);
+      db2Notify(`已切换「${c.name}」为 ${policyLabel(next)}`, 'ok');
+    }, (msg, err) => { setSqlStatus(msg, err); if (err) db2Notify(msg, 'error'); });
   };
 
   el('db2-power-btn').onclick = () => {
     const c = activeConn();
-    if (!c || executing) return;
+    if (!c || executing || connectingIds.has(c.id)) return;
     statusRevision++;
+    const wasConnected = connectionStates[c.id] === true;
+    connectingIds.add(c.id);
+    renderConnections();
     void run(async v => {
-      const connected = connectionStates[c.id] === true;
-      const r = await request({ action: connected ? 'disconnect' : 'connect', id: c.id }, v);
-      connectionStates[c.id] = r.connected === true;
-      renderConnections();
-      if (r.connected) await loadCatalog(v);
-      else el('db-table-list').innerHTML = '<div class="db2-side-empty">已断开，点击右上角重连</div>';
+      try {
+        const r = await request({ action: wasConnected ? 'disconnect' : 'connect', id: c.id }, v);
+        connectionStates[c.id] = r.connected === true;
+        connectingIds.delete(c.id);
+        renderConnections();
+        if (r.connected) {
+          db2Notify(`已连接到「${c.name}」`, 'ok');
+          await loadCatalog(v);
+        } else {
+          db2Notify(`已断开「${c.name}」`, 'info');
+          el('db-table-list').innerHTML = '<div class="db2-side-empty">已断开，点击右上角「未连接 · 点击连接」</div>';
+        }
+      } catch (err) {
+        connectionStates[c.id] = false;
+        connectingIds.delete(c.id);
+        renderConnections();
+        el('db-table-list').innerHTML = `<div class="db2-side-empty err">连接失败：${escHtml(err.message || '请检查地址、端口、账号与网络')}</div>`;
+        db2Notify(`连接「${c.name}」失败：${err.message || '请检查地址、端口与网络'}`, 'error');
+        throw err;
+      }
     }, setSqlStatus);
   };
 
@@ -1055,12 +1130,14 @@
     if (saving) return;
     saving = true;
     const body = Object.fromEntries(new FormData(e.target));
+    // 未改动掩码占位时传空串，后端自动保留原密码
+    if (pwMaskedSentinel) body.password = '';
     try {
       await run(async v => {
         const saved = await request({ action: 'save', ...body }, v);
         connModal.close();
         await loadAll(v, saved.id);
-        if (typeof toast === 'function') toast('数据库连接已保存');
+        db2Notify('数据库连接已保存', 'ok');
       }, (msg, err) => { cmEl('#db2-cm-status').textContent = msg; cmEl('#db2-cm-status').dataset.tone = err ? 'error' : ''; });
     } finally { saving = false; }
   };
@@ -1161,13 +1238,17 @@
     btn.disabled = true; btn.textContent = '生成中…';
     setSqlStatus('正在结合表结构生成 SQL…');
     try {
-      const data = await request({ action: 'ai_sql', prompt, table: selectedTable || '' }, generation);
+      const msid = typeof currentSession !== 'undefined' ? currentSession : null;
+      const data = await request({ action: 'ai_sql', prompt, table: selectedTable || '', model_session_id: msid }, generation);
       el('db-sql').value = data.sql || '';
       saveSqlDraft();
       setSqlStatus(`✓ 已生成 SQL（${data.model || 'AI'}），按 ⌘+Enter 执行`);
+      db2Notify(`已生成 SQL（${data.model || 'AI'}）`, 'ok');
       el('db-sql').focus();
     } catch (err) {
-      setSqlStatus(err.message || 'AI 生成 SQL 失败', true);
+      const msg = err.message || 'AI 生成 SQL 失败';
+      setSqlStatus(msg, true);
+      db2Notify(msg, 'error');
     } finally {
       btn.disabled = false; btn.textContent = '生成 SQL';
     }

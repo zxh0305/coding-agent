@@ -47,10 +47,14 @@ def disconnect(uid,workspace,ident):
     return {'connected':False}
 def connect(uid,workspace,ident):
     entry=_entry(uid,workspace,ident)
+    item=config._get(uid,workspace,ident)
     with entry['lock']:
         if not _alive(entry):
-            try:entry['conn']=config._connect(config._get(uid,workspace,ident),writable=True)
-            except Exception:raise ValueError('连接失败，请检查账号、密码、数据库地址和驱动安装') from None
+            try:entry['conn']=config._connect(item,writable=True)
+            except ValueError:raise
+            except Exception as err:
+                reason=config._reason(item['kind'],err)
+                raise ValueError(reason or f'连接失败：{err}') from None
         entry['used']=time.monotonic()
         return {'connected':True}
 def forget(uid,workspace,ident):

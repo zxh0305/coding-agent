@@ -68,13 +68,19 @@ def generate_sql(uid: int, workspace: str, conn_id: str, prompt: str, *, table: 
         + ("3. 当前是生产/只读连接，严禁生成 INSERT/UPDATE/DELETE/DROP/ALTER 等写操作，只生成只读 SELECT。\n" if ro_only else "")
         + f"\n【数据库元信息】\n连接：{item['name']}（{dialect}）\n{schema_txt}"
     )
-    try:
-        resp = client.chat([
-            {"role": "system", "content": sys_msg},
-            {"role": "user", "content": q},
-        ], temperature=0)
-    except Exception as exc:
-        raise ValueError(f"AI 生成 SQL 失败：{exc}") from None
+    last_err = None
+    resp = None
+    for _ in range(2):
+        try:
+            resp = client.chat([
+                {"role": "system", "content": sys_msg},
+                {"role": "user", "content": q},
+            ])
+            break
+        except Exception as exc:
+            last_err = exc
+    if resp is None:
+        raise ValueError(f"AI 生成 SQL 失败：{last_err}") from None
 
     content = ""
     if isinstance(resp, dict):

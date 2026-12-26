@@ -2170,6 +2170,29 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 .db2-modal-foot button.db-danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
 .db2-modal-foot button.db-danger:hover { background: var(--danger-soft); color: var(--danger); }
 
+/* 密码输入带显示/隐藏眼睛按钮 */
+.db2-pw-wrap { position: relative; display: flex; align-items: center; }
+.db2-pw-wrap input { padding-right: 36px; }
+.db2-pw-eye {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 28px; height: 28px; border: 0; border-radius: 7px; background: transparent;
+  color: var(--fg-3); display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.db2-pw-eye:hover { background: var(--fill-hover); color: var(--fg); }
+
+/* 弹窗顶层通知条（位于 dialog 内部，不被 showModal Top-Layer 遮挡） */
+.db2-toast {
+  position: absolute; top: 56px; left: 50%; transform: translateX(-50%); z-index: 40;
+  display: flex; align-items: center; gap: 10px; max-width: min(560px, calc(100% - 32px));
+  padding: 9px 14px; border-radius: 10px; font-size: 12.5px; font-weight: 550;
+  box-shadow: 0 12px 32px -6px rgba(0, 0, 0, .24); border: 1px solid var(--line-2);
+  background: var(--panel-c); color: var(--fg);
+}
+.db2-toast.error { background: color-mix(in srgb, var(--danger) 12%, var(--panel-c)); border-color: color-mix(in srgb, var(--danger) 42%, var(--line)); color: var(--danger); }
+.db2-toast.ok { background: color-mix(in srgb, var(--success) 12%, var(--panel-c)); border-color: color-mix(in srgb, var(--success) 40%, var(--line)); color: var(--success); }
+.db2-toast button { border: 0; background: transparent; color: inherit; opacity: .7; cursor: pointer; font-size: 16px; line-height: 1; padding: 0 2px; }
+.db2-toast button:hover { opacity: 1; }
+
 @media (max-width: 960px) {
   .db2-body { grid-template-columns: 1fr; }
   .db2-sidebar { max-height: 280px; border-right: 0; border-bottom: 1px solid var(--line); }
