@@ -86,16 +86,34 @@ def record(
     return entry
 
 
-def list_history(uid: int, *, source: str | None = None, limit: int = 100) -> list[dict]:
+def list_history(
+    uid: int,
+    *,
+    source: str | None = None,
+    conn_id: str | None = None,
+    limit: int = 100,
+) -> list[dict]:
     with _LOCK:
         items = [x for x in _read() if x.get("owner") == uid]
     if source in ("user", "agent"):
         items = [x for x in items if x.get("source") == source]
+    cid = str(conn_id or "").strip()
+    if cid:
+        items = [x for x in items if x.get("conn_id") == cid]
     return items[: max(1, min(200, int(limit or 100)))]
 
 
-def clear_history(uid: int, *, source: str = "user") -> None:
+def clear_history(uid: int, *, source: str = "user", conn_id: str | None = None) -> None:
     target = "agent" if source == "agent" else "user"
+    cid = str(conn_id or "").strip()
     with _LOCK:
-        items = [x for x in _read() if not (x.get("owner") == uid and x.get("source") == target)]
+        items = [
+            x
+            for x in _read()
+            if not (
+                x.get("owner") == uid
+                and x.get("source") == target
+                and (not cid or x.get("conn_id") == cid)
+            )
+        ]
         _write(items)

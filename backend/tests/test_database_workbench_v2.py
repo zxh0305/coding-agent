@@ -120,3 +120,58 @@ def test_schema_table_ddl_where_filter_and_large_db_search(tmp_path, monkeypatch
     snippets.save(uid, str(tmp_path.resolve()), {"name": "本库查询", "sql": "SELECT 2", "tag": "排查", "scope": "current"}, cid)
     sn_list = snippets.list_snippets(uid, str(tmp_path.resolve()), cid)
     assert {s["name"] for s in sn_list} == {"全局巡检", "本库查询"}
+
+
+def test_history_isolated_by_conn_id(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "agent.db")
+    uid = 42
+    history.record(uid, "conn_a", "A库", "dev", "SELECT * FROM a_tbl", source="user")
+    history.record(uid, "conn_b", "B库", "stg", "SELECT * FROM b_tbl", source="user")
+
+    only_a = history.list_history(uid, source="user", conn_id="conn_a")
+    assert len(only_a) == 1 and only_a[0]["conn_id"] == "conn_a"
+
+    only_b = history.list_history(uid, source="user", conn_id="conn_b")
+    assert len(only_b) == 1 and only_b[0]["conn_id"] == "conn_b"
+
+    history.clear_history(uid, source="user", conn_id="conn_a")
+    assert history.list_history(uid, source="user", conn_id="conn_a") == []
+    assert len(history.list_history(uid, source="user", conn_id="conn_b")) == 1
+
+
+def test_ai_sql_falls_back_across_global_models(tmp_path, monkeypatch):
+    from services import database_ai, model_resolve
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "agent.db")
+    uid = 42
+    db_file = tmp_path / "sample.db"
+    _make_db(db_file)
+    ws = str(tmp_path.resolve())
+    cid = databases.save(uid, ws, {"name": "dev_db", "kind": "sqlite", "path": str(db_file), "env": "dev"})
+
+    p_bad = {"id": "p_bad", "name": "内网测试", "api_format": "openai", "api_key": "k1", "base_url": "http://bad", "enabled": 1, "models": [{"name": "m1", "enabled": 1}]}
+    p_ok = {"id": "p_ok", "name": "生产通道", "api_format": "openai", "api_key": "k2", "base_url": "https://ok", "enabled": 1, "models": [{"name": "m2", "enabled": 1}]}
+    monkeypatch.setattr(database_ai, "_candidate_models", lambda sid=None: [(p_bad, "m1"), (p_ok, "m2")])
+
+    class FakeClient:
+        def __init__(self, base_url):
+            self.base_url = base_url
+        def chat(self, messages):
+            if self.base_url == "http://bad":
+                raise RuntimeError("Remote end closed connection without response")
+            return {"content": "```sql\nSELECT COUNT(*) FROM orders LIMIT 100;\n```"}
+
+    monkeypatch.setattr(model_resolve, "create_client", lambda fmt, **kw: FakeClient(kw["base_url"]))
+    res = database_ai.generate_sql(uid, ws, cid, "统计订单总数")
+    assert res["sql"] == "SELECT COUNT(*) FROM orders LIMIT 100;"
+    assert res["provider"] == "生产通道"
+    assert res["model"] == "m2"
+
+    # 全部模型都失败时，汇总所有候选失败原因
+    monkeypatch.setattr(database_ai, "_candidate_models", lambda sid=None: [(p_bad, "m1")])
+    try:
+        database_ai.generate_sql(uid, ws, cid, "统计订单总数")
+        assert False, "expected ValueError"
+    except ValueError as err:
+        assert "内网测试/m1" in str(err)
+        assert "Remote end closed connection" in str(err)

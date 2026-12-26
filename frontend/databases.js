@@ -697,9 +697,11 @@
   }
 
   async function loadHistory(version) {
+    const cid = el('db-list').value;
+    if (!cid) { userHistory = []; renderSqlSide(); return; }
     const data = await api('/api/databases', {
       method: 'POST',
-      body: JSON.stringify({ global: true, action: 'history', source: 'user', limit: 100 }),
+      body: JSON.stringify({ global: true, action: 'history', source: 'user', conn_id: cid, limit: 100 }),
     });
     if (version !== undefined && !valid(version)) return;
     userHistory = data.items || [];
@@ -962,6 +964,8 @@
     preferredConnection = sel.value;
     selectedTable = null; tablePage = 0; rowPage = 0; search = ''; lastGridData = null;
     el('db-search').value = '';
+    el('db2-ai-input').value = '';
+    el('db2-sql-result').replaceChildren();
     syncTabLabels();
     restoreSqlDraft();
     renderConnections();
@@ -1067,10 +1071,12 @@
     sqlCatalog.clear(); sqlColumnCache.clear(); sqlColumnPending.clear();
     selectedTable = null; tablePage = 0; rowPage = 0; lastGridData = null; search = '';
     el('db-search').value = '';
+    el('db2-ai-input').value = '';
+    el('db2-sql-result').replaceChildren();
     syncTabLabels();
     restoreSqlDraft();
     renderConnections();
-    void run(async v => { await Promise.all([loadSnippets(v), loadCatalog(v)]); }, setSqlStatus);
+    void run(async v => { await Promise.all([loadSnippets(v), loadHistory(v), loadCatalog(v)]); }, setSqlStatus);
   };
 
   el('db2-policy-btn').onclick = () => {
@@ -1174,9 +1180,10 @@
     }, setSqlStatus);
   };
   el('db2-clear-history').onclick = () => {
-    if (!confirm('确认清空个人 SQL 查询历史？')) return;
+    const cid = el('db-list').value;
+    if (!cid || !confirm('确认清空当前数据库的 SQL 查询历史？')) return;
     void run(async v => {
-      await api('/api/databases', { method: 'POST', body: JSON.stringify({ global: true, action: 'history_clear', source: 'user' }) });
+      await api('/api/databases', { method: 'POST', body: JSON.stringify({ global: true, action: 'history_clear', source: 'user', conn_id: cid }) });
       await loadHistory(v);
     }, setSqlStatus);
   };
@@ -1243,8 +1250,9 @@
       const data = await request({ action: 'ai_sql', prompt, table: selectedTable || '', model_session_id: msid }, generation);
       el('db-sql').value = data.sql || '';
       saveSqlDraft();
-      setSqlStatus(`✓ 已生成 SQL（${data.model || 'AI'}），按 ⌘+Enter 执行`);
-      db2Notify(`已生成 SQL（${data.model || 'AI'}）`, 'ok');
+      const label = data.provider ? `${data.provider} / ${data.model || 'AI'}` : (data.model || 'AI');
+      setSqlStatus(`✓ 已生成 SQL（${label}），按 ⌘+Enter 执行`);
+      db2Notify(`已生成 SQL（${label}）`, 'ok');
       el('db-sql').focus();
     } catch (err) {
       const msg = err.message || 'AI 生成 SQL 失败';

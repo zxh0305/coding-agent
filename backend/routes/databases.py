@@ -24,8 +24,8 @@ class DatabaseRoutes:
             if self.command=='GET':return self._json({'workspace':workspace,'connections':databases.connections(uid,workspace)})
             action=body.get('action')
             from services import database_history as history, database_runtime as runtime, database_snippets as snippets
-            if action=='history':return self._json({'items':history.list_history(uid,source=body.get('source'),limit=body.get('limit',100))})
-            if action=='history_clear':history.clear_history(uid,source=body.get('source','user'));return self._json({'ok':True})
+            if action=='history':return self._json({'items':history.list_history(uid,source=body.get('source'),conn_id=body.get('conn_id'),limit=body.get('limit',100))})
+            if action=='history_clear':history.clear_history(uid,source=body.get('source','user'),conn_id=body.get('conn_id'));return self._json({'ok':True})
             if global_scope:
                 owned=databases.connections(uid,None)
                 if action=='status':return self._json({'statuses':{x['id']:runtime.status(uid,x['workspace'],x['id']) for x in owned}})
