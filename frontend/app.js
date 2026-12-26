@@ -4728,19 +4728,36 @@ function retryLast() {
 
 // 生成期间「发送」变身「停止」：点它请求服务端掐断当前生成。
 // 按钮复位不在点击处——等 SSE 流送来 done/error 后，在 send() 的 finally 里。
+function syncMidTurnButtons() {
+  const steerBtn = $("send-steer");
+  const queueBtn = $("send-queue");
+  if (!steerBtn || !queueBtn) return;
+  const hasText = !!(inputEl && inputEl.value.trim().length > 0);
+  const show = !!(streaming && hasText && !currentSessionArchived);
+  steerBtn.classList.toggle("hidden", !show);
+  queueBtn.classList.toggle("hidden", !show);
+  if (!show) return;
+  const def = window.ConversationInputsUI?.defaultMode?.() || "queue";
+  steerBtn.innerHTML = def === "steer" ? '⚡ 插话 <span class="mid-kbd">↵</span>' : '⚡ 插话 <span class="mid-kbd">⌥↵</span>';
+  queueBtn.innerHTML = def === "steer" ? '↑ 排队 <span class="mid-kbd">⌥↵</span>' : '↑ 排队 <span class="mid-kbd">↵</span>';
+}
+window.syncMidTurnButtons = syncMidTurnButtons;
+
 function setStreaming(on) {
   streaming = on;
   // 进入流式时把「最近事件时刻」重置为现在：否则上一回合结束到本回合开始之间的
   // 空闲时间会立刻被算成本回合的静默，一进流式就误报「仍在等待」。
   if (on) noteEventActivity();
   syncStallTimer();   // 流式期间每秒刷新状态条；结束时停，避免空闲空转
-  window.ConversationInputsUI?.sync();
+  window.ConversationInputsUI?.sync(on);
   const btn = $("send");
   // 生成中保持可点（此时点 = 停止）；但归档会话例外——只读态不允许被流式
   // 状态变化解锁（真实 bug：归档任务里点停止/回合结束，发送按钮被这里重新点亮）
   btn.disabled = !on && (currentSessionArchived || chatLoading || workspacePending);
   document.querySelector(".composer").dataset.streaming = String(on);
   btn.textContent = on ? "■ 停止" : "发送";
+  if (!on && inputEl) inputEl.placeholder = "输入问题或任务，Enter 发送（Shift+Enter 换行）";
+  syncMidTurnButtons();
   btn.classList.toggle("stop", on);
   // placeholder 不能无条件重置：归档会话锁定时显示"已归档（只读）"提示，
   // 之前回合结束/手动停止走这里会把提示覆盖回普通文案，用户误以为还能发
@@ -4986,7 +5003,7 @@ async function runManualCompact() {
 let savingMessage = false;
 const inFlight = new Map();
 
-async function send() {
+async function send(overrideMode = null) {
   if (savingMessage) return;
   if (!currentSession && streaming) { toast("正在创建任务，可以先写下一条"); return; }
   if (workspacePending) { toast("请先确认工作目录"); return; }
@@ -4994,11 +5011,7 @@ async function send() {
   if (currentSessionArchived) return;  // 归档任务只读：兜底拦截（正常情况下输入框已禁用）
   const text = inputEl.value.trim();
   if (!text && !attachments.length) return;
-  // 回合进行中发消息 = 插入当前回合（steer，下一次模型请求前纳入）；回合
-  // 结束后 = 下一条消息。用户不再手动选。补充接口只收文字与引用：带附件
-  // 或处于回退编辑态时，按用户的意图把它当【下一条】处理——发成一个排队
-  // 消息（回合结束后自动接着跑），不再要求用户先去切换发送方式。
-  const delivery = ConversationInputsUI.delivery();
+  const delivery = ConversationInputsUI.delivery(overrideMode);
   const asSupplement = delivery.delivery === "steer" && !attachments.length && !editTarget
     && delivery.targetMid === activeTurnMid;
   if (text === "/compact") {  // 斜杠命令：手动压缩，不作为消息发送
@@ -5027,6 +5040,8 @@ async function send() {
       : { kind: a.kind, name: a.name, mime: a.mime, data: a.data });
   const outAtts = attachments.map(a => ({ kind: a.kind, name: a.name, path: a.path, preview: a.preview }));
   const item = outgoingItem(text, payloadAtts, selectedSkills);
+  item.delivery = delivery.delivery;
+  item.targetMid = delivery.targetMid;
   if (item.delivery === "steer" && !asSupplement) {  // 带附件/回退编辑：退回普通的下一条
     item.delivery = "queue";
     item.targetMid = null;
@@ -5049,6 +5064,7 @@ async function send() {
     }
   }
   inputEl.value = "";
+  syncMidTurnButtons();
   if (window.SkillUI && item.delivery !== "steer") SkillUI.afterSend();
   ConversationInputsUI.clear();
   attachments = [];              // 附件必须先清再存草稿：saveDraft 会把托盘快照
@@ -5057,7 +5073,12 @@ async function send() {
   drafts_api?.cancelPendingSave();   // 已发出：取消待写的防抖存盘（方法在 drafts.js，防抖句柄在它的闭包里）
   saveDraft?.(currentSession);     // 并立即清掉该会话草稿（此刻输入框/托盘已空 → 删除）
 
-  if (item.delivery === "steer") { pendingQueue.push(item); renderQueueBar(); dispatchNextQueued(); return; }
+  if (item.delivery === "steer") {
+    toast("✓ 插话已追加，等待当前工具完成后注入");
+    pendingQueue.push(item); renderQueueBar(); dispatchNextQueued();
+    return;
+  }
+  if (streaming) toast("✓ 已加入待执行队列，本轮结束后自动执行");
 
   if (editTarget) {
     // 回退编辑的发送：先截断（服务端删该轮及其后），重拉时间线，再走常规发送。
@@ -5452,11 +5473,18 @@ function bind(id, event, fn) {
 let imeComposing = false;
 bind("input", "compositionstart", () => { imeComposing = true; });
 bind("input", "compositionend", () => { imeComposing = false; });
+bind("input", "input", () => { syncMidTurnButtons(); });
 bind("input", "keydown", (e) => {
   // e.isComposing 是标准属性；keyCode 229 是组合态下部分浏览器的兜底信号
   if (e.isComposing || imeComposing || e.keyCode === 229) return;
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    const override = (streaming && e.altKey) ? window.ConversationInputsUI?.altMode?.() : null;
+    send(override);
+  }
 });
+bind("send-steer", "click", () => send("steer"));
+bind("send-queue", "click", () => send("queue"));
 bind("todo-chip", "click", toggleTodoPop);
 bind("todo-close", "click", () => {
   $("todo-pop").classList.add("hidden");

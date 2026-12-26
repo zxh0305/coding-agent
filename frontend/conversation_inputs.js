@@ -3,9 +3,56 @@ window.ConversationInputsUI = (() => {
   let references = [], target = null, revision = 0, selected = null;
   const tray = document.createElement("div"); tray.className = "reference-tray hidden"; tray.id = "reference-tray";
   document.getElementById("input").before(tray);
-  // 发送方式不再由用户选：回合进行中默认「补充当前任务」（插入到当前回合，
-  // 下一次模型请求前纳入），回合结束后就是「下一项任务」。mode 保留为不渲染的
-  // 隐形占位，只为既有读写路径（save/restore/delivery()/outgoingItem）不改签名。
+
+  // 1. 待注入插话托盘（Steer Dock）：永远固定在输入框正上方，运行中发了中途插话立即可见
+  const steerDock = document.createElement("div");
+  steerDock.id = "steer-dock";
+  steerDock.className = "steer-dock hidden";
+  const queueBarEl = document.getElementById("queue-bar");
+  (queueBarEl || document.getElementById("input")).before(steerDock);
+
+  // 2. 运行中默认回车行为切换条：仅当会话正在运行（streaming）时显示，未开始或结束后隐藏
+  const MID_MODE_KEY = "mid_turn_default_mode";
+  let defaultMidMode = "queue";
+  try {
+    const saved = localStorage.getItem(MID_MODE_KEY);
+    if (saved === "steer" || saved === "queue") defaultMidMode = saved;
+  } catch {}
+  const modeBar = document.createElement("div");
+  modeBar.id = "mid-turn-mode-bar";
+  modeBar.className = "mid-turn-mode-bar hidden";
+  modeBar.innerHTML =
+    '<div class="mtm-left"><span class="mtm-label">默认回车：</span>' +
+    '<div class="mtm-seg" role="radiogroup" aria-label="运行中默认回车行为">' +
+    '<button type="button" class="mtm-opt" data-mode="queue">排队 (本轮后)</button>' +
+    '<button type="button" class="mtm-opt" data-mode="steer">插话 (下个边界)</button>' +
+    '</div></div>' +
+    '<span class="mtm-hint">⌥+↵ 临时切换另一模式</span>';
+  document.getElementById("input").before(modeBar);
+
+  function renderModeBar() {
+    modeBar.classList.toggle("hidden", !running);
+    for (const btn of modeBar.querySelectorAll(".mtm-opt")) {
+      btn.classList.toggle("active", btn.dataset.mode === defaultMidMode);
+    }
+    const inp = document.getElementById("input");
+    if (inp && running) {
+      inp.placeholder = defaultMidMode === "steer"
+        ? "运行中：Enter 下个安全边界插话纠偏 · ⌥+Enter 排队等待本轮结束…"
+        : "运行中：Enter 排队等待本轮结束 · ⌥+Enter 下个安全边界插话纠偏…";
+    }
+    if (typeof window.syncMidTurnButtons === "function") window.syncMidTurnButtons();
+  }
+  modeBar.querySelectorAll(".mtm-opt").forEach(btn => {
+    btn.addEventListener("click", () => {
+      defaultMidMode = btn.dataset.mode === "steer" ? "steer" : "queue";
+      try { localStorage.setItem(MID_MODE_KEY, defaultMidMode); } catch {}
+      applyWanted();
+      renderModeBar();
+    });
+  });
+
+  // 隐形兼容占位：保留旧读写路径不改签名
   const mode = document.createElement("select"); mode.id = "delivery-mode"; mode.className = "chip hidden";
   mode.setAttribute("aria-label","发送方式");
   for (const [value,label] of [["queue","下一项任务"],["steer","补充当前任务"]]) {
@@ -20,14 +67,16 @@ window.ConversationInputsUI = (() => {
   const jump=document.createElement("button");jump.textContent="定位原文";
   dialog.append(title,snapshot,jump,close);document.body.append(dialog);
   const draftKey=sid=>`conversation-input_${who}_${sid || "new"}`;
-  // 回合是否仍在跑只由同步传入的 running 决定（不再看 mode.value）。
-  // 回合进行中：补充当前任务；回合结束：下一项任务。
   let running=false;
-  function wanted() { return running && activeTurnMid ? "steer" : "queue"; }
-  function applyWanted() {
-    const value=wanted();
+  let knownAcceptedIds = new Set();
+  function wanted(overrideMode) {
+    if (!running || !activeTurnMid) return "queue";
+    if (overrideMode === "steer" || overrideMode === "queue") return overrideMode;
+    return defaultMidMode;
+  }
+  function applyWanted(overrideMode) {
+    const value=wanted(overrideMode);
     mode.value=value;
-    // 目标回合：进行中钉住当前回合；结束/切换后原回合已不可补，清掉
     target=value==="steer" ? activeTurnMid : null;
   }
   function save(sid) {
@@ -35,7 +84,56 @@ window.ConversationInputsUI = (() => {
     if (references.length || mode.value==="steer") localStorage.setItem(draftKey(sid),JSON.stringify(value));
     else localStorage.removeItem(draftKey(sid));
   }
-  function sync(isRunning=!!streaming) { running=!!isRunning; applyWanted(); mode.classList.add("hidden"); }
+  function renderSteerDock(pendingItems) {
+    steerDock.replaceChildren();
+    const list = Array.isArray(pendingItems) ? pendingItems : [];
+    steerDock.classList.toggle("hidden", !list.length);
+    if (list.length) {
+      const head = document.createElement("div");
+      head.className = "steer-dock-head";
+      head.innerHTML = `<span class="sd-dot"></span><strong>待注入插话 (${list.length})</strong><span class="sd-sub">当前工具返回后立即注入本回合</span>`;
+      steerDock.append(head);
+      for (const item of list) {
+        const row = document.createElement("div");
+        row.className = "steer-dock-item";
+        const pill = document.createElement("span");
+        pill.className = "sd-pill";
+        pill.textContent = "下个边界插话";
+        const txt = document.createElement("span");
+        txt.className = "sd-text";
+        txt.textContent = (item.text || "").replace(/\s+/g, " ").trim();
+        txt.title = item.text || "";
+        const st = document.createElement("span");
+        st.className = "sd-wait";
+        st.textContent = "等待纳入…";
+        row.append(pill, txt, st);
+        steerDock.append(row);
+      }
+    }
+    // 同步在对话流最底部渲染待注入胶囊，让用户盯输出时也能看到
+    const oldBanner = document.getElementById("timeline-steer-banner");
+    if (oldBanner) oldBanner.remove();
+    const chat = document.getElementById("chat");
+    if (running && list.length && chat) {
+      const b = document.createElement("div");
+      b.id = "timeline-steer-banner";
+      b.className = "timeline-steer-banner";
+      const preview = list.map(x => (x.text || "").replace(/\s+/g, " ").trim()).join("；");
+      b.innerHTML = `<span class="sd-dot"></span><span class="tsb-tag">待注入插话</span><span class="tsb-text"></span><span class="tsb-sub">等待当前工具完成后注入…</span>`;
+      b.querySelector(".tsb-text").textContent = preview;
+      chat.appendChild(b);
+    }
+  }
+  function sync(isRunning=!!streaming) {
+    running=!!isRunning;
+    applyWanted();
+    mode.classList.add("hidden");
+    renderModeBar();
+    if (!running) {
+      renderSteerDock([]);
+      knownAcceptedIds.clear();
+    }
+  }
   function drawTray() {
     tray.replaceChildren();tray.classList.toggle("hidden",!references.length);
     references.forEach((reference,index)=>{
@@ -152,15 +250,32 @@ window.ConversationInputsUI = (() => {
       const query=activeTurnMid ? "?user_mid="+encodeURIComponent(activeTurnMid) : "";
       const data=await api(`/api/sessions/${encodeURIComponent(sid)}/inputs`+query);
       if(seq!==revision || sid!==currentSession || view!==sessionViewVersion || token!==authToken)return;
-      const grouped=new Map();for(const item of data.items){if(!grouped.has(item.user_mid))grouped.set(item.user_mid,[]);grouped.get(item.user_mid).push(item);}
+      const grouped=new Map();
+      const pendingSteers=[];
+      let newlyApplied=0;
+      for(const item of data.items){
+        if(!grouped.has(item.user_mid))grouped.set(item.user_mid,[]);
+        grouped.get(item.user_mid).push(item);
+        if(item.state==="accepted"){
+          pendingSteers.push(item);
+          knownAcceptedIds.add(item.id);
+        } else if(item.state==="applied" && knownAcceptedIds.has(item.id)){
+          knownAcceptedIds.delete(item.id);
+          newlyApplied++;
+        }
+      }
       for(const [mid,items] of grouped){const node=railFindNode(mid);if(node)renderSupplements(node,items);}
+      renderSteerDock(pendingSteers);
+      if(newlyApplied>0 && typeof toast==="function") toast("✓ 插话已注入当前回合");
     } catch { /* A failed send preserves its original outbox identity and reports separately. */ }
   }
   setInterval(()=>{if(!document.hidden && streaming)void refresh();},5000);
   return {save,restore,sync,refresh,decorate,referenceButton,
     selection:()=>references.map(r=>({...r})),
-    // 发送时按【此刻】的回合状态现算一次，不依赖元素状态是否refresh过
-    delivery:()=>{applyWanted();return {delivery:mode.value,targetMid:target};},
+    defaultMode:()=>defaultMidMode,
+    altMode:()=>defaultMidMode==="steer" ? "queue" : "steer",
+    // 发送时按【此刻】的回合状态与可选覆盖模式现算一次
+    delivery:(overrideMode)=>{applyWanted(overrideMode);return {delivery:mode.value,targetMid:target};},
     // 清空只清引用；发送方式由回合状态即时决定（applyWanted），不在这里写死
     clear(){references=[];applyWanted();drawTray();sync();},
     fromItem(item){references=item.references || [];applyWanted();drawTray();sync();}

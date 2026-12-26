@@ -22,7 +22,7 @@
   <script>Icons.mount();</script>
   <link rel="stylesheet" href="style.css?v=20261225-f">
   <!-- 设计系统（2026-12 前端重做）：令牌层 + 组件视觉，必须加载在 style.css 之后 -->
-  <link rel="stylesheet" href="theme.css?v=20261226-g">
+  <link rel="stylesheet" href="theme.css?v=20261226-h">
   <link rel="stylesheet" href="vendor/xterm/xterm.css">
   <!-- highlight.js 主题（代码块高亮配色，配合 .md-pre 的深色底）。
        marked / DOMPurify / hljs 三个库 vendor 在 vendor/，任一缺失时
@@ -173,7 +173,11 @@
             <button id="model-chip" class="chip" type="button" title="切换模型 / 管理模型"><svg class="ico" aria-hidden="true"><use href="#i-cpu"/></svg><span id="model-label">模型</span></button>
           </div>
           </div>
-          <button id="send" class="primary send-btn">发送</button>
+          <div class="send-actions">
+            <button id="send-steer" type="button" class="mid-btn steer hidden" title="⌥+Enter：不中断当前工具，完成后立即注入当前回合">⚡ 插话</button>
+            <button id="send-queue" type="button" class="mid-btn queue hidden" title="Enter：加入待执行队列，本轮结束后自动发送">↑ 排队</button>
+            <button id="send" class="primary send-btn">发送</button>
+          </div>
         </div>
 
       </div>
@@ -694,9 +698,9 @@
   <script src="memory_view.js?v=20261225-d"></script>
   <script src="turn_checks.js?v=20261225-d"></script>
   <script src="image_editor.js?v=20261225-d"></script>
-  <script src="server_queue.js?v=20261225-d"></script>
-  <script src="conversation_inputs.js?v=20261225-d"></script>
-  <script src="app.js?v=20261226-c"></script>
+  <script src="server_queue.js?v=20261226-a"></script>
+  <script src="conversation_inputs.js?v=20261226-a"></script>
+  <script src="app.js?v=20261226-d"></script>
   <script src="browser_view.js?v=20261225-c"></script>
   <script src="skills_state.js?v=20261225-d"></script>
   <script src="skills_view.js?v=20261225-d"></script>

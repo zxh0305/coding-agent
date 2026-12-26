@@ -2185,6 +2185,88 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 #db2-ssh-fields { display: flex; flex-direction: column; gap: 8px; }
 #db2-ssh-fields[hidden] { display: none !important; }
 
+/* ---------- 运行中追加指令：回车模式切换条 / Steer Dock / 智能双按钮 ---------- */
+.mid-turn-mode-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 10px; margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px; color: var(--fg-3);
+}
+.mid-turn-mode-bar.hidden { display: none !important; }
+.mtm-left { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mtm-label { color: var(--fg-3); font-weight: 500; }
+.mtm-seg {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 2px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--canvas);
+}
+.mtm-opt {
+  height: 22px; padding: 0 8px; border-radius: 5px; border: none;
+  background: transparent; color: var(--fg-3); font-size: 11.5px; font-weight: 500;
+  cursor: pointer; transition: background .15s, color .15s;
+}
+.mtm-opt:hover { color: var(--fg); }
+.mtm-opt.active { background: var(--accent); color: #fff; }
+.mtm-hint { font-size: 11px; color: var(--fg-4); white-space: nowrap; }
+
+.steer-dock {
+  margin-bottom: 6px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--warn, #d97706) 45%, var(--line));
+  background: color-mix(in srgb, var(--warn, #d97706) 8%, var(--panel-c));
+  overflow: hidden;
+}
+.steer-dock.hidden { display: none !important; }
+.steer-dock-head {
+  display: flex; align-items: center; gap: 6px; padding: 5px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--warn, #d97706) 22%, var(--line));
+  font-size: 11.5px; color: var(--fg);
+}
+.steer-dock-head .sd-sub { color: var(--fg-3); margin-left: auto; font-size: 11px; }
+.sd-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: var(--warn, #d97706);
+  animation: db2Pulse 1.2s ease-in-out infinite;
+}
+.steer-dock-item {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12px;
+}
+.steer-dock-item + .steer-dock-item { border-top: 1px solid var(--line); }
+.sd-pill {
+  flex: none; padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 600;
+  background: color-mix(in srgb, var(--warn, #d97706) 16%, transparent);
+  color: var(--warn, #d97706);
+}
+.sd-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.sd-wait { flex: none; font-size: 11px; color: var(--fg-3); }
+
+.timeline-steer-banner {
+  margin: 8px auto 2px; max-width: 780px; width: 100%;
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, var(--warn, #d97706) 55%, var(--line));
+  background: color-mix(in srgb, var(--warn, #d97706) 8%, var(--panel-c));
+  font-size: 12px;
+}
+.tsb-tag { font-weight: 600; color: var(--warn, #d97706); flex: none; }
+.tsb-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.tsb-sub { font-size: 11px; color: var(--fg-3); flex: none; }
+
+.send-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.mid-btn {
+  height: 30px; padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 500;
+  cursor: pointer; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+  transition: opacity .15s, background .15s;
+}
+.mid-btn.hidden { display: none !important; }
+.mid-btn.steer {
+  border: 1px solid color-mix(in srgb, var(--warn, #d97706) 45%, transparent);
+  background: color-mix(in srgb, var(--warn, #d97706) 14%, transparent);
+  color: var(--warn, #d97706);
+}
+.mid-btn.steer:hover { background: color-mix(in srgb, var(--warn, #d97706) 22%, transparent); }
+.mid-btn.queue { border: none; background: var(--accent); color: #fff; }
+.mid-btn.queue:hover { opacity: .9; }
+.mid-kbd { opacity: .75; font-size: 11px; }
+
 /* 弹窗顶层通知条（位于 dialog 内部，不被 showModal Top-Layer 遮挡） */
 .db2-toast {
   position: absolute; top: 56px; left: 50%; transform: translateX(-50%); z-index: 40;
