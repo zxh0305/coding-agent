@@ -1190,7 +1190,8 @@
   el('db-table-prev').onclick = () => { if (tablePage) { tablePage--; void run(loadCatalog); } };
   el('db-table-next').onclick = () => { if (hasTables) { tablePage++; void run(loadCatalog); } };
   el('db2-where-run').onclick = () => { rowPage = 0; void run(viewData); };
-  el('db2-where').addEventListener('keydown', e => { if (e.key === 'Enter') { rowPage = 0; void run(viewData); } });
+  const isImeComposing = e => !!(e.isComposing || e.keyCode === 229);
+  el('db2-where').addEventListener('keydown', e => { if (e.key === 'Enter' && !isImeComposing(e)) { rowPage = 0; void run(viewData); } });
   el('db2-where-reset').onclick = () => { el('db2-where').value = ''; rowPage = 0; void run(viewData); };
   el('db-row-prev').onclick = () => { if (rowPage) { rowPage--; void run(viewData); } };
   el('db-row-next').onclick = () => { if (hasRows) { rowPage++; void run(viewData); } };
@@ -1254,11 +1255,11 @@
     }
   }
   el('db2-ai-gen').onclick = () => void generateAiSql();
-  el('db2-ai-input').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); void generateAiSql(); } });
+  el('db2-ai-input').addEventListener('keydown', e => { if (e.key === 'Enter' && !isImeComposing(e)) { e.preventDefault(); void generateAiSql(); } });
 
   // SQL 执行
   el('db-sql').addEventListener('input', saveSqlDraft);
-  el('db-sql').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); el('db-run').click(); } });
+  el('db-sql').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !isImeComposing(e)) { e.preventDefault(); el('db-run').click(); } });
   el('db2-clear-sql').onclick = () => { el('db-sql').value = ''; saveSqlDraft(); el('db-sql').focus(); };
   el('db-run').onclick = async () => {
     if (executing) return;
