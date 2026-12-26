@@ -365,8 +365,11 @@
     });
     pillEl.addEventListener("click", function () {
       if (Date.now() < suppressPillClickUntil) return;
-      store.setCollapsed(false);
+      var st = store.getActiveState();
+      var currentlyClosed = cardEl.classList.contains("hidden");
+      store.setCollapsed(!currentlyClosed);
       render();
+      if (savedPos) applySlotPos(main, savedPos);
     });
 
     var headEl = slotEl.querySelector(".intent-head");
@@ -498,12 +501,13 @@
     var isDrift = st.effectiveStatus === "drift";
     var isRunning = st.running !== false;
     var savedCollapsed = st.userCollapsed;
-    var showPill = autoCompact || (savedCollapsed === null ? !isRunning : savedCollapsed);
+    var showPillOnly = autoCompact || (savedCollapsed === null ? !isRunning : savedCollapsed);
 
-    cardEl.classList.toggle("hidden", showPill);
-    cardEl.classList.toggle("is-drift", isDrift);
-    pillEl.classList.toggle("hidden", !showPill);
+    // 胶囊始终保持显示，点击胶囊切换下方卡片展开/收起（与本会话体检浮窗完全一致）
+    pillEl.classList.remove("hidden");
     pillEl.classList.toggle("is-drift", isDrift);
+    cardEl.classList.toggle("hidden", showPillOnly);
+    cardEl.classList.toggle("is-drift", isDrift);
 
     var badgeEl = slotEl.querySelector(".intent-pill-badge");
     if (badgeEl) badgeEl.classList.toggle("hidden", !isDrift);
