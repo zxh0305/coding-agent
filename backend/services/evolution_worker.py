@@ -208,13 +208,13 @@ def _run_autonomous_fix(item: dict[str, Any]) -> tuple[bool, str]:
         try:
             agent = Agent(
                 llm=llm,
+                max_rounds=10,
                 verbose=False,
+                workspace=str(WORKTREE_DIR),
                 allowed_tools=CODING_CORE_TOOLSET,
                 context_window=128000,
             )
-            agent.ctx.workspace = str(WORKTREE_DIR)
-            agent.ctx.permission_mode = "auto"
-            reply = agent.run(prompt, max_rounds=10)
+            reply = agent.run(prompt)
             return True, f"[{model_label}] {str(reply or '').strip()[:600]}"
         except Exception as exc:
             last_err = f"{model_label}: {exc}"
