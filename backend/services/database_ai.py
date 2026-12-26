@@ -18,31 +18,70 @@ def _extract_sql(text: str) -> str:
     return raw.strip()
 
 
-def _schema_context(uid: int, workspace: str, conn_id: str, table: str = "") -> str:
+def _pick_tables_for_schema(names: list[str], *, table: str = "", prompt: str = "", limit: int = 40) -> list[str]:
+    if len(names) <= limit:
+        ordered = [table] + [n for n in names if n != table] if table and table in names else list(names)
+        return ordered
+    q_low = str(prompt or "").lower()
+    tokens = [t for t in re.findall(r"[a-z0-9_]{2,}", q_low) if len(t) >= 2]
+    scored: list[tuple[int, int, str]] = []
+    for idx, name in enumerate(names):
+        low = name.lower()
+        score = 0
+        if table and name == table:
+            score += 100
+        for tk in tokens:
+            if tk in low or low in tk:
+                score += 10
+        scored.append((-score, idx, name))
+    scored.sort()
+    return [name for _, _, name in scored[:limit]]
+
+
+def _schema_context(uid: int, workspace: str, conn_id: str, table: str = "", prompt: str = "") -> str:
     lines: list[str] = []
     try:
-        cat = databases.catalog(uid, workspace, conn_id, page=0, search="")
-        items = cat.get("items") or []
-        names = [it["name"] for it in items[:60]]
+        names: list[str] = []
+        for page in range(3):
+            cat = databases.catalog(uid, workspace, conn_id, page=page, search="")
+            items = cat.get("items") or []
+            for it in items:
+                n = it.get("name")
+                if n and n not in names:
+                    names.append(n)
+            if not cat.get("has_more") or len(names) >= 120:
+                break
         if names:
-            lines.append("可用表与视图：" + ", ".join(names))
-        if table:
-            sch = databases.table_schema(uid, workspace, conn_id, table)
-            cols = [f"{r[0]} ({r[1]})" for r in (sch.get("rows") or [])[:50]]
-            if cols:
-                lines.append(f"当前选中表 {table} 字段：" + ", ".join(cols))
-        elif len(names) <= 12:
-            for t in names[:12]:
-                try:
-                    sch = databases.table_schema(uid, workspace, conn_id, t)
-                    cols = [f"{r[0]}({r[1]})" for r in (sch.get("rows") or [])[:20]]
-                    if cols:
-                        lines.append(f"表 {t}: " + ", ".join(cols))
-                except Exception:
-                    continue
+            lines.append(f"可用表与视图（共 {len(names)} 个）：" + ", ".join(names))
+        targets = _pick_tables_for_schema(names, table=table, prompt=prompt, limit=40)
+        for t in targets:
+            try:
+                sch = databases.table_schema(uid, workspace, conn_id, t)
+                cols = [f"{r[0]}({r[1]})" for r in (sch.get("rows") or [])[:40]]
+                if cols:
+                    prefix = "★ 当前选中表" if table and t == table else "表"
+                    lines.append(f"{prefix} {t}: " + ", ".join(cols))
+            except Exception:
+                continue
     except Exception:
         pass
     return "\n".join(lines) or "（暂无可用表结构信息）"
+
+
+def _explain_check(uid: int, workspace: str, conn_id: str, sql: str) -> str | None:
+    """Run a zero-side-effect EXPLAIN check on read-only SELECT/WITH SQL.
+    Returns error message if invalid, or None if valid / not applicable.
+    """
+    cleaned = str(sql or "").strip().removesuffix(";").strip()
+    if not cleaned or ";" in cleaned:
+        return None
+    if not re.match(r"^(SELECT|WITH)\b", cleaned, re.I):
+        return None
+    try:
+        databases.query(uid, workspace, conn_id, "EXPLAIN " + cleaned)
+        return None
+    except Exception as exc:
+        return str(exc).strip() or type(exc).__name__
 
 
 def _candidate_models(sid: str | None = None) -> list[tuple[dict, str]]:
@@ -94,18 +133,19 @@ def generate_sql(uid: int, workspace: str, conn_id: str, prompt: str, *, table: 
     item = databases._normalize_meta(databases._get(uid, workspace, conn_id))
     dialect = "MySQL" if item["kind"] == "mysql" else "SQLite"
     ro_only = item.get("env") == "prod" or item.get("agent_policy") == "ro"
-    schema_txt = _schema_context(uid, workspace, conn_id, table=str(table or "").strip())
+    schema_txt = _schema_context(uid, workspace, conn_id, table=str(table or "").strip(), prompt=q)
 
     candidates = _candidate_models(sid)
     if not candidates:
         raise ValueError("没有已启用的模型，请在「管理模型」中添加并启用至少一个模型")
 
     sys_msg = (
-        f"你是资深 {dialect} SQL 专家。根据用户的自然语言需求与下方表结构，生成一条可直接执行的标准 {dialect} SQL 语句。\n"
+        f"你是资深 {dialect} SQL 专家。根据用户的自然语言需求与下方真实表结构，生成一条可直接执行的标准 {dialect} SQL 语句。\n"
         "严格要求：\n"
         "1. 只输出纯 SQL 语句本身，不要输出解释文字、不要多余注释；\n"
-        "2. 查询语句默认带合理的 LIMIT（如 LIMIT 100）避免全表扫爆；\n"
-        + ("3. 当前是生产/只读连接，严禁生成 INSERT/UPDATE/DELETE/DROP/ALTER 等写操作，只生成只读 SELECT。\n" if ro_only else "")
+        "2. 严格只使用下方【表结构】中真实存在的表名和字段名，绝不臆造字段（例如表里是 created 就绝不能写成 created_at）；\n"
+        "3. 查询语句默认带合理的 LIMIT（如 LIMIT 100）避免全表扫爆；\n"
+        + ("4. 当前是生产/只读连接，严禁生成 INSERT/UPDATE/DELETE/DROP/ALTER 等写操作，只生成只读 SELECT。\n" if ro_only else "")
         + f"\n【数据库元信息】\n连接：{item['name']}（{dialect}）\n{schema_txt}"
     )
     messages = [
@@ -127,6 +167,15 @@ def generate_sql(uid: int, workspace: str, conn_id: str, prompt: str, *, table: 
             resp = client.chat(messages)
             sql = _extract_sql(_extract_response_content(resp))
             if sql:
+                check_err = _explain_check(uid, workspace, conn_id, sql)
+                if check_err:
+                    fix_resp = client.chat(messages + [
+                        {"role": "assistant", "content": sql},
+                        {"role": "user", "content": f"这条 SQL 在数据库预检时报错：{check_err}\n请严格对照【表结构】修正字段名或表名，只输出修正后的纯 SQL。"},
+                    ])
+                    fixed = _extract_sql(_extract_response_content(fix_resp))
+                    if fixed:
+                        sql = fixed
                 return {"sql": sql, "model": model, "provider": pname}
             errors.append(f"{pname}/{model}: 未返回有效 SQL")
         except Exception as exc:
