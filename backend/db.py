@@ -1834,7 +1834,7 @@ def list_session_folder_attachments(sid: str) -> list[dict]:
     """从会话历史消息中提取附带的本机文件夹引用（供附件浮窗展示与查看）。"""
     import re as _re
     rows = []
-    with _connect() as c:
+    with _conn() as c:
         rows = c.execute(
             "SELECT content FROM messages WHERE session_id=? AND role='user' ORDER BY ord DESC",
             (sid,),

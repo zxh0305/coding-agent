@@ -475,10 +475,14 @@ class Agent:
     @staticmethod
     def _clean_outgoing(m: dict) -> dict:
         """发给模型前剥离内部字段（_stats 等下划线前缀），部分服务商会拒绝未知字段。"""
-        clean = {k: v for k, v in m.items() if not k.startswith("_")}
+        # 用 dict.copy() 快照后再遍历，避免后台线程同步回填内部字段（如 _dur_s / _stats）时触发
+        # RuntimeError: dictionary changed size during iteration。
+        clean = {k: v for k, v in m.copy().items() if not k.startswith("_")}
         if isinstance(clean.get("tool_calls"), list):
-            clean["tool_calls"] = [{k:v for k,v in call.items() if not k.startswith("_")}
-                                   for call in clean["tool_calls"]]
+            clean["tool_calls"] = [
+                {k: v for k, v in call.copy().items() if not k.startswith("_")}
+                for call in list(clean["tool_calls"])
+            ]
         return clean
 
     def _tool_schemas(self) -> list[dict]:
