@@ -1830,6 +1830,95 @@ def list_attachments(sid: str) -> list[dict]:
     return out
 
 
+def list_session_folder_attachments(sid: str) -> list[dict]:
+    """从会话历史消息中提取附带的本机文件夹引用（供附件浮窗展示与查看）。"""
+    import re as _re
+    rows = []
+    with _connect() as c:
+        rows = c.execute(
+            "SELECT content FROM messages WHERE session_id=? AND role='user' ORDER BY ord DESC",
+            (sid,),
+        ).fetchall()
+    seen: set[str] = set()
+    out: list[dict] = []
+    pat = _re.compile(r"### 附件文件夹：([^\r\n]+)")
+    for (raw,) in rows:
+        try:
+            msg = json.loads(raw)
+        except Exception:
+            continue
+        content = msg.get("content")
+        parts = [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"] if isinstance(content, list) else ([content] if isinstance(content, str) else [])
+        for txt in parts:
+            for m in pat.finditer(txt):
+                folder_p = m.group(1).strip()
+                if not folder_p or folder_p in seen:
+                    continue
+                seen.add(folder_p)
+                p = Path(folder_p)
+                try:
+                    st = p.stat()
+                    mtime = st.st_mtime
+                    exists = p.is_dir()
+                except OSError:
+                    mtime = 0
+                    exists = False
+                out.append({
+                    "kind": "folder",
+                    "name": p.name or folder_p,
+                    "path": folder_p,
+                    "bytes": 0,
+                    "mtime": mtime,
+                    "exists": exists,
+                })
+    return out
+
+
+def browse_session_folder(sid: str, folder_path: str, rel_file: str = "") -> dict:
+    """查看会话中已附带过的本机文件夹（白名单校验：仅允许浏览本会话附带过的目录）。"""
+    allowed = {it["path"] for it in list_session_folder_attachments(sid)}
+    target_str = str(folder_path or "").strip()
+    if target_str not in allowed:
+        raise ValueError("该文件夹不在本会话的附件列表中")
+    root = Path(target_str).resolve()
+    if not root.is_dir():
+        raise FileNotFoundError("文件夹不存在或已移除")
+
+    if rel_file:
+        target = (root / rel_file).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            raise ValueError("文件路径超出附件文件夹范围") from None
+        if not target.is_file():
+            raise FileNotFoundError("文件不存在")
+        raw = target.read_bytes()
+        truncated = len(raw) > 100_000
+        if b"\x00" in raw[:4096]:
+            return {"kind": "folder_file", "path": target_str, "file": rel_file, "binary": True, "bytes": len(raw), "content": ""}
+        text = raw[:100_000].decode("utf-8", errors="replace")
+        return {"kind": "folder_file", "path": target_str, "file": rel_file, "binary": False, "bytes": len(raw), "truncated": truncated, "content": text}
+
+    skip = {".git", "__pycache__", "node_modules", ".venv", ".DS_Store"}
+    files: list[dict] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in skip and not d.startswith("."))
+        for fn in sorted(filenames):
+            if fn in skip or fn.startswith("."):
+                continue
+            fp = Path(dirpath) / fn
+            try:
+                sz = fp.stat().st_size
+            except OSError:
+                sz = 0
+            files.append({"rel": str(fp.relative_to(root)), "bytes": sz})
+            if len(files) >= 200:
+                break
+        if len(files) >= 200:
+            break
+    return {"kind": "folder", "name": root.name or target_str, "path": target_str, "files": files, "truncated": len(files) >= 200}
+
+
 def delete_attachment(sid: str, name: str) -> None:
     """删除某会话下的一份附件（用户在附件浮窗手动删除）。
 

@@ -178,12 +178,24 @@ def install_native_routes(app) -> None:
         user, err = _owned_sid(request, sid)
         if err is not None:
             return err
-        name = (_query(request).get("name") or [""])[0]
-        if not name:
-            items = db.list_attachments(sid)
-            return _json_bytes({"attachments": items,
-                                "total_bytes": sum(it["bytes"] for it in items)})
         qs = _query(request)
+        folder = (qs.get("folder") or [""])[0]
+        if folder:
+            rel_file = (qs.get("file") or [""])[0]
+            try:
+                info = db.browse_session_folder(sid, folder, rel_file=rel_file)
+            except ValueError as e:
+                return _json_bytes({"error": str(e)}, 400)
+            except FileNotFoundError as e:
+                return _json_bytes({"error": str(e)}, 404)
+            except OSError as e:
+                return _json_bytes({"error": f"文件夹读取失败：{e}"}, 500)
+            return _json_bytes(info)
+        name = (qs.get("name") or [""])[0]
+        if not name:
+            items = db.list_attachments(sid) + db.list_session_folder_attachments(sid)
+            return _json_bytes({"attachments": items,
+                                "total_bytes": sum(it.get("bytes", 0) for it in items)})
         try:
             offset = max(0, int((qs.get("offset") or ["0"])[0]))
             limit = min(5000, max(1, int((qs.get("limit") or ["2000"])[0])))

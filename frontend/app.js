@@ -2195,9 +2195,15 @@ function buildUserBubble(text, atts, skills = [], mid = null, instruction = text
         // 📁 名字，title 给出完整路径。
         if (a.kind === "folder") {
           const d = document.createElement("div");
-          d.className = "att-file";
+          d.className = "att-file clickable";
           d.innerHTML = icoText("folder", a.name);
-          d.title = a.path ? `文件夹引用：${a.path}` : "文件夹引用";
+          d.title = a.path ? `点击查看文件夹：${a.path}` : "点击查看文件夹";
+          d.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const pop = $("attach-pop");
+            if (pop.classList.contains("hidden")) toggleAttachPop();
+            if (a.path) openFolderAttachment(a.path);
+          });
           div.appendChild(d);
           continue;
         }
@@ -6711,23 +6717,36 @@ function renderAttachList() {
   if (!list) return;
   list.innerHTML = "";
   $("attach-scope").textContent = attachItems.length
-    ? `${attachItems.length} 个文件 · ${fmtBytes(attachItems.reduce((s, a) => s + a.bytes, 0))}`
+    ? `${attachItems.length} 项附件` + (attachItems.some(a => a.bytes > 0) ? ` · ${fmtBytes(attachItems.reduce((s, a) => s + (a.bytes || 0), 0))}` : "")
     : "";
   if (!currentSession) {
     view.innerHTML = '<div class="attach-empty">任务还没有创建，发送第一条消息后再查看附件</div>';
     return;
   }
   if (!attachItems.length) {
-    view.innerHTML = '<div class="attach-empty">本会话还没有上传过文件附件。'
+    view.innerHTML = '<div class="attach-empty">本会话还没有上传过文件或文件夹附件。'
       + '图片附件直接随消息发送，不会出现在这里。</div>';
     return;
   }
   for (const it of attachItems) {
     const li = document.createElement("li");
     li.className = "attach-item";
-    li.dataset.name = it.name;
+    const key = it.kind === "folder" ? ("folder:" + it.path) : it.name;
+    li.dataset.name = key;
+    if (attachActive === key) li.classList.add("active");
     const name = document.createElement("span");
     name.className = "attach-name";
+    if (it.kind === "folder") {
+      name.innerHTML = icoText("folder", it.name);
+      name.title = it.path;
+      const meta = document.createElement("span");
+      meta.className = "attach-meta";
+      meta.textContent = "文件夹";
+      li.append(name, meta);
+      li.addEventListener("click", () => openFolderAttachment(it.path));
+      list.appendChild(li);
+      continue;
+    }
     name.textContent = it.name;
     name.title = it.name;
     const meta = document.createElement("span");
@@ -6751,7 +6770,80 @@ function renderAttachList() {
     li.appendChild(makeDeleteBtn("attach-del-btn", it.name, deleteAttachment));
     list.appendChild(li);
   }
-  if (attachActive) openAttachment(attachActive);
+  if (attachActive) {
+    if (attachActive.startsWith("folder:")) openFolderAttachment(attachActive.slice(7));
+    else openAttachment(attachActive);
+  }
+}
+
+async function openFolderAttachment(folderPath, relFile = "") {
+  if (!currentSession || !folderPath) return;
+  attachActive = "folder:" + folderPath;
+  for (const li of document.querySelectorAll("#attach-list .attach-item")) {
+    li.classList.toggle("active", li.dataset.name === attachActive);
+  }
+  const view = $("attach-view");
+  if (!view) return;
+  view.innerHTML = '<div class="attach-empty">加载中…</div>';
+  try {
+    const q = `folder=${encodeURIComponent(folderPath)}` + (relFile ? `&file=${encodeURIComponent(relFile)}` : "");
+    const data = await api(`/api/sessions/${encodeURIComponent(currentSession)}/attachments?${q}`);
+    if (data.kind === "folder_file") {
+      const head = document.createElement("div");
+      head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);font-size:12px;";
+      const back = document.createElement("button");
+      back.type = "button";
+      back.textContent = "← 返回文件列表";
+      back.style.cssText = "padding:3px 8px;border-radius:6px;border:1px solid var(--line-2);background:var(--panel-c);color:var(--fg);cursor:pointer;font-size:11.5px;";
+      back.onclick = () => openFolderAttachment(folderPath);
+      const title = document.createElement("span");
+      title.textContent = `${data.file} (${fmtBytes(data.bytes)})`;
+      title.style.cssText = "color:var(--fg-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      head.append(back, title);
+      view.innerHTML = "";
+      view.appendChild(head);
+      if (data.binary) {
+        const msg = document.createElement("div");
+        msg.className = "attach-empty";
+        msg.textContent = "二进制文件，不支持纯文本预览。";
+        view.appendChild(msg);
+      } else {
+        const pre = document.createElement("pre");
+        pre.style.cssText = "margin:0;padding:12px;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word;overflow:auto;";
+        pre.textContent = data.content + (data.truncated ? "\n\n…（文件超过 100KB，已截断预览）" : "");
+        view.appendChild(pre);
+      }
+      return;
+    }
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "padding:10px 12px;display:flex;flex-direction:column;gap:8px;";
+    const pathBar = document.createElement("div");
+    pathBar.style.cssText = "font-size:11.5px;color:var(--fg-3);word-break:break-all;padding-bottom:6px;border-bottom:1px solid var(--line);";
+    pathBar.textContent = `路径：${data.path}（共 ${(data.files || []).length} 个文件${data.truncated ? "+" : ""}）`;
+    wrap.appendChild(pathBar);
+    if (!(data.files || []).length) {
+      const empty = document.createElement("div");
+      empty.className = "attach-empty";
+      empty.textContent = "该文件夹内没有可展示的文件";
+      wrap.appendChild(empty);
+    } else {
+      const ul = document.createElement("div");
+      ul.style.cssText = "display:flex;flex-direction:column;gap:4px;";
+      for (const f of data.files) {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:7px;border:1px solid var(--line);background:var(--panel-c);color:var(--fg);cursor:pointer;text-align:left;font-size:12px;";
+        row.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(f.rel)}</span><span style="color:var(--fg-4);font-size:11px;flex:none;">${fmtBytes(f.bytes)}</span>`;
+        row.onclick = () => openFolderAttachment(folderPath, f.rel);
+        ul.appendChild(row);
+      }
+      wrap.appendChild(ul);
+    }
+    view.innerHTML = "";
+    view.appendChild(wrap);
+  } catch (e) {
+    view.innerHTML = `<div class="attach-empty">无法查看文件夹：${escHtml(e.message || e)}</div>`;
+  }
 }
 
 // 删除按钮（附件浮窗/文档面板共用）：二次确认交互——

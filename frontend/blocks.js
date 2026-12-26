@@ -453,15 +453,21 @@
           // 整段作为一个 text part），不是结构化字段。历史回放要把它还原成
           // 可点的文件附件，否则刷新后气泡里会出现一坨注入原文。
           const isAttachNote = (t) => typeof t === "string"
-            && (t.indexOf("用户附带了以下文件：") === 0 || t.indexOf("### 附件文件：") === 0);
-          const fileAtts = m.content
-            .filter((p) => isObj(p) && p.type === "text" && isAttachNote(p.text))
-            .map((p) => {
-              const m2 = (p.text || "").match(/### 附件文件：(.+?)（/);
-              return m2 ? m2[1] : "";
-            })
-            .filter((name) => name)
-            .map((name) => ({ kind: "file", name: name, preview: "" }));
+            && (t.indexOf("用户附带了以下文件：") === 0 || t.indexOf("### 附件文件：") === 0 || t.indexOf("### 附件文件夹：") === 0);
+          const fileAtts = [];
+          for (const p of m.content) {
+            if (!isObj(p) || p.type !== "text" || !isAttachNote(p.text)) continue;
+            const raw = p.text || "";
+            for (const m2 of raw.matchAll(/### 附件文件：(.+?)（/g)) {
+              if (m2[1]) fileAtts.push({ kind: "file", name: m2[1], preview: "" });
+            }
+            for (const m3 of raw.matchAll(/### 附件文件夹：([^\r\n]+)/g)) {
+              const fp = (m3[1] || "").trim();
+              if (!fp) continue;
+              const segs = fp.split(/[\\/]/).filter(Boolean);
+              fileAtts.push({ kind: "folder", name: segs[segs.length - 1] || fp, path: fp, preview: "" });
+            }
+          }
           const paragraphs = m.content
             .filter((p) => isObj(p) && p.type === "text")
             .map((p) => p.text || "")
