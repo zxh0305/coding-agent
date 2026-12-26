@@ -20,10 +20,10 @@ def selected_directory(path: str) -> Path:
 
 
 def project_directory(user_id: int, sid: str) -> Path | None:
-    """读取会话的项目路径，兼容旧用户默认目录。无绑定时返回 None。"""
+    """读取会话显式绑定的项目路径；未绑定项目的任务返回 None，不再静默回退到全局默认目录。"""
     if not sid:
         return None
-    ws = db.get_session_workspace(sid) or db.get_setting(f"default_workspace:{user_id}")
+    ws = db.get_session_workspace(sid)
     return Path(ws).expanduser().resolve() if ws else None
 
 

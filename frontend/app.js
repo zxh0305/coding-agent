@@ -2884,10 +2884,7 @@ async function loadWorkspace() {
     setWsLabel(pendingProjectPath || "");
     defaultWorkspace = "";
     renderWsChip();
-    // 没有预选目录时，服务端会按用户的默认项目执行（services/workspace.py）。把
-    // 它显示出来，而不是含糊的「选择项目」——否则用户发送前并不知道 Agent 会在
-    // 哪个目录里干活，发送后项目名才突然冒出来。
-    if (!pendingProjectPath) loadDefaultWorkspace(isCurrent);
+    // 从顶部「+ 新任务」新建不默认绑定项目，只有从项目组内「+」新建或手动选择才绑定
     return;
   }
   setWorkspacePending(true);
