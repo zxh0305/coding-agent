@@ -1910,12 +1910,19 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 .bv-log-empty { color: var(--fg-4); }
 /* ---------- 31. 数据库工作台 2.0（环境染色顶栏 + 多标签 + 常用SQL/历史查询侧栏） ---------- */
 .db2-dialog {
-  width: min(1360px, calc(100vw - 32px)); height: min(860px, calc(100dvh - 32px));
+  box-sizing: border-box; position: fixed; inset: 0; margin: auto;
+  width: min(1360px, calc(100vw - 32px)); max-width: none;
+  height: min(860px, calc(100dvh - 32px)); max-height: none;
   padding: 0; border-radius: 14px; border: 1px solid var(--line-2);
   background: var(--panel-c); color: var(--fg); overflow: hidden;
   box-shadow: 0 24px 72px rgba(0, 0, 0, .24);
 }
+.db2-dialog *, .db2-modal * { box-sizing: border-box; }
+.db2-dialog::backdrop, .db2-modal::backdrop {
+  background: rgba(15, 23, 42, .42); backdrop-filter: blur(3px);
+}
 .db2-dialog[open] { display: flex; flex-direction: column; }
+.db2-dialog [hidden], .db2-modal [hidden] { display: none !important; }
 .db2-dialog .hidden { display: none !important; }
 .db2-topbar {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
@@ -1949,6 +1956,8 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 .db2-close:hover { background: var(--fill-hover); color: var(--fg); }
 .db2-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--fg-4); flex: none; }
 .db2-dot.on { background: var(--success); }
+.db2-dot.busy { background: var(--accent); animation: db2-pulse 1s infinite; }
+@keyframes db2-pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
 
 .db2-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 256px minmax(0, 1fr); }
 .db2-sidebar {
@@ -1964,15 +1973,21 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 .db2-link-btn:hover { background: var(--fill-hover); }
 .db2-conn-list { display: flex; flex-direction: column; gap: 5px; overflow-y: auto; padding-right: 2px; }
 .db2-conn-card {
-  width: 100%; text-align: left; padding: 8px 10px; border-radius: 10px;
-  border: 1px solid transparent; background: transparent; color: var(--fg); cursor: pointer;
-  display: flex; flex-direction: column; gap: 4px; transition: background var(--dur-fast), border-color var(--dur-fast);
+  width: 100%; text-align: left; padding: 9px 10px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--panel-c); color: var(--fg); cursor: pointer;
+  display: flex; flex-direction: column; gap: 5px; transition: background var(--dur-fast), border-color var(--dur-fast), box-shadow var(--dur-fast);
 }
-.db2-conn-card:hover { background: var(--panel-c); }
-.db2-conn-card.active { background: var(--panel-c); border-color: var(--accent); box-shadow: 0 1px 3px rgba(0,0,0,.05); }
-.db2-cc-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.db2-cc-name { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.db2-cc-sub { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--fg-3); font-family: var(--font-mono); }
+.db2-conn-card:hover { border-color: var(--line-2); }
+.db2-conn-card.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--panel-c)); box-shadow: 0 1px 4px rgba(0,0,0,.05); }
+.db2-cc-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+.db2-cc-name { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.db2-cc-sub { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--fg-3); min-width: 0; }
+.db2-cc-db { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.db2-cc-status { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 550; flex: none; white-space: nowrap; }
+.db2-cc-status.on { color: var(--success); }
+.db2-cc-status.off { color: var(--fg-4); }
+.db2-cc-status.busy { color: var(--accent); }
+.db2-side-empty.err { color: var(--danger); }
 
 .db2-search-wrap {
   display: flex; align-items: center; gap: 6px; padding: 0 8px; height: 30px;
@@ -2030,8 +2045,8 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 }
 .db2-btn:hover:not(:disabled) { background: var(--fill-hover); color: var(--fg); }
 .db2-btn:disabled { opacity: .4; cursor: default; }
-.db2-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-.db2-btn.primary:hover:not(:disabled) { filter: brightness(1.06); color: #fff; }
+.db2-btn.primary { background: var(--accent) !important; border-color: var(--accent) !important; color: #fff !important; font-weight: 600; }
+.db2-btn.primary:hover:not(:disabled) { filter: brightness(1.07); background: var(--accent) !important; color: #fff !important; }
 .db2-btn.ai { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 28%, transparent); color: var(--accent); }
 .db2-select { height: 28px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--canvas); color: var(--fg); font-size: 11.5px; }
 .db2-status { margin: 0; padding: 5px 12px; font-size: 11.5px; color: var(--fg-3); border-bottom: 1px solid var(--line); background: var(--canvas); flex: none; }
@@ -2057,10 +2072,20 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 .db2-ddl-head { padding: 6px 12px; font-size: 11px; font-weight: 650; color: var(--fg-3); border-bottom: 1px solid var(--line); }
 .db2-ddl-pre { margin: 0; padding: 10px 12px; overflow: auto; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.55; color: var(--fg-2); }
 
-/* SQL 控制台双栏：左编辑器+结果，右常用 SQL + 历史查询 */
+/* SQL 控制台双栏：左 AI写SQL + 编辑器 + 结果，右常用 SQL + 历史查询 */
 .db2-sql-layout { display: grid; grid-template-columns: minmax(0, 1fr) 292px; }
 .db2-sql-layout:has(#db2-sql-side.hidden) { grid-template-columns: minmax(0, 1fr); }
 .db2-sql-left { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.db2-ai-bar {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  border-bottom: 1px solid var(--line); background: var(--canvas); flex: none;
+}
+.db2-ai-label { font-size: 12px; font-weight: 650; color: var(--accent); white-space: nowrap; flex: none; }
+.db2-ai-input {
+  flex: 1; min-width: 140px; height: 30px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--line-2); background: var(--panel-c); color: var(--fg); font-size: 12px; outline: none;
+}
+.db2-ai-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .db2-editor-wrap { padding: 10px 12px; border-bottom: 1px solid var(--line); flex: none; }
 .db2-sql-textarea {
   display: block; width: 100%; min-height: 136px; max-height: 300px; resize: vertical;
@@ -2110,25 +2135,40 @@ summary.tl-running .ico.ico-loader-circle { animation: spin 1s linear infinite; 
 .db2-st-badge.blocked, .db2-st-badge.error { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
 .db2-audit-sql { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--panel-c); border: 1px solid var(--line); font-family: var(--font-mono); font-size: 11.5px; overflow-x: auto; }
 
-/* 配置 & 常用 SQL 弹窗 */
-.db2-modal { width: min(520px, calc(100vw - 24px)); padding: 0; border-radius: 14px; border: 1px solid var(--line-2); background: var(--panel-c); color: var(--fg); }
-.db2-modal form { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
-.db2-modal-head { display: flex; align-items: center; justify-content: space-between; }
-.db2-modal-head h3 { margin: 0; font-size: 14.5px; }
-.db2-modal-head button { border: 0; background: transparent; color: var(--fg-3); cursor: pointer; padding: 4px; border-radius: 6px; }
-.db2-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.db2-host-grid { grid-template-columns: 1fr 90px; }
-.db2-modal label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--fg-2); }
-.db2-modal input, .db2-modal select, .db2-modal textarea {
-  width: 100%; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line-2);
-  background: var(--canvas); color: var(--fg); font-size: 12px; outline: none;
+/* 配置 & 常用 SQL 弹窗（居中模态框，高精致度排版） */
+.db2-modal {
+  position: fixed; inset: 0; margin: auto;
+  width: min(540px, calc(100vw - 28px)); max-width: none; max-height: calc(100dvh - 36px);
+  padding: 0; border-radius: 16px; border: 1px solid var(--line-2);
+  background: var(--panel-c); color: var(--fg); overflow: auto;
+  box-shadow: 0 24px 64px -12px rgba(0, 0, 0, .28);
 }
-.db2-modal textarea { font-family: var(--font-mono); line-height: 1.5; }
-.db2-modal-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
+.db2-modal form { padding: 20px 22px; display: flex; flex-direction: column; gap: 14px; }
+.db2-modal-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.db2-modal-head h3 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
+.db2-modal-head button { border: 0; background: transparent; color: var(--fg-3); cursor: pointer; width: 28px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; }
+.db2-modal-head button:hover { background: var(--fill-hover); color: var(--fg); }
+.db2-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.db2-host-grid { grid-template-columns: 1fr 96px; }
+.db2-modal label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 550; color: var(--fg-2); margin: 0; }
+.db2-modal input, .db2-modal select, .db2-modal textarea {
+  width: 100%; padding: 0 10px; height: 36px; border-radius: 9px; border: 1px solid var(--line-2);
+  background: var(--canvas); color: var(--fg); font-size: 12.5px; outline: none;
+  transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
+}
+.db2-modal input:focus, .db2-modal select:focus, .db2-modal textarea:focus {
+  border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.db2-modal textarea { height: auto; padding: 9px 10px; font-family: var(--font-mono); line-height: 1.55; resize: vertical; }
+.db2-modal .db-help { margin: 4px 0 0; font-size: 11.5px; color: var(--fg-4); }
+.db2-modal-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 14px; margin-top: 2px; border-top: 1px solid var(--line); }
 .db2-modal-foot-left, .db2-modal-foot-right { display: flex; align-items: center; gap: 8px; }
-.db2-modal-foot button { height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel-c); color: var(--fg-2); font-size: 12px; cursor: pointer; }
+.db2-modal-foot button { height: 34px; padding: 0 14px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--panel-c); color: var(--fg-2); font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.db2-modal-foot button:hover { background: var(--fill-hover); color: var(--fg); }
 .db2-modal-foot button.db-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.db2-modal-foot button.db-primary:hover { filter: brightness(1.06); color: #fff; }
 .db2-modal-foot button.db-danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
+.db2-modal-foot button.db-danger:hover { background: var(--danger-soft); color: var(--danger); }
 
 @media (max-width: 960px) {
   .db2-body { grid-template-columns: 1fr; }

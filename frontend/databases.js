@@ -28,9 +28,9 @@
   chip.innerHTML = icon('database', 16) + '<span class="chip-label">数据库工作台</span>';
   document.getElementById('exp-open')?.before(chip);
 
-  // 主工作台弹窗
+  // 主工作台弹窗（完全独立的 db2-dialog 命名空间，避免与旧版 style.css 冲突）
   const dialog = document.createElement('dialog');
-  dialog.className = 'database-dialog db2-dialog';
+  dialog.className = 'db2-dialog';
   dialog.setAttribute('aria-label', '数据库工作台');
   dialog.innerHTML = `
     <header id="db2-topbar" class="db2-topbar env-dev">
@@ -123,12 +123,18 @@
           </div>
         </section>
 
-        <!-- TAB 3: SQL 控制台（左：编辑器+结果；右：常用 SQL + 历史查询） -->
+        <!-- TAB 3: SQL 控制台（左：AI写SQL + 编辑器 + 结果；右：常用 SQL + 历史查询） -->
         <section id="db2-pane-sql" class="db2-pane db2-sql-layout">
           <div class="db2-sql-left">
+            <div class="db2-ai-bar">
+              <span class="db2-ai-label">✨ AI 写 SQL</span>
+              <input id="db2-ai-input" class="db2-ai-input" type="text" placeholder="用自然语言描述查询意图，例如：统计今天各状态订单数与总金额（回车生成）">
+              <button id="db2-ai-gen" class="db2-btn ai" type="button">生成 SQL</button>
+            </div>
             <div class="db2-toolbar">
               <button id="db-run" class="db2-btn primary" type="button">▶ 运行 (⌘+Enter)</button>
               <button id="db2-save-snippet-btn" class="db2-btn" type="button">★ 存为常用</button>
+              <button id="db2-format-sql" class="db2-btn" type="button">格式化</button>
               <button id="db2-clear-sql" class="db2-btn" type="button">清空</button>
               <div class="db2-toolbar-right">
                 <span id="db2-sql-guard" class="db2-muted">选中语句优先执行 · Tab/Enter 补全</span>
@@ -186,7 +192,7 @@
 
   // 弹窗 1：连接配置（新建 / 编辑）
   const connModal = document.createElement('dialog');
-  connModal.className = 'db-rename-dialog db2-modal';
+  connModal.className = 'db2-modal';
   connModal.innerHTML = `
     <form id="db-connect">
       <div class="db2-modal-head"><h3 id="db2-cm-title">数据库连接配置</h3><button type="button" id="db2-cm-close" aria-label="关闭">${icon('x', 15)}</button></div>
@@ -223,7 +229,7 @@
 
   // 弹窗 2：新建 / 编辑常用 SQL
   const snippetModal = document.createElement('dialog');
-  snippetModal.className = 'db-rename-dialog db2-modal';
+  snippetModal.className = 'db2-modal';
   snippetModal.innerHTML = `
     <form id="db2-snippet-form">
       <div class="db2-modal-head"><h3 id="db2-sm-title">保存常用 SQL</h3><button type="button" id="db2-sm-close" aria-label="关闭">${icon('x', 15)}</button></div>
@@ -263,7 +269,7 @@
   const cellEl = id => inspector.querySelector('#' + id);
 
   let context = null, generation = 0, saving = false, executing = false;
-  let connectionStates = {}, statusRevision = 0, preferredConnection = null;
+  let connectionStates = {}, connectingIds = new Set(), statusRevision = 0, preferredConnection = null;
   let connections = [], snippets = [], userHistory = [], agentAudits = [];
   let selectedTable = null, tablePage = 0, rowPage = 0, hasTables = false, hasRows = false;
   let activeTab = 'sql', sqlSubTab = 'snippets', search = '', searchTimer = null;
@@ -523,13 +529,14 @@
     polBtn.disabled = !c;
     polBtn.textContent = (pol === 'deny' ? '🔒 ' : '🤖 ') + policyLabel(pol);
     const connected = c && connectionStates[c.id] === true;
-    el('db2-power-dot').className = 'db2-dot' + (connected ? ' on' : '');
-    el('db2-power-text').textContent = connected ? '已连接' : '点击连接';
-    el('db2-power-btn').disabled = !c || executing;
+    const isConnecting = c && connectingIds.has(c.id);
+    el('db2-power-dot').className = 'db2-dot' + (isConnecting ? ' busy' : connected ? ' on' : '');
+    el('db2-power-text').textContent = isConnecting ? '连接中…' : connected ? '已连接 · 断开' : '未连接 · 点击连接';
+    el('db2-power-btn').disabled = !c || executing || isConnecting;
     el('db2-conn-settings').disabled = !c;
     el('db-run').disabled = !c || executing;
     el('db2-sql-guard').textContent = c
-      ? (c.env === 'prod' ? 'PROD 环境 · 执行前请核对语句' : `${c.env.toUpperCase()} 环境 · 选中语句优先执行`)
+      ? (env === 'prod' ? 'PROD 环境 · 执行前请核对语句' : `${env.toUpperCase()} 环境 · 选中语句优先执行`)
       : '请先添加数据库连接';
   }
 
@@ -542,27 +549,30 @@
       return;
     }
     for (const item of connections) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'db2-conn-card' + (item.id === el('db-list').value ? ' active' : '');
-      const env = item.env || 'dev';
+      const card = document.createElement('div');
+      card.className = 'db2-conn-card' + (item.id === el('db-list').value ? ' active' : '');
+      const env = String(item.env || 'dev').toLowerCase();
+      const kind = String(item.kind || 'db').toUpperCase();
       const connected = connectionStates[item.id] === true;
-      const polIcon = item.agent_policy === 'deny' ? '🔒' : '🤖';
-      btn.innerHTML = `
+      const isConnecting = connectingIds.has(item.id);
+      const stCls = isConnecting ? 'busy' : connected ? 'on' : 'off';
+      const stTxt = isConnecting ? '连接中…' : connected ? '已连接' : '未连接';
+      const dbSub = item.database || (item.path || '').split(/[\\/]/).pop() || '';
+      card.innerHTML = `
         <div class="db2-cc-top">
-          <span class="db2-cc-name"><i class="db2-dot${connected ? ' on' : ''}"></i>${escHtml(item.name)}</span>
+          <span class="db2-cc-name" title="${escHtml(item.name)}">${escHtml(item.name)}</span>
           <span class="db2-mini-badge env-${env}">${env.toUpperCase()}</span>
         </div>
         <div class="db2-cc-sub">
-          <span>${escHtml(item.kind.toUpperCase())} · ${escHtml(item.database || (item.path || '').split(/[\\/]/).pop() || '')}</span>
-          <span title="${escHtml(policyLabel(item.agent_policy))}">${polIcon}</span>
+          <span class="db2-cc-db" title="${escHtml(kind + ' · ' + dbSub)}">${escHtml(kind)} · ${escHtml(dbSub)}</span>
+          <span class="db2-cc-status ${stCls}"><i class="db2-dot ${stCls}"></i>${stTxt}</span>
         </div>`;
-      btn.onclick = () => {
+      card.onclick = () => {
         if (executing) return;
         el('db-list').value = item.id;
         el('db-list').dispatchEvent(new Event('change'));
       };
-      list.append(btn);
+      list.append(card);
     }
     renderTopbar();
   }
@@ -588,12 +598,22 @@
     el('db-table-list').replaceChildren();
     if (!id) { el('db2-tree-title').textContent = '表与视图'; return; }
     if (connectionStates[id] === false) {
-      el('db-table-list').innerHTML = '<div class="db2-side-empty">已断开，点击右上角「点击连接」</div>';
+      el('db-table-list').innerHTML = '<div class="db2-side-empty">连接已断开，点击右上角「未连接 · 点击连接」</div>';
       return;
     }
-    await request({ action: 'connect', id }, version);
-    connectionStates[id] = true;
+    connectingIds.add(id);
     renderConnections();
+    try {
+      await request({ action: 'connect', id }, version);
+      connectionStates[id] = true;
+    } catch (err) {
+      connectionStates[id] = false;
+      el('db-table-list').innerHTML = `<div class="db2-side-empty err">连接失败：${escHtml(err.message || '请检查配置')}</div>`;
+      throw err;
+    } finally {
+      connectingIds.delete(id);
+      renderConnections();
+    }
     const data = await request({ action: 'catalog', id, page: tablePage, search }, version);
     hasTables = !!data.has_more;
     el('db2-tree-title').textContent = `表与视图 (${data.items.length}${hasTables ? '+' : ''})`;
@@ -807,9 +827,12 @@
     cmEl('#db2-cm-status').textContent = '';
     if (item) {
       cmEl('#db2-cm-title').textContent = '编辑数据库连接';
+      const env = item.env || 'dev';
+      const policy = item.agent_policy || (env === 'prod' ? 'ro' : 'rw_confirm');
+      const defaults = { env, agent_policy: policy, port: '3306', kind: 'sqlite' };
       for (const f of ['id', 'name', 'kind', 'env', 'agent_policy', 'aliases', 'path', 'host', 'port', 'database', 'user']) {
         const inp = cmEl('[name=' + f + ']');
-        if (inp) inp.value = item[f] ?? (f === 'port' ? '3306' : '');
+        if (inp) inp.value = (item[f] !== undefined && item[f] !== null && item[f] !== '') ? item[f] : (defaults[f] ?? '');
       }
       cmEl('[name=password]').value = '';
       cmEl('#db-test').hidden = false;
@@ -1115,6 +1138,42 @@
     if (!c || !selectedTable) return;
     sendToAgent(`请帮我分析数据库「${c.name}」中的表 \`${selectedTable}\` 的数据结构与最近记录，指出潜在异常。`);
   };
+
+  // SQL 格式化 & AI 写 SQL
+  function formatSqlText(sql) {
+    return String(sql || '').trim()
+      .replace(/\s+/g, ' ')
+      .replace(/\b(SELECT|FROM|WHERE|GROUP BY|ORDER BY|HAVING|LIMIT|LEFT JOIN|RIGHT JOIN|INNER JOIN|JOIN|UNION ALL|UNION|SET|VALUES|INSERT INTO|UPDATE|DELETE FROM)\b/gi, m => '\n' + m.toUpperCase())
+      .replace(/\b(AND|OR)\b/gi, m => '\n  ' + m.toUpperCase())
+      .replace(/^\n+/, '');
+  }
+  el('db2-format-sql').onclick = () => {
+    const v = el('db-sql').value;
+    if (!v.trim()) return;
+    el('db-sql').value = formatSqlText(v);
+    saveSqlDraft();
+  };
+  async function generateAiSql() {
+    const prompt = el('db2-ai-input').value.trim();
+    if (!prompt) { setSqlStatus('请先输入想查询的中文描述', true); el('db2-ai-input').focus(); return; }
+    if (!el('db-list').value) { setSqlStatus('请先选择一个数据库连接', true); return; }
+    const btn = el('db2-ai-gen');
+    btn.disabled = true; btn.textContent = '生成中…';
+    setSqlStatus('正在结合表结构生成 SQL…');
+    try {
+      const data = await request({ action: 'ai_sql', prompt, table: selectedTable || '' }, generation);
+      el('db-sql').value = data.sql || '';
+      saveSqlDraft();
+      setSqlStatus(`✓ 已生成 SQL（${data.model || 'AI'}），按 ⌘+Enter 执行`);
+      el('db-sql').focus();
+    } catch (err) {
+      setSqlStatus(err.message || 'AI 生成 SQL 失败', true);
+    } finally {
+      btn.disabled = false; btn.textContent = '生成 SQL';
+    }
+  }
+  el('db2-ai-gen').onclick = () => void generateAiSql();
+  el('db2-ai-input').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); void generateAiSql(); } });
 
   // SQL 执行
   el('db-sql').addEventListener('input', saveSqlDraft);

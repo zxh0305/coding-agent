@@ -62,6 +62,9 @@ class DatabaseRoutes:
             if action=='catalog':return self._json(databases.catalog(uid,workspace,body.get('id'),body.get('page',0),body.get('search','')))
             if action=='schema':return self._json(databases.table_schema(uid,workspace,body.get('id'),body.get('table')))
             if action=='ddl':return self._json(databases.table_ddl(uid,workspace,body.get('id'),body.get('table')))
+            if action=='ai_sql':
+                from services import database_ai
+                return self._json(database_ai.generate_sql(uid,workspace,body.get('id'),body.get('prompt',''),table=body.get('table',''),sid=sid or None))
             if action=='rows':return self._json(databases.table_rows(uid,workspace,body.get('id'),body.get('table'),body.get('page',0),body.get('where','')))
             if action=='columns':return self._json(databases.table_columns(uid,workspace,body.get('id'),body.get('table')))
             if action=='edit_info':return self._json(databases.edit_identity(uid,workspace,body.get('id'),body.get('table')))
