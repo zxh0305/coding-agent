@@ -213,9 +213,23 @@ def _run_autonomous_fix(item: dict[str, Any]) -> tuple[bool, str]:
                 workspace=str(WORKTREE_DIR),
                 allowed_tools=CODING_CORE_TOOLSET,
                 context_window=128000,
+                permission_gate=None,
             )
-            reply = agent.run(prompt)
-            return True, f"[{model_label}] {str(reply or '').strip()[:600]}"
+            steps: list[str] = []
+            final_answer = ""
+            turn_error: str | None = None
+            for kind, payload in agent.run(prompt):
+                if kind == "tool_call" and isinstance(payload, dict):
+                    steps.append(f"• {payload.get('name', 'tool')}")
+                elif kind == "done" and isinstance(payload, dict):
+                    final_answer = str(payload.get("answer") or "")
+                elif kind == "error":
+                    msg_err = payload.get("message") if isinstance(payload, dict) else str(payload)
+                    turn_error = str(msg_err or "LLM 执行出错")
+            if turn_error:
+                raise RuntimeError(turn_error)
+            steps_txt = ("步骤：" + " ".join(steps[-12:]) + "\n") if steps else ""
+            return True, f"[{model_label}]\n{steps_txt}{final_answer.strip()[:800]}"
         except Exception as exc:
             last_err = f"{model_label}: {exc}"
             log.warning("自进化 Worker 模型 %s 调用失败，尝试下一个通道：%s", model_label, exc)
