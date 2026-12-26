@@ -109,6 +109,7 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                     refs.append(ref)
                     db.save_messages(sid, [dict(user_message)], {})
             agent.project_context_sink = save_project_context
+            _turn_started_at = time.time()
             bus.publish({"type": "turn_start", "nonce": nonce, "input": plain, "atts": atts,
                          # 只带元数据（skills.slim）：这条事件会被环形缓冲反复补发，
                          # 全文跟着走等于每次断线重连都重播一遍技能指令。徽章展开
@@ -117,7 +118,7 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                          "references": user_message.get("_references",[]),
                          # 回合真起点（秒）。补发/多标签页/刷新后的页面没有本地
                          # 计时起点，靠它把「已工作 N 秒」接上，而不是从 0 重数。
-                         "started_at": time.time(),
+                         "started_at": _turn_started_at,
                          # 本回合输入消息的 mid：前端据此对"已在时间线"的输入
                          # 去重补画（落库提前后，历史接口与补发都会带它）。
                          "user_mid": user_mid})
@@ -423,7 +424,19 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                                  "error" if error is not None or completion_problem else "done", error or completion_problem)
             except Exception:
                 log.exception("[会话 %s] 回合终态落库失败（忽略）", sid)
-            intent_guard.on_turn_end("stopped" if stopped else ("error" if error is not None or completion_problem else "done"))
+            _turn_outcome = "stopped" if stopped else ("error" if error is not None or completion_problem else "done")
+            intent_guard.on_turn_end(_turn_outcome)
+            try:
+                from services.evolution_probe import probe_turn_end
+                probe_turn_end(
+                    sid=sid,
+                    outcome=_turn_outcome,
+                    error=error or completion_problem,
+                    duration_s=max(0.0, time.time() - _turn_started_at),
+                    history=getattr(agent, "history", None),
+                )
+            except Exception:
+                log.exception("[会话 %s] 自进化回合探针失败（忽略）", sid)
             bus.publish({"type": "turn_phase", "user_mid":user_mid, "phase":"finished",
                          "assessment":policy.assessment, "reason":policy.reason})
             bus.publish({"type": "turn_end", "user_mid": user_mid})

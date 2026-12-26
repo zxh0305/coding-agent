@@ -537,8 +537,16 @@ class Agent:
                 self.project_context_sink(snapshot)
         from services.project_environment import model_context
         environment = model_context(self.environment_profile) if self.environment_profile else ""
+        evo_l1 = ""
+        try:
+            from services.evolution_probe import get_active_l1_rules_prompt
+            _l1 = get_active_l1_rules_prompt()
+            if _l1:
+                evo_l1 = "\n\n" + _l1
+        except Exception:
+            evo_l1 = ""
         return (self.system_prompt + project["content"] + environment + block + self._time_block
-                + getattr(self, "_skill_context", ""))
+                + getattr(self, "_skill_context", "") + evo_l1)
 
     def _visible_history(self) -> list[dict]:
         """模型视图的"该看哪些消息"——压缩的唯一生效点（纯函数，测试覆盖）。

@@ -258,3 +258,6 @@ def install_native_routes(app) -> None:
                     "attachment; filename*=UTF-8''" + urllib.parse.quote(target.name),
             },
         )
+
+    from routes.evolution import install_evolution_routes
+    install_evolution_routes(app, _require_user, _owned_sid)

@@ -115,11 +115,18 @@ def summarize_tool_action(name: str, args_str: str) -> str:
     return f"正在调用工具 {n}"
 
 
-def check_drift_rules(prompts: list[str], tool_events: list[dict[str, Any]]) -> dict[str, Any] | None:
+def check_drift_rules(
+    prompts: list[str],
+    tool_events: list[dict[str, Any]],
+    pinned_constraints: list[str] | None = None,
+) -> dict[str, Any] | None:
     """0ms 确定性规则快检。命中偏航返回 {drift_reason, suggested_steer}，否则返回 None。"""
     if not tool_events:
         return None
-    readonly = has_readonly_intent(prompts)
+    pinned = [str(c or "").strip() for c in (pinned_constraints or []) if str(c or "").strip()]
+    readonly = has_readonly_intent(prompts) or any(
+        w in c for c in pinned for w in ("只读", "不改", "不要改", "只查", "只分析")
+    )
     last = tool_events[-1]
     last_name = str(last.get("name") or "").lower()
 
@@ -204,6 +211,53 @@ def save_intent_status(sid: str, state: dict[str, Any]) -> None:
         pass
 
 
+_ACTIVE_TRACKERS_LOCK = threading.Lock()
+_ACTIVE_TRACKERS: dict[str, "IntentGuardTracker"] = {}
+
+
+def update_intent_state(
+    sid: str,
+    *,
+    goal: str | None = None,
+    constraints: list[str] | None = None,
+    allow_once: bool = False,
+) -> dict[str, Any]:
+    """前端意图守卫 2.0 主动修正目标、Pin/移除硬约束或放行本次偏航。"""
+    with _ACTIVE_TRACKERS_LOCK:
+        tracker = _ACTIVE_TRACKERS.get(sid)
+    if tracker is not None:
+        return tracker.apply_user_patch(goal=goal, constraints=constraints, allow_once=allow_once)
+
+    st = get_saved_intent_status(sid) or {
+        "goal": "",
+        "constraints": [],
+        "current_action": "准备就绪",
+        "status": "aligned",
+        "drift_reason": "",
+        "suggested_steer": "",
+        "running": False,
+        "steps": 0,
+        "steps_trail": [],
+        "steer_count": 0,
+    }
+    if goal is not None and goal.strip():
+        st["goal"] = goal.strip()[:120]
+        st["user_edited_goal"] = True
+    if constraints is not None:
+        st["constraints"] = [str(c).strip()[:24] for c in constraints if str(c).strip()][:8]
+        st["user_pinned_constraints"] = True
+    if allow_once:
+        st["status"] = "aligned"
+        st["drift_reason"] = ""
+        st["suggested_steer"] = ""
+        trail = list(st.get("steps_trail") or [])
+        trail.append({"ok": True, "text": "用户放行本次偏离，继续执行"})
+        st["steps_trail"] = trail[-6:]
+    st["updated_at"] = time.time()
+    save_intent_status(sid, st)
+    return st
+
+
 class IntentGuardTracker:
     """绑定到单个回合的零阻塞旁路监测器。"""
 
@@ -225,18 +279,50 @@ class IntentGuardTracker:
         self._last_llm_steps = 0
         self._stopped = False
 
+        prev = get_saved_intent_status(sid) or {}
         latest = self.prompts[-1] if self.prompts else ""
+        prev_constraints = prev.get("constraints") if prev.get("user_pinned_constraints") else None
         self.state: dict[str, Any] = {
-            "goal": latest.strip().replace("\n", " ")[:48] or "正在理解任务目标",
-            "constraints": extract_quick_constraints(self.prompts),
+            "goal": latest.strip().replace("\n", " ")[:48] or prev.get("goal") or "正在理解任务目标",
+            "constraints": list(prev_constraints) if prev_constraints is not None else extract_quick_constraints(self.prompts),
+            "user_pinned_constraints": bool(prev.get("user_pinned_constraints")),
+            "user_edited_goal": False,
             "current_action": "正在分析你的提问并规划步骤…",
             "status": "aligned",
             "drift_reason": "",
             "suggested_steer": "",
             "running": True,
             "steps": 0,
+            "steps_trail": [],
+            "steer_count": int(prev.get("steer_count") or 0),
             "updated_at": time.time(),
         }
+        with _ACTIVE_TRACKERS_LOCK:
+            _ACTIVE_TRACKERS[sid] = self
+
+    def apply_user_patch(
+        self,
+        *,
+        goal: str | None = None,
+        constraints: list[str] | None = None,
+        allow_once: bool = False,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if goal is not None and goal.strip():
+                self.state["goal"] = goal.strip()[:120]
+                self.state["user_edited_goal"] = True
+            if constraints is not None:
+                self.state["constraints"] = [str(c).strip()[:24] for c in constraints if str(c).strip()][:8]
+                self.state["user_pinned_constraints"] = True
+            if allow_once:
+                self.state["status"] = "aligned"
+                self.state["drift_reason"] = ""
+                self.state["suggested_steer"] = ""
+                trail = list(self.state.get("steps_trail") or [])
+                trail.append({"ok": True, "text": "用户放行本次偏离，继续执行"})
+                self.state["steps_trail"] = trail[-6:]
+        self._emit()
+        return dict(self.state)
 
     def _emit(self) -> None:
         self.state["updated_at"] = time.time()
@@ -255,8 +341,15 @@ class IntentGuardTracker:
         with self._lock:
             self.tool_events.append({"name": name, "arguments": args_str})
             self.state["steps"] = len(self.tool_events)
-            self.state["current_action"] = summarize_tool_action(name, args_str)
-            rule_hit = check_drift_rules(self.prompts, self.tool_events)
+            action_txt = summarize_tool_action(name, args_str)
+            self.state["current_action"] = action_txt
+            rule_hit = check_drift_rules(
+                self.prompts, self.tool_events,
+                pinned_constraints=self.state.get("constraints"),
+            )
+            trail = list(self.state.get("steps_trail") or [])
+            trail.append({"ok": rule_hit is None, "text": action_txt})
+            self.state["steps_trail"] = trail[-6:]
             if rule_hit:
                 self.state["status"] = "drift"
                 self.state["drift_reason"] = rule_hit["drift_reason"]
@@ -275,7 +368,11 @@ class IntentGuardTracker:
                 self.state["status"] = "aligned"
                 self.state["drift_reason"] = ""
                 self.state["suggested_steer"] = ""
+                self.state["steer_count"] = int(self.state.get("steer_count") or 0) + 1
                 self.state["current_action"] = "已收到你的纠偏补充，正在调整方向…"
+                trail = list(self.state.get("steps_trail") or [])
+                trail.append({"ok": True, "text": f"用户纠偏：{text.strip()[:28]}"})
+                self.state["steps_trail"] = trail[-6:]
             self._emit()
             self._trigger_llm_async(force=True)
 
@@ -290,6 +387,9 @@ class IntentGuardTracker:
             else:
                 self.state["current_action"] = "本回合已完成输出"
         self._emit()
+        with _ACTIVE_TRACKERS_LOCK:
+            if _ACTIVE_TRACKERS.get(self.sid) is self:
+                _ACTIVE_TRACKERS.pop(self.sid, None)
 
     def _trigger_llm_async(self, *, force: bool = False) -> None:
         if not self.chat_fn or self._stopped:
@@ -322,21 +422,17 @@ class IntentGuardTracker:
                 if not parsed:
                     return
                 with self._lock:
-                    if self._stopped and parsed["status"] == "aligned":
-                        # 仅更新 goal / constraints，不覆盖已完成态的 current_action
-                        if parsed["goal"]:
-                            self.state["goal"] = parsed["goal"]
-                        if parsed["constraints"]:
-                            self.state["constraints"] = parsed["constraints"]
-                    else:
-                        if parsed["goal"]:
-                            self.state["goal"] = parsed["goal"]
-                        if parsed["constraints"]:
-                            self.state["constraints"] = parsed["constraints"]
+                    if not self.state.get("user_edited_goal") and parsed["goal"]:
+                        self.state["goal"] = parsed["goal"]
+                    if not self.state.get("user_pinned_constraints") and parsed["constraints"]:
+                        self.state["constraints"] = parsed["constraints"]
+                    if not (self._stopped and parsed["status"] == "aligned"):
                         if parsed["current_action"] and not self._stopped:
                             self.state["current_action"] = parsed["current_action"]
-                        # 若硬规则已触发偏航，保留偏航态；否则采纳 LLM 判定
-                        rule_hit = check_drift_rules(self.prompts, self.tool_events)
+                        rule_hit = check_drift_rules(
+                            self.prompts, self.tool_events,
+                            pinned_constraints=self.state.get("constraints"),
+                        )
                         if parsed["status"] == "drift":
                             self.state["status"] = "drift"
                             self.state["drift_reason"] = parsed["drift_reason"] or "执行方向与用户目标存在偏差"

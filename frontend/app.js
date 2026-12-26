@@ -701,6 +701,7 @@ async function newTask(presetProject = null) {
   updateCtxChip();
   resetStatBar();      // 新任务态：上一会话的统计数字清零并隐藏状态条
   window.IntentGuardUI?.setSession(null, null);
+  window.EvolutionUI?.setSession(null);
   window.ComposerDockUI?.setSession(null);
   setWorkspacePending(false);
   if (presetProject) {
@@ -1383,6 +1384,7 @@ async function loadHistoryPage() {
       scheduleRail();
     }
     window.IntentGuardUI?.setSession(sid, data.intent_status || null);
+    window.EvolutionUI?.setSession(sid);
     const _sessionChanges = Array.isArray(data.messages)
       ? data.messages.filter((m) => m && m.changes && m.changes.diff).map((m) => m.changes)
       : [];
@@ -4708,6 +4710,9 @@ function applyEvent(evt, seq) {
       window.IntentGuardUI?.setSession(currentSession);
     }
     window.IntentGuardUI?.onEvent(evt);
+    if (evt.running === false) {
+      window.EvolutionUI?.refresh(false);
+    }
   } else {
     // 认不出的类型：不静默吞掉。后端加了新事件而前端没跟上时，此前是
     // 完全无声（不报错、不打日志、界面上什么都不发生）——排查时只能靠猜。

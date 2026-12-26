@@ -331,6 +331,27 @@ MIGRATIONS: list[tuple[int, str | None]] = [
          "state TEXT NOT NULL DEFAULT 'accepted',created REAL NOT NULL,"
          "UNIQUE(user_id,nonce),FOREIGN KEY(session_id,user_mid) REFERENCES turn_input_gates(session_id,user_mid) ON DELETE CASCADE)"),
     (38, "CREATE INDEX IF NOT EXISTS idx_turn_inputs_target ON turn_inputs(session_id,user_mid,state,created)"),
+    (39, "CREATE TABLE IF NOT EXISTS evolution_items("
+         "id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL UNIQUE,category TEXT NOT NULL,"
+         "level TEXT NOT NULL DEFAULT 'L3',status TEXT NOT NULL DEFAULT 'pending',"
+         "title TEXT NOT NULL,metric TEXT NOT NULL DEFAULT '',summary TEXT NOT NULL DEFAULT '',"
+         "evidence TEXT NOT NULL DEFAULT '',element_json TEXT,shots_json TEXT NOT NULL DEFAULT '[]',"
+         "diff_text TEXT NOT NULL DEFAULT '',gate_json TEXT,commit_hash TEXT,"
+         "source TEXT NOT NULL DEFAULT 'probe',hit_count INTEGER NOT NULL DEFAULT 1,"
+         "created_at REAL NOT NULL,updated_at REAL NOT NULL)"),
+    (40, "CREATE TABLE IF NOT EXISTS evolution_item_sessions("
+         "item_id TEXT NOT NULL REFERENCES evolution_items(id) ON DELETE CASCADE,"
+         "session_id TEXT NOT NULL,hit_count INTEGER NOT NULL DEFAULT 1,"
+         "first_seen REAL NOT NULL,last_seen REAL NOT NULL,"
+         "PRIMARY KEY(item_id,session_id))"),
+    (41, "CREATE TABLE IF NOT EXISTS evolution_releases("
+         "id TEXT PRIMARY KEY,status TEXT NOT NULL DEFAULT 'active',"
+         "commits_json TEXT NOT NULL DEFAULT '[]',item_ids_json TEXT NOT NULL DEFAULT '[]',"
+         "titles_json TEXT NOT NULL DEFAULT '[]',created_at REAL NOT NULL,reverted_at REAL)"),
+    (42, "CREATE TABLE IF NOT EXISTS evolution_rules("
+         "id TEXT PRIMARY KEY,item_id TEXT,level TEXT NOT NULL,"
+         "rule_key TEXT NOT NULL UNIQUE,rule_value TEXT NOT NULL,"
+         "enabled INTEGER NOT NULL DEFAULT 1,created_at REAL NOT NULL,updated_at REAL NOT NULL)"),
 ]
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
@@ -3054,3 +3075,289 @@ def ensure_active_model() -> None:
     enabled_names = [m["name"] for m in prov["models"] if m["enabled"]]
     if active.get("model") not in enabled_names and enabled_names:
         set_setting("active_model", {"provider_id": prov["id"], "model": enabled_names[0]})
+
+
+# ---------------------------------------------------------------------------
+# 自进化系统（Evolution Items / Sessions / Releases / L1-L2 Hot Rules）
+# ---------------------------------------------------------------------------
+
+def _decode_evo_row(row: sqlite3.Row, sessions: list[str] | None = None) -> dict:
+    d = dict(row)
+    try:
+        d["element_capture"] = json.loads(d.pop("element_json")) if d.get("element_json") else None
+    except Exception:
+        d.pop("element_json", None)
+        d["element_capture"] = None
+    try:
+        d["shots"] = json.loads(d.pop("shots_json") or "[]")
+    except Exception:
+        d.pop("shots_json", None)
+        d["shots"] = []
+    try:
+        d["gate"] = json.loads(d.pop("gate_json")) if d.get("gate_json") else None
+    except Exception:
+        d.pop("gate_json", None)
+        d["gate"] = None
+    d["sessions"] = sessions if sessions is not None else []
+    return d
+
+
+def upsert_evolution_item(
+    *,
+    fingerprint: str,
+    category: str,
+    level: str = "L3",
+    status: str = "pending",
+    title: str,
+    metric: str = "",
+    summary: str = "",
+    evidence: str = "",
+    element_capture: dict | None = None,
+    shots: list[dict] | None = None,
+    diff_text: str = "",
+    source: str = "probe",
+    session_id: str | None = None,
+) -> dict:
+    """按 fingerprint 去重入库；若已存在则累加 hit_count 并追加关联 session_id。"""
+    now = time.time()
+    fp = (fingerprint or "").strip()[:120]
+    with _conn() as conn:
+        existing = conn.execute(
+            "SELECT * FROM evolution_items WHERE fingerprint=?", (fp,)
+        ).fetchone()
+        if existing:
+            item_id = existing["id"]
+            # 已忽略的指纹不再主动抬回活跃态（除非手动恢复）
+            new_status = existing["status"]
+            if new_status in ("merged", "applied") and source != "manual":
+                new_status = status
+            merged_evidence = existing["evidence"] or ""
+            if evidence and evidence not in merged_evidence:
+                merged_evidence = (merged_evidence + "\n---\n" + evidence).strip()[-12000:]
+            old_shots = []
+            try:
+                old_shots = json.loads(existing["shots_json"] or "[]")
+            except Exception:
+                old_shots = []
+            if shots:
+                existing_urls = {s.get("url") for s in old_shots if isinstance(s, dict)}
+                for s in shots:
+                    if isinstance(s, dict) and s.get("url") not in existing_urls:
+                        old_shots.append(s)
+            conn.execute(
+                "UPDATE evolution_items SET hit_count=hit_count+1, metric=COALESCE(NULLIF(?,''),metric), "
+                "summary=COALESCE(NULLIF(?,''),summary), evidence=?, shots_json=?, "
+                "element_json=COALESCE(?,element_json), diff_text=COALESCE(NULLIF(?,''),diff_text), "
+                "status=?, updated_at=? WHERE id=?",
+                (
+                    metric,
+                    summary,
+                    merged_evidence,
+                    json.dumps(old_shots, ensure_ascii=False),
+                    json.dumps(element_capture, ensure_ascii=False) if element_capture else None,
+                    diff_text,
+                    new_status,
+                    now,
+                    item_id,
+                ),
+            )
+        else:
+            item_id = "evo_" + uuid.uuid4().hex[:10]
+            conn.execute(
+                "INSERT INTO evolution_items("
+                "id,fingerprint,category,level,status,title,metric,summary,evidence,"
+                "element_json,shots_json,diff_text,gate_json,commit_hash,source,hit_count,created_at,updated_at"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,1,?,?)",
+                (
+                    item_id, fp, category, level, status, title[:200], metric[:200],
+                    summary[:1000], (evidence or "")[-12000:],
+                    json.dumps(element_capture, ensure_ascii=False) if element_capture else None,
+                    json.dumps(shots or [], ensure_ascii=False),
+                    diff_text or "", source, now, now,
+                ),
+            )
+        if session_id:
+            conn.execute(
+                "INSERT INTO evolution_item_sessions(item_id,session_id,hit_count,first_seen,last_seen) "
+                "VALUES(?,?,1,?,?) "
+                "ON CONFLICT(item_id,session_id) DO UPDATE SET hit_count=hit_count+1, last_seen=excluded.last_seen",
+                (item_id, session_id, now, now),
+            )
+        row = conn.execute("SELECT * FROM evolution_items WHERE id=?", (item_id,)).fetchone()
+        srows = conn.execute(
+            "SELECT session_id FROM evolution_item_sessions WHERE item_id=? ORDER BY last_seen DESC",
+            (item_id,),
+        ).fetchall()
+    return _decode_evo_row(row, [r["session_id"] for r in srows])
+
+
+def get_evolution_item(item_id: str) -> dict | None:
+    with _conn() as conn:
+        row = conn.execute("SELECT * FROM evolution_items WHERE id=?", (item_id,)).fetchone()
+        if not row:
+            return None
+        srows = conn.execute(
+            "SELECT session_id FROM evolution_item_sessions WHERE item_id=? ORDER BY last_seen DESC",
+            (item_id,),
+        ).fetchall()
+    return _decode_evo_row(row, [r["session_id"] for r in srows])
+
+
+def list_evolution_items(session_id: str | None = None, include_closed: bool = True) -> list[dict]:
+    with _conn() as conn:
+        if session_id:
+            rows = conn.execute(
+                "SELECT e.* FROM evolution_items e "
+                "JOIN evolution_item_sessions s ON s.item_id=e.id "
+                "WHERE s.session_id=? ORDER BY e.updated_at DESC LIMIT 200",
+                (session_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM evolution_items ORDER BY updated_at DESC LIMIT 200"
+            ).fetchall()
+        ids = [r["id"] for r in rows]
+        sess_map: dict[str, list[str]] = {i: [] for i in ids}
+        if ids:
+            ph = ",".join("?" * len(ids))
+            for sr in conn.execute(
+                f"SELECT item_id, session_id FROM evolution_item_sessions "
+                f"WHERE item_id IN ({ph}) ORDER BY last_seen DESC",
+                ids,
+            ).fetchall():
+                sess_map.setdefault(sr["item_id"], []).append(sr["session_id"])
+    items = [_decode_evo_row(r, sess_map.get(r["id"], [])) for r in rows]
+    if not include_closed:
+        items = [x for x in items if x["status"] not in ("merged", "applied", "ignored")]
+    return items
+
+
+def update_evolution_item(item_id: str, **fields) -> dict | None:
+    allowed = {"status", "level", "title", "metric", "summary", "evidence",
+               "diff_text", "commit_hash", "gate", "shots"}
+    sets, vals = [], []
+    for k, v in fields.items():
+        if k not in allowed:
+            continue
+        if k == "gate":
+            sets.append("gate_json=?")
+            vals.append(json.dumps(v, ensure_ascii=False) if v is not None else None)
+        elif k == "shots":
+            sets.append("shots_json=?")
+            vals.append(json.dumps(v or [], ensure_ascii=False))
+        else:
+            sets.append(f"{k}=?")
+            vals.append(v)
+    if not sets:
+        return get_evolution_item(item_id)
+    sets.append("updated_at=?")
+    vals.append(time.time())
+    vals.append(item_id)
+    with _conn() as conn:
+        conn.execute(f"UPDATE evolution_items SET {','.join(sets)} WHERE id=?", vals)
+    return get_evolution_item(item_id)
+
+
+def create_evolution_release(commits: list[str], item_ids: list[str], titles: list[str]) -> dict:
+    rid = "rel-" + time.strftime("%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+    now = time.time()
+    with _conn() as conn:
+        conn.execute(
+            "INSERT INTO evolution_releases(id,status,commits_json,item_ids_json,titles_json,created_at,reverted_at) "
+            "VALUES(?,?,?,?,?,?,NULL)",
+            (rid, "active", json.dumps(commits), json.dumps(item_ids),
+             json.dumps(titles, ensure_ascii=False), now),
+        )
+    return {
+        "id": rid, "status": "active", "commits": commits,
+        "item_ids": item_ids, "titles": titles, "created_at": now, "reverted_at": None,
+    }
+
+
+def list_evolution_releases(limit: int = 30) -> list[dict]:
+    with _conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM evolution_releases ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+    out = []
+    for r in rows:
+        out.append({
+            "id": r["id"],
+            "status": r["status"],
+            "commits": json.loads(r["commits_json"] or "[]"),
+            "item_ids": json.loads(r["item_ids_json"] or "[]"),
+            "titles": json.loads(r["titles_json"] or "[]"),
+            "created_at": r["created_at"],
+            "reverted_at": r["reverted_at"],
+        })
+    return out
+
+
+def mark_evolution_release_reverted(release_id: str) -> None:
+    with _conn() as conn:
+        conn.execute(
+            "UPDATE evolution_releases SET status='reverted', reverted_at=? WHERE id=?",
+            (time.time(), release_id),
+        )
+
+
+def upsert_evolution_rule(*, item_id: str | None, level: str, rule_key: str, rule_value: str) -> dict:
+    now = time.time()
+    rid = "rule_" + uuid.uuid4().hex[:8]
+    with _conn() as conn:
+        conn.execute(
+            "INSERT INTO evolution_rules(id,item_id,level,rule_key,rule_value,enabled,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,1,?,?) "
+            "ON CONFLICT(rule_key) DO UPDATE SET rule_value=excluded.rule_value, enabled=1, "
+            "item_id=COALESCE(excluded.item_id,evolution_rules.item_id), updated_at=excluded.updated_at",
+            (rid, item_id, level, rule_key, rule_value, now, now),
+        )
+        row = conn.execute("SELECT * FROM evolution_rules WHERE rule_key=?", (rule_key,)).fetchone()
+    return dict(row)
+
+
+def list_evolution_rules(level: str | None = None, enabled_only: bool = True) -> list[dict]:
+    sql = "SELECT * FROM evolution_rules WHERE 1=1"
+    args: list = []
+    if level:
+        sql += " AND level=?"
+        args.append(level)
+    if enabled_only:
+        sql += " AND enabled=1"
+    sql += " ORDER BY updated_at DESC"
+    with _conn() as conn:
+        return [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+
+def get_session_evolution_metrics(sid: str) -> dict:
+    """0-Token 聚合本会话的真实耗时、累计 Token 与用户摩擦次数。"""
+    if not sid:
+        return {"avg_latency_s": 0.0, "total_tokens": 0, "friction_count": 0}
+    with _conn() as conn:
+        # 累计 token（来自 message_usage）
+        u_row = conn.execute(
+            "SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total_tok "
+            "FROM message_usage WHERE session_id=?",
+            (sid,),
+        ).fetchone()
+        total_tokens = int(u_row["total_tok"] or 0) if u_row else 0
+
+        # 回合平均耗时（来自 session_turns）
+        t_row = conn.execute(
+            "SELECT AVG(finished_at - started_at) AS avg_s "
+            "FROM session_turns WHERE session_id=? AND finished_at IS NOT NULL AND started_at IS NOT NULL",
+            (sid,),
+        ).fetchone()
+        avg_latency = float(t_row["avg_s"] or 0.0) if t_row else 0.0
+
+        # 用户摩擦次数（中途插话 turn_inputs + 摩擦类自进化项）
+        f_row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM turn_inputs WHERE session_id=?",
+            (sid,),
+        ).fetchone()
+        steer_cnt = int(f_row["cnt"] or 0) if f_row else 0
+    return {
+        "avg_latency_s": round(avg_latency, 2),
+        "total_tokens": total_tokens,
+        "friction_count": steer_cnt,
+    }
