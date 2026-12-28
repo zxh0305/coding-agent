@@ -220,7 +220,7 @@
           '<section class="mc-panel mc-kinds-panel">' +
             '<div class="mc-kinds-head">' +
               '<span class="mc-panel-title">消耗来源拆解</span>' +
-              '<span class="mc-panel-sub">主对话 / 子代理 / 自进化 / 意图守卫 / 数据库 AI / 中断回合全链路归账</span>' +
+              '<span class="mc-panel-sub">已接通 6 大 LLM 通道（含主对话 / 子代理 / 自进化 / 意图守卫 / 数据库 AI / 中断回合，升级后新调用起自动归账）</span>' +
             '</div>' +
             '<div id="mc-kinds-bar" class="mc-kinds-bar"></div>' +
           '</section>' +
@@ -822,25 +822,33 @@
   function renderKindsBar(grandTotal) {
     var box = modalEl.querySelector("#mc-kinds-bar");
     if (!box) return;
-    var rows = (state.kindRows || []).map(function (r, idx) {
-      var meta = KIND_META[r.kind] || { label: r.kind || "其他", color: CHART_COLORS[idx % CHART_COLORS.length] };
+    var byKind = new Map();
+    (state.kindRows || []).forEach(function (r) {
       var cs = calcCacheStats(r.prompt_tokens, r.cached_tokens);
       var total = cs.totalInput + (Number(r.completion_tokens) || 0);
-      return { kind: r.kind, label: meta.label, color: meta.color, calls: r.calls || 0, total: total };
-    }).filter(function (x) { return x.total > 0 || x.calls > 0; });
+      byKind.set(r.kind || "turn", { calls: Number(r.calls) || 0, total: total });
+    });
 
-    if (!rows.length) {
-      box.innerHTML = '<div class="mc-empty-sm" style="padding:6px 0">当前范围暂无来源拆解数据</div>';
-      return;
-    }
-    var sum = Math.max(1, rows.reduce(function (a, r) { return a + r.total; }, 0));
-    box.innerHTML = rows.map(function (r) {
-      var pct = ((r.total / sum) * 100).toFixed(1);
-      return '<div class="mc-kind-chip">' +
-        '<i style="background:' + r.color + '"></i>' +
-        '<span class="mc-kind-name">' + esc(r.label) + '</span>' +
-        '<b class="mono">' + esc(formatCompactTokens(r.total)) + '</b>' +
-        '<span class="mc-kind-meta mono">' + pct + '% · ' + r.calls + '次</span>' +
+    // 固定展示 6 大核心通道 + 任何已有消耗的辅助通道，让用户一眼确认全链路通道状态
+    var coreOrder = ["turn", "subagent", "evolution", "intent_guard", "database_ai", "aborted"];
+    var extraKeys = Array.from(byKind.keys()).filter(function (k) {
+      return coreOrder.indexOf(k) < 0 && (byKind.get(k).total > 0 || byKind.get(k).calls > 0);
+    });
+    var keys = coreOrder.concat(extraKeys);
+    var sum = 0;
+    byKind.forEach(function (v) { sum += v.total; });
+
+    box.innerHTML = keys.map(function (k, idx) {
+      var meta = KIND_META[k] || { label: k, color: CHART_COLORS[idx % CHART_COLORS.length] };
+      var rec = byKind.get(k) || { calls: 0, total: 0 };
+      var hasData = rec.total > 0 || rec.calls > 0;
+      var pct = sum > 0 && rec.total > 0 ? ((rec.total / sum) * 100).toFixed(1) + "%" : "0%";
+      return '<div class="mc-kind-chip' + (hasData ? '' : ' is-zero') + '">' +
+        '<i style="background:' + meta.color + '"></i>' +
+        '<span class="mc-kind-name">' + esc(meta.label) + '</span>' +
+        (hasData
+          ? ('<b class="mono">' + esc(formatCompactTokens(rec.total)) + '</b><span class="mc-kind-meta mono">' + pct + ' · ' + rec.calls + '次</span>')
+          : '<span class="mc-kind-meta mono">0 次</span>') +
       '</div>';
     }).join("");
   }
