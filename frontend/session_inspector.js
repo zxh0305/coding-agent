@@ -1,9 +1,10 @@
-/* 会话整合浮窗 2.0 + 主体会话自由拉伸（Session Inspector v2）
+/* 会话整合浮窗 2.0 + 主体会话宽度弹出面板（Session Inspector v2）
  * ===================================================
  * 1. 顶栏状态胶囊（● 方向一致 / ● 体检正常）：独立仪表盘语义，不进右侧 Tab 栏，0 冲突；
  * 2. 整合浮窗 2.0：紧贴顶栏右下方弹出，支持左缘拉伸宽度（≥580px 自动双列并排）、底缘拉伸高度；
  *    默认点击对话空白处自动收起（阅后即走）；点 📌 钉住后常驻且可按住顶栏自由拖动，双击回正；
- * 3. 主体会话阅读列自由拉伸：正文左右对称拖拽手柄（同步拉宽输入框）+ 顶栏标准/宽屏/铺满切换。
+ * 3. 主体会话阅读列宽度：顶栏微按钮点击弹出调节面板（紧凑/标准/宽屏/铺满 + 连续滑块微调），
+ *    不再在正文左右放常驻拖拽条，避免选字、点左侧导航点或拉滚动条时误触。
  */
 (function () {
   "use strict";
@@ -18,6 +19,7 @@
   var MIN_H = 280;
   var DEFAULT_COL_W = 800;
   var MIN_COL_W = 560;
+  var MAX_SLIDER_COL_W = 1440;
 
   var state = {
     open: false,
@@ -40,6 +42,10 @@
   var mounted = false;
   var pillGroupEl = null;
   var widthBtnEl = null;
+  var widthPopEl = null;
+  var widthPopOpen = false;
+  var widthReadoutEl = null;
+  var widthSliderEl = null;
   var intentPillEl = null;
   var evoPillEl = null;
   var popEl = null;
@@ -50,8 +56,6 @@
   var evoSecEl = null;
   var hudEl = null;
   var hudTimer = null;
-  var colHandleL = null;
-  var colHandleR = null;
   var openListeners = [];
 
   function loadState() {
@@ -113,82 +117,83 @@
     });
   }
 
-  // ---- 主体会话阅读列宽度控制 ----
+  // ---- 主体会话阅读列宽度控制（方案 A：顶栏弹出面板，零误触） ----
+  function getColPresetLabel(w) {
+    if (w === "full") return "铺满";
+    if (w <= 720) return "紧凑";
+    if (w >= 980) return "宽屏";
+    return "标准";
+  }
+
   function applyColWidth() {
     var val = colWidth === "full" ? "100%" : colWidth + "px";
+    var label = getColPresetLabel(colWidth);
+    var readout = colWidth === "full" ? "铺满 100%" : colWidth + "px";
     document.documentElement.style.setProperty("--col-w", val);
     if (widthBtnEl) {
-      var label = colWidth === "full" ? "铺满" : (colWidth >= 1020 ? "宽屏" : "标准");
       widthBtnEl.setAttribute("data-preset", label);
-      widthBtnEl.title = "主体对话宽度：" + (colWidth === "full" ? "铺满 100%" : colWidth + "px") + "（点击切换 标准/宽屏/铺满，也可拖动正文左右边缘自由拉伸）";
+      widthBtnEl.title = "阅读列宽度：" + readout + "（点击调节）";
+      var txtEl = widthBtnEl.querySelector(".si-width-label");
+      if (txtEl) txtEl.textContent = label;
     }
-    positionColHandles();
-  }
-
-  function positionColHandles() {
-    if (!colHandleL || !colHandleR) return;
-    var main = document.querySelector("main.main");
-    if (!main) return;
-    var mainW = main.clientWidth;
-    if (mainW < 620) {
-      colHandleL.classList.add("hidden");
-      colHandleR.classList.add("hidden");
-      return;
+    if (widthReadoutEl) widthReadoutEl.textContent = readout;
+    if (widthSliderEl) {
+      var sliderVal = colWidth === "full" ? MAX_SLIDER_COL_W : Math.min(MAX_SLIDER_COL_W, Math.max(MIN_COL_W, colWidth));
+      widthSliderEl.value = String(sliderVal);
     }
-    colHandleL.classList.remove("hidden");
-    colHandleR.classList.remove("hidden");
-    var maxCol = Math.max(MIN_COL_W, mainW - 48);
-    var curW = colWidth === "full" ? maxCol : Math.min(maxCol, Math.max(MIN_COL_W, colWidth));
-    var pad = Math.max(12, Math.round((mainW - curW) / 2));
-    colHandleL.style.left = Math.max(4, pad - 10) + "px";
-    colHandleR.style.left = Math.min(mainW - 14, mainW - pad - 2) + "px";
+    if (widthPopEl) {
+      widthPopEl.querySelectorAll(".si-w-preset").forEach(function (btn) {
+        var preset = btn.getAttribute("data-preset");
+        var active = preset === "full" ? colWidth === "full" : String(colWidth) === preset;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+      var hintEl = widthPopEl.querySelector("#si-w-narrow-hint");
+      var mainEl = document.querySelector("main.main");
+      if (hintEl && mainEl) {
+        var avail = Math.round(mainEl.clientWidth);
+        var exceeds = colWidth !== "full" && avail > 0 && avail < colWidth + 24;
+        hintEl.classList.toggle("hidden", !exceeds);
+        if (exceeds) {
+          hintEl.textContent = "当前主区宽 " + avail + "px，已自动铺满；收起侧栏后将按 " + colWidth + "px 展开。";
+        }
+      }
+    }
   }
 
-  function bindColHandle(el, side) {
-    el.addEventListener("pointerdown", function (e) {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      var main = document.querySelector("main.main");
-      if (!main) return;
-      el.classList.add("is-active");
-      document.body.classList.add("spane-resizing");
-      var mainW = main.clientWidth;
-      var maxAvail = Math.max(MIN_COL_W, mainW - 48);
-      var startX = e.clientX;
-      var startW = colWidth === "full" ? maxAvail : Math.min(maxAvail, colWidth);
-
-      function onMove(ev) {
-        var dx = (ev.clientX - startX) * (side === "right" ? 2 : -2);
-        var next = Math.round(Math.max(MIN_COL_W, Math.min(maxAvail, startW + dx)));
-        colWidth = next >= maxAvail - 14 ? "full" : next;
-        applyColWidth();
-        showHud("主体会话宽度：" + (colWidth === "full" ? "铺满 100%" : colWidth + "px"));
-      }
-      function onUp() {
-        el.classList.remove("is-active");
-        document.body.classList.remove("spane-resizing");
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        saveColWidth();
-      }
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-    });
-    el.addEventListener("dblclick", function () {
-      colWidth = DEFAULT_COL_W;
-      applyColWidth();
-      saveColWidth();
-      showHud("已恢复默认对话宽度 " + DEFAULT_COL_W + "px");
-    });
+  function positionWidthPop() {
+    if (!widthPopEl || !widthBtnEl || !widthPopOpen) return;
+    var r = widthBtnEl.getBoundingClientRect();
+    var popW = widthPopEl.offsetWidth || 268;
+    var left = Math.round(r.right - popW);
+    left = Math.max(12, Math.min(window.innerWidth - popW - 12, left));
+    var top = Math.round(r.bottom + 8);
+    widthPopEl.style.left = left + "px";
+    widthPopEl.style.top = top + "px";
   }
 
-  function cycleColWidth() {
-    if (colWidth === "full") colWidth = DEFAULT_COL_W;
-    else if (colWidth < 980) colWidth = 1080;
-    else colWidth = "full";
+  function setWidthPopOpen(open) {
+    widthPopOpen = Boolean(open);
+    if (widthPopEl) widthPopEl.classList.toggle("hidden", !widthPopOpen);
+    if (widthBtnEl) {
+      widthBtnEl.classList.toggle("is-active", widthPopOpen);
+      widthBtnEl.setAttribute("aria-expanded", widthPopOpen ? "true" : "false");
+    }
+    if (widthPopOpen) {
+      if (state.open && !state.pinned) setOpen(false);
+      positionWidthPop();
+    }
+  }
+
+  function setColWidthValue(next, persist) {
+    if (next === "full") colWidth = "full";
+    else {
+      var n = Math.round(Number(next));
+      if (!Number.isFinite(n)) return;
+      colWidth = Math.max(MIN_COL_W, Math.min(2400, n));
+    }
     applyColWidth();
-    saveColWidth();
-    showHud("主体会话宽度：" + (colWidth === "full" ? "铺满 100%" : colWidth + "px"));
+    if (persist) saveColWidth();
   }
 
   // ---- 整合浮窗 2.0 定位 ----
@@ -249,9 +254,12 @@
     widthBtnEl.id = "chat-width-btn";
     widthBtnEl.type = "button";
     widthBtnEl.className = "git-chip si-width-btn";
-    widthBtnEl.setAttribute("aria-label", "切换主体对话宽度");
+    widthBtnEl.setAttribute("aria-label", "调节主体阅读列宽度");
+    widthBtnEl.setAttribute("aria-haspopup", "dialog");
+    widthBtnEl.setAttribute("aria-expanded", "false");
     widthBtnEl.innerHTML =
-      '<svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m7 8-4 4 4 4"/><path d="m17 8 4 4-4 4"/><path d="M3 12h18"/></svg>';
+      '<span class="git-chip-icon"><svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m7 8-4 4 4 4"/><path d="m17 8 4 4-4 4"/><path d="M3 12h18"/></svg></span>' +
+      '<span class="si-width-label chip-label">标准</span>';
 
     intentPillEl = document.createElement("button");
     intentPillEl.id = "inspector-intent-pill";
@@ -284,23 +292,34 @@
       topBar.appendChild(pillGroupEl);
     }
 
-    // 2. 主体会话左右对称拖拽手柄
-    colHandleL = document.createElement("div");
-    colHandleL.id = "chat-col-handle-l";
-    colHandleL.className = "chat-col-handle is-left";
-    colHandleL.title = "左右拖动调整主体对话宽度（双击恢复默认 800px）";
-    colHandleL.innerHTML = '<div class="chat-col-handle-bar"></div>';
-
-    colHandleR = document.createElement("div");
-    colHandleR.id = "chat-col-handle-r";
-    colHandleR.className = "chat-col-handle is-right";
-    colHandleR.title = "左右拖动调整主体对话宽度（双击恢复默认 800px）";
-    colHandleR.innerHTML = '<div class="chat-col-handle-bar"></div>';
-
-    main.appendChild(colHandleL);
-    main.appendChild(colHandleR);
-    bindColHandle(colHandleL, "left");
-    bindColHandle(colHandleR, "right");
+    // 2. 阅读列宽度弹出面板（挂在 body，避免被顶栏裁剪）
+    widthPopEl = document.createElement("div");
+    widthPopEl.id = "chat-width-pop";
+    widthPopEl.className = "si-width-pop hidden";
+    widthPopEl.setAttribute("role", "dialog");
+    widthPopEl.setAttribute("aria-label", "阅读列宽度调节");
+    widthPopEl.innerHTML =
+      '<div class="si-w-head">' +
+        '<span class="si-w-title">阅读列宽度</span>' +
+        '<span class="si-w-readout mono" id="si-w-readout">800px</span>' +
+      '</div>' +
+      '<div class="si-w-seg" role="group" aria-label="预设宽度">' +
+        '<button type="button" class="si-w-preset" data-preset="700">紧凑</button>' +
+        '<button type="button" class="si-w-preset" data-preset="800">标准</button>' +
+        '<button type="button" class="si-w-preset" data-preset="1040">宽屏</button>' +
+        '<button type="button" class="si-w-preset" data-preset="full">铺满</button>' +
+      '</div>' +
+      '<div class="si-w-slider-wrap">' +
+        '<div class="si-w-slider-meta">' +
+          '<span>微调</span>' +
+          '<button type="button" class="si-w-reset" id="si-w-reset">恢复默认</button>' +
+        '</div>' +
+        '<input type="range" class="si-w-slider" id="si-w-slider" min="' + MIN_COL_W + '" max="' + MAX_SLIDER_COL_W + '" step="20" value="' + DEFAULT_COL_W + '" aria-label="阅读列像素宽度">' +
+      '</div>' +
+      '<div class="si-w-narrow-hint hidden" id="si-w-narrow-hint"></div>';
+    document.body.appendChild(widthPopEl);
+    widthReadoutEl = widthPopEl.querySelector("#si-w-readout");
+    widthSliderEl = widthPopEl.querySelector("#si-w-slider");
 
     // 3. 实时尺寸指示 HUD
     hudEl = document.createElement("div");
@@ -316,6 +335,8 @@
     popEl.innerHTML =
       '<div class="si-pop-resizer-l" title="向左拖动拉伸浮窗宽度（≥580px 自动双列并排）"></div>' +
       '<div class="si-pop-resizer-b" title="向下拖动调整浮窗高度"></div>' +
+      '<div class="pop-edge pop-edge-corner-bl" title="拖动左下角调整大小（双击恢复默认）"></div>' +
+      '<div class="pop-edge pop-edge-corner-br" title="拖动右下角调整大小（双击恢复默认）"></div>' +
       '<header class="si-head">' +
         '<div class="si-head-l">' +
           '<div class="si-seg" role="tablist" aria-label="监控视图">' +
@@ -379,9 +400,34 @@
     evoMountEl = popEl.querySelector("#si-mount-evo");
 
     // 5. 事件绑定
-    widthBtnEl.addEventListener("click", cycleColWidth);
-    intentPillEl.addEventListener("click", function () { toggleFromPill("intent"); });
-    evoPillEl.addEventListener("click", function () { toggleFromPill("evo"); });
+    widthBtnEl.addEventListener("click", function (e) {
+      e.stopPropagation();
+      setWidthPopOpen(!widthPopOpen);
+    });
+    widthPopEl.querySelectorAll(".si-w-preset").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var preset = btn.getAttribute("data-preset");
+        setColWidthValue(preset === "full" ? "full" : Number(preset), true);
+      });
+    });
+    widthSliderEl.addEventListener("input", function () {
+      var v = Number(widthSliderEl.value);
+      setColWidthValue(v >= MAX_SLIDER_COL_W ? "full" : v, false);
+    });
+    widthSliderEl.addEventListener("change", function () {
+      saveColWidth();
+    });
+    widthPopEl.querySelector("#si-w-reset").addEventListener("click", function () {
+      setColWidthValue(DEFAULT_COL_W, true);
+    });
+    intentPillEl.addEventListener("click", function () {
+      if (widthPopOpen) setWidthPopOpen(false);
+      toggleFromPill("intent");
+    });
+    evoPillEl.addEventListener("click", function () {
+      if (widthPopOpen) setWidthPopOpen(false);
+      toggleFromPill("evo");
+    });
     popEl.querySelector(".si-close").addEventListener("click", function () { setOpen(false); });
 
     popEl.querySelector(".si-pin-btn").addEventListener("click", function () {
@@ -470,6 +516,50 @@
       window.addEventListener("pointerup", onUp);
     });
 
+    // 左下角 / 右下角斜向拖拽同时缩放宽高（双击恢复默认）
+    function bindSiCorner(sel, isLeft) {
+      var el = popEl.querySelector(sel);
+      if (!el) return;
+      el.addEventListener("pointerdown", function (e) {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        document.body.classList.add("spane-resizing");
+        var startX = e.clientX, startY = e.clientY;
+        var rect = popEl.getBoundingClientRect();
+        function onMove(ev) {
+          var dx = ev.clientX - startX;
+          var dy = ev.clientY - startY;
+          var nextW = clampPopW(isLeft ? rect.width - dx : rect.width + dx);
+          if (isLeft && state.pinned && state.pos) {
+            state.pos.left = Math.max(10, Math.round(rect.right - nextW));
+          }
+          state.w = nextW;
+          state.h = clampPopH(rect.height + dy);
+          render();
+          showHud("浮窗 " + state.w + " × " + state.h);
+        }
+        function onUp() {
+          document.body.classList.remove("spane-resizing");
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          saveState();
+        }
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+      el.addEventListener("dblclick", function (e) {
+        e.stopPropagation();
+        state.w = DEFAULT_W;
+        state.h = DEFAULT_H;
+        saveState();
+        render();
+        showHud("浮窗已恢复默认尺寸");
+      });
+    }
+    bindSiCorner(".pop-edge-corner-bl", true);
+    bindSiCorner(".pop-edge-corner-br", false);
+
     // 钉住后可拖动顶栏摆放，双击回正
     var headEl = popEl.querySelector(".si-head");
     headEl.addEventListener("pointerdown", function (e) {
@@ -506,6 +596,9 @@
 
     // 未钉住时：点击页面空白自动收起（元素吸管或自进化弹窗开启时不误收）
     document.addEventListener("pointerdown", function (e) {
+      if (widthPopOpen && !e.target.closest("#chat-width-pop") && !e.target.closest("#chat-width-btn")) {
+        setWidthPopOpen(false);
+      }
       if (!state.open || state.pinned) return;
       if (document.body.classList.contains("evo-picking-el")) return;
       if (e.target.closest("#session-inspector") || e.target.closest("#session-inspector-pills")) return;
@@ -513,7 +606,12 @@
       setOpen(false);
     });
     document.addEventListener("keydown", function (e) {
-      if (e.key !== "Escape" || !state.open) return;
+      if (e.key !== "Escape") return;
+      if (widthPopOpen) {
+        setWidthPopOpen(false);
+        return;
+      }
+      if (!state.open) return;
       if (document.body.classList.contains("evo-picking-el")) return;
       var studio = document.getElementById("evo-studio-modal");
       var lightbox = document.getElementById("evo-lightbox");
@@ -523,12 +621,12 @@
 
     if (typeof ResizeObserver !== "undefined") {
       new ResizeObserver(function () {
-        positionColHandles();
+        if (widthPopOpen) positionWidthPop();
         if (state.open) positionPopover();
       }).observe(main);
     }
     window.addEventListener("resize", function () {
-      positionColHandles();
+      if (widthPopOpen) positionWidthPop();
       if (state.open) positionPopover();
     });
 

@@ -4738,3 +4738,309 @@ html[data-wco="1"]:not([data-mode="mobile"]) .exp-header a {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
+
+/* ---------- 顶栏与浮窗系统精修（Git / 附件 / 宽度 / 四角拖拽缩放） ---------- */
+/* 1. 顶栏：仅在悬停标题行时显示「会话 ID」复制按钮，避免常态隐身白占 47px 挤扁标题 */
+.top-bar .copy-session-id { display: none; }
+.top-bar .conversation-title-row:hover .copy-session-id:not(:disabled),
+.top-bar .copy-session-id:focus-visible:not(:disabled) { display: inline-flex; align-items: center; }
+
+.top-bar .git-chip.is-active {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line-2));
+  background: color-mix(in srgb, var(--panel-c) 90%, var(--accent) 10%);
+  color: var(--fg);
+}
+
+/* 2. 浮窗通用：100% 不透明底色 + 四角斜向拖拽角标（左下角 + 右下角 + 左右下边） */
+.git-pop, .attach-pop, .todo-pop, .git-branch-pop {
+  background: var(--panel-c) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+}
+.pop-edge-wr {
+  position: absolute; top: 0; right: -2px; bottom: 14px; width: 6px;
+  cursor: ew-resize; z-index: 6;
+}
+.pop-edge-corner-bl {
+  position: absolute; left: 0; bottom: 0; width: 16px; height: 16px;
+  cursor: nesw-resize; z-index: 8;
+}
+.pop-edge-corner-br {
+  position: absolute; right: 0; bottom: 0; width: 18px; height: 18px;
+  cursor: nwse-resize; z-index: 8;
+}
+.pop-edge-corner-br::after {
+  content: "";
+  position: absolute; right: 4px; bottom: 4px; width: 9px; height: 9px;
+  background:
+    linear-gradient(135deg, transparent 42%, var(--fg-4) 42%, var(--fg-4) 52%, transparent 52%),
+    linear-gradient(135deg, transparent 68%, var(--fg-4) 68%, var(--fg-4) 78%, transparent 78%);
+  opacity: 0.45;
+  pointer-events: none;
+  transition: opacity var(--dur-fast);
+}
+.pop-edge-corner-br:hover::after { opacity: 0.9; }
+
+/* 3. Git 浮窗精修：列表主次清晰、详情页单滚吸顶、空态紧凑 */
+.git-pop {
+  width: 540px;
+  height: min(72vh, 620px);
+}
+.git-pop.is-empty {
+  height: auto !important;
+  min-height: 0;
+}
+.git-pop.is-empty .git-filter,
+.git-pop.is-empty .git-foot,
+.git-pop.is-detail .git-filter {
+  display: none !important;
+}
+.git-pop .git-head {
+  height: 44px;
+  padding: 0 12px 0 14px;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+.git-pop .git-head b {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: var(--fs-13); font-weight: 600; color: var(--fg);
+}
+.git-pop .git-head-actions {
+  margin-left: auto;
+  display: inline-flex; align-items: center; gap: 2px;
+}
+.git-pop .git-head-actions .git-x { margin-left: 0; }
+.git-pop .git-branch {
+  height: 24px; padding: 0 8px;
+  background: var(--fill-soft); color: var(--fg-2);
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  font-size: var(--fs-12); font-weight: 500;
+}
+.git-pop .git-branch:hover {
+  background: var(--fill-hover); border-color: var(--line-2); color: var(--fg);
+}
+
+.git-pop .git-filter {
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--canvas);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  flex: 0 0 auto;
+}
+.git-fseg {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  border-radius: var(--r-md);
+  background: var(--fill-soft); border: 1px solid var(--line);
+}
+.git-pop .git-fbtn {
+  height: 24px; padding: 0 10px;
+  border: 0; border-radius: var(--r-sm);
+  background: transparent; color: var(--fg-3);
+  font-size: var(--fs-12); font-weight: 500;
+}
+.git-pop .git-fbtn:hover { color: var(--fg); background: transparent; }
+.git-pop .git-fbtn.active {
+  background: var(--panel-c); color: var(--fg);
+  box-shadow: var(--shadow-sm);
+}
+.git-pop .git-dirty {
+  margin-left: auto;
+  display: none; align-items: center; gap: 5px;
+  height: 24px; padding: 0 9px; border-radius: var(--r-full);
+  background: var(--warning-soft); border: 1px solid var(--warning-line);
+  color: var(--warning-strong); font-size: var(--fs-11); font-weight: 500;
+}
+.git-pop .git-dirty.has-dirty { display: inline-flex; }
+.git-pop .git-dirty.has-dirty::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--warning);
+}
+
+.git-pop .git-body {
+  flex: 1; min-height: 0; overflow-y: auto;
+  padding: 0;
+}
+.git-pop .git-row {
+  display: flex; align-items: center; gap: 10px;
+  width: 100%; text-align: left;
+  padding: 10px 14px; margin: 0;
+  border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
+  background: transparent; cursor: pointer;
+  transition: background var(--dur-fast);
+}
+.git-pop .git-row:last-child { border-bottom: 0; }
+.git-pop .git-row:hover { background: var(--fill-hover); }
+.git-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.git-pop .git-row-subj {
+  margin: 0;
+  font-size: var(--fs-13); font-weight: 500; color: var(--fg);
+  line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.git-pop .git-row-l1 {
+  display: flex; align-items: center; gap: 8px;
+  font-size: var(--fs-11); color: var(--fg-3);
+}
+.git-pop .git-row-hash {
+  display: inline-flex; align-items: center;
+  padding: 1px 6px; border-radius: 5px;
+  background: var(--fill-soft); color: var(--accent);
+  font-size: var(--fs-11); font-weight: 550;
+  transition: background var(--dur-fast);
+}
+.git-pop .git-row-hash:hover { background: var(--accent-soft); }
+.git-pop .git-row-stat { margin-left: 0; font-size: 10.5px; }
+.git-pop .git-row-date { margin-left: auto; color: var(--fg-4); font-variant-numeric: tabular-nums; }
+.git-row-chev {
+  flex: 0 0 auto; color: var(--fg-4); font-size: 15px; line-height: 1;
+  opacity: 0; transform: translateX(-3px);
+  transition: opacity var(--dur-fast), transform var(--dur-fast);
+}
+.git-pop .git-row:hover .git-row-chev { opacity: 1; transform: translateX(0); }
+
+/* 详情页：返回条吸顶，去嵌套滚动，Diff 横向滚动不折词 */
+.git-pop .git-detail-head {
+  position: sticky; top: 0; z-index: 5;
+  padding: 9px 14px; margin: 0;
+  background: var(--canvas); border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; gap: 10px;
+}
+.git-pop .git-back {
+  height: 26px; padding: 0 9px;
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--panel-c); color: var(--fg-2);
+  font-size: var(--fs-12); font-weight: 500; cursor: pointer;
+}
+.git-pop .git-back:hover { background: var(--fill-hover); color: var(--fg); border-color: var(--line-2); }
+.git-detail-subj {
+  padding: 12px 14px 4px;
+  font-size: var(--fs-13); font-weight: 600; color: var(--fg); line-height: 1.5;
+}
+.git-pop .git-detail-body {
+  margin: 4px 14px 10px; padding: 8px 10px;
+  border-radius: var(--r-md); background: var(--fill-soft);
+  font-size: var(--fs-12); color: var(--fg-2); line-height: 1.6;
+}
+.git-pop .git-file {
+  margin: 10px 14px 12px;
+  border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden;
+  background: var(--panel-c);
+}
+.git-pop .git-file-head {
+  margin: 0; padding: 7px 10px;
+  border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
+  background: var(--fill-soft); font-size: var(--fs-12);
+}
+.git-pop .git-file .diff {
+  max-height: none !important;
+  overflow-y: visible !important;
+  overflow-x: auto;
+  border: 0; border-radius: 0; margin: 0;
+}
+.git-pop .git-file .diff-line { white-space: pre; min-width: max-content; }
+.git-pop .git-file .diff-text { white-space: pre; word-break: normal; overflow-wrap: normal; }
+.git-pop .git-hunk-head {
+  margin: 0; padding: 3px 10px; border: 0; border-radius: 0;
+  border-bottom: 1px solid var(--line); background: var(--canvas);
+  font-size: var(--fs-11); color: var(--fg-3);
+}
+
+.git-pop .git-foot {
+  padding: 7px 22px 7px 14px;
+  background: var(--canvas); border-top: 1px solid var(--line);
+  gap: 12px; flex: 0 0 auto;
+}
+.git-pop .git-foot .git-scope {
+  padding: 0; flex: 1; min-width: 0;
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: var(--fs-11); color: var(--fg-3);
+}
+.git-pop .git-foot .git-id { flex: 0 0 auto; font-size: var(--fs-11); color: var(--fg-4); }
+
+/* 分支切换面板：带搜索框 */
+.git-branch-pop .gbp-head { padding: 6px; border-bottom: 1px solid var(--line); }
+.gbp-search {
+  width: 100%; height: 28px; padding: 0 8px;
+  font-size: var(--fs-12); color: var(--fg);
+  background: var(--fill-soft); border: 1px solid var(--line); border-radius: var(--r-sm);
+}
+.gbp-search:focus { border-color: var(--accent); background: var(--panel-c); }
+
+/* 4. 附件浮窗精修：关闭钮严格右对齐 + 空态自动收起左侧空栏 */
+.attach-pop .attach-head {
+  height: 44px; padding: 0 12px 0 12px;
+  border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; gap: 8px;
+}
+.attach-pop .attach-head .attach-scope,
+.attach-pop .attach-head .attach-scope:empty {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  margin-left: 0;
+}
+.attach-pop .attach-head #attach-close {
+  flex: 0 0 auto;
+  margin-left: 4px;
+}
+.attach-pop.is-empty { height: auto !important; }
+.attach-pop.is-empty .attach-list,
+.attach-pop.is-empty .attach-split,
+.attach-pop.is-empty #attach-list-toggle { display: none !important; }
+.attach-pop.is-empty .attach-view { padding: 28px 20px; text-align: center; }
+
+/* 5. 宽度浮窗窄主区提示 */
+.si-w-narrow-hint {
+  padding: 6px 9px; border-radius: var(--r-sm);
+  background: var(--fill-soft); border: 1px solid var(--line);
+  font-size: var(--fs-11); color: var(--fg-3); line-height: 1.5;
+}
+.si-w-narrow-hint.hidden { display: none; }
+
+/* 6. 顶栏 Git 脏状态小圆点、可点未提交胶囊、分支警告、Diff 行号与缩放 HUD */
+.git-chip-dirty {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--warning); flex: 0 0 auto;
+}
+.git-chip-dirty.hidden { display: none; }
+.git-pop .git-dirty { cursor: pointer; transition: opacity var(--dur-fast); }
+.git-pop .git-dirty:hover { opacity: 0.82; }
+.gbp-dirty-tip {
+  padding: 6px 10px; font-size: var(--fs-11); line-height: 1.4;
+  background: var(--warning-soft); color: var(--warning-strong);
+  border-bottom: 1px solid var(--line);
+}
+.gbp-dirty-tip.hidden { display: none; }
+.git-file-status {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; height: 18px; padding: 0 4px; border-radius: 4px;
+  background: var(--accent-soft); color: var(--accent);
+  font-size: 10px; font-weight: 650; flex: 0 0 auto;
+}
+.git-working-toggle {
+  width: 100%; text-align: left; cursor: pointer;
+  display: flex; align-items: center; gap: 8px;
+}
+.git-working-toggle:hover { background: var(--fill-hover); }
+.git-working-slot.hidden { display: none; }
+.git-pop .diff-ln {
+  display: inline-block; width: 34px; padding: 0 6px 0 2px;
+  text-align: right; color: var(--fg-4);
+  border-right: 1px solid var(--line);
+  user-select: none; flex: 0 0 34px;
+  font-variant-numeric: tabular-nums;
+}
+.pop-resize-hud {
+  position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%) translateY(6px);
+  padding: 4px 12px; border-radius: var(--r-full);
+  background: var(--overlay); color: var(--on-overlay);
+  font-size: var(--fs-11); font-weight: 500;
+  pointer-events: none; z-index: 95;
+  opacity: 0; transition: opacity 140ms ease, transform 140ms ease;
+  box-shadow: var(--shadow-md);
+}
+.pop-resize-hud.show { opacity: 1; transform: translateX(-50%) translateY(0); }

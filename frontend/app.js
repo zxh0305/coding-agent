@@ -5568,6 +5568,13 @@ document.addEventListener("keydown", (e) => {
     const el = $(id);
     if (el && !el.classList.contains("hidden") && !el.classList.contains("hosted")) {
       el.classList.add("hidden");
+      if (pop === "git-pop") {
+        $("git-branch-pop")?.classList.add("hidden");
+        $("git-chip")?.classList.remove("is-active");
+      }
+      if (pop === "attach-pop") {
+        $("attach-chip")?.classList.remove("is-active");
+      }
     }
   }
 });
@@ -5657,6 +5664,13 @@ document.addEventListener("click", (e) => {
     if (!el.classList.contains("hidden") && !el.contains(e.target) && !inner
         && !e.target.closest?.("#" + btn)) {
       el.classList.add("hidden");
+      if (pop === "git-pop") {
+        $("git-branch-pop")?.classList.add("hidden");
+        $("git-chip")?.classList.remove("is-active");
+      }
+      if (pop === "attach-pop") {
+        $("attach-chip")?.classList.remove("is-active");
+      }
       if (pop === "ctx-pop") {
         // 环形徽章点空白关闭 = 解除钉住（否则 hover 移出逻辑以为还钉着）
         ctxPinned = false;
@@ -5721,19 +5735,40 @@ function gitWsName() {
 function gitPickHint() {
   if (!wsCustom) return pendingProjectPath
     ? "项目已选好，发送第一条消息后即可查看提交记录"
-    : "这个任务还没有项目文件夹：点输入框上方的「选择项目」选一个目录，再点这里就能看提交记录";
+    : "这个任务还没有绑定项目文件夹：点输入框下方工具栏的「工作区」选一个目录，再点这里就能看提交记录";
   return "";
 }
 
 // 浮窗在任务尚未创建时打开（工具栏预选了项目还没发消息）：此时没有
 // session_id，后端无从解析工作区，列表注定是空的——直接显示引导。
 function renderGitNoSession() {
+  const pop = $("git-pop");
+  if (pop) {
+    pop.classList.add("is-empty");
+    pop.style.height = "";
+    positionGitPop();
+  }
   $("git-body").innerHTML =
     `<div class="git-empty">${esc(gitPickHint() || "任务还没有创建，发送第一条消息后再查看提交记录")}</div>`;
 }
 
 // 把分支名写进右上角触发按钮。传空串 = 不是仓库/未绑定项目，按钮退回
 // 只显示 "Git"，并去掉 warn 之外的状态。
+let gitDirtyCount = 0;
+function setGitDirtyState(dirty) {
+  gitDirtyCount = Number(dirty) || 0;
+  const dot = $("git-chip-dirty");
+  if (dot) {
+    dot.classList.toggle("hidden", gitDirtyCount <= 0);
+    dot.title = gitDirtyCount > 0 ? `${gitDirtyCount} 处未提交改动` : "";
+  }
+  const dirtyEl = $("git-dirty");
+  if (dirtyEl) {
+    dirtyEl.textContent = gitDirtyCount > 0 ? `${gitDirtyCount} 处未提交改动 ›` : "";
+    dirtyEl.classList.toggle("has-dirty", gitDirtyCount > 0);
+  }
+}
+
 function setGitChipBranch(branch) {
   const el = $("git-chip-branch");
   if (!el) return;
@@ -5758,6 +5793,7 @@ async function refreshGitChip() {
     if (pendingProjectPath) qs.set("workspace", pendingProjectPath);
     if (!qs.toString()) {
       setGitChipBranch("");
+      setGitDirtyState(0);
       $("git-chip").classList.remove("warn");
       return;
     }
@@ -5765,10 +5801,12 @@ async function refreshGitChip() {
       const d = await api("/api/git/summary?" + qs.toString());
       if (!isCurrent()) return;
       setGitChipBranch(d.ok ? d.branch : "");
+      setGitDirtyState(d.ok ? d.dirty : 0);
       $("git-chip").classList.toggle("warn", !d.ok);
     } catch (e) {
       if (!isCurrent()) return;
       setGitChipBranch("");
+      setGitDirtyState(0);
     }
     return;
   }
@@ -5776,19 +5814,31 @@ async function refreshGitChip() {
     const d = await api("/api/git/summary?" + gitQs());
     if (!isCurrent()) return;
     setGitChipBranch(d.ok ? d.branch : "");
+    setGitDirtyState(d.ok ? d.dirty : 0);
     $("git-chip").classList.toggle("warn", !d.ok);
   } catch (e) {
     if (!isCurrent()) return;
     setGitChipBranch("");
+    setGitDirtyState(0);
   }
 }
 
 function toggleGitPop() {
   const pop = $("git-pop");
-  if (!pop.classList.contains("hidden")) { pop.classList.add("hidden"); return; }
+  const chip = $("git-chip");
+  if (!pop.classList.contains("hidden")) {
+    pop.classList.add("hidden");
+    $("git-branch-pop").classList.add("hidden");
+    if (chip) chip.classList.remove("is-active");
+    return;
+  }
+  $("attach-pop")?.classList.add("hidden");
+  $("attach-chip")?.classList.remove("is-active");
+  pop.classList.remove("is-detail", "is-empty");
   restoreGitSize();
-  positionGitPop();
   pop.classList.remove("hidden");
+  positionGitPop();
+  if (chip) chip.classList.add("is-active");
   gitWho = "all";
   syncGitFilter();
   gitOffset = 0;
@@ -5796,16 +5846,33 @@ function toggleGitPop() {
   loadGitList(true);
 }
 
-// 浮窗贴在触发按钮下方；右侧留 16px 边距，避免贴边
+// 通用顶栏浮窗智能锚定：紧贴触发按钮正下方，严格限定在主区范围内（不压左侧边栏、不压顶栏底线）
+function positionAnchoredPop(pop, btn, defaultW) {
+  if (!pop || !btn) return;
+  if (pop.classList.contains("hosted")) return;
+  const rect = btn.getBoundingClientRect();
+  const mainEl = document.querySelector("main.main");
+  const minLeft = mainEl ? Math.max(12, Math.round(mainEl.getBoundingClientRect().left) + 12) : 12;
+  const maxW = Math.max(320, innerWidth - minLeft - 16);
+  const curW = parseInt(pop.style.width, 10) || defaultW;
+  const w = Math.min(curW, maxW);
+  pop.style.width = w + "px";
+  let left = Math.round(rect.left + rect.width / 2 - w / 2);
+  left = Math.max(minLeft, Math.min(innerWidth - w - 16, left));
+  pop.style.left = left + "px";
+  pop.style.top = Math.round(rect.bottom + 8) + "px";
+}
+
 function positionGitPop() {
   const pop = $("git-pop"), btn = $("git-chip");
   if (!pop || !btn) return;
-  if (pop.classList.contains("hosted")) return;   // 已收编进侧栏：不做按钮锚定
-  const rect = btn.getBoundingClientRect();
-  const w = Math.min(720, innerWidth - 32);
-  pop.style.width = w + "px";
-  pop.style.left = Math.max(16, Math.min(rect.right - w, innerWidth - w - 16)) + "px";
-  pop.style.top = (rect.bottom + 8) + "px";
+  const savedW = parseInt(localStorage.getItem(GIT_W_KEY) || "", 10);
+  const fallbackW = pop.classList.contains("is-empty") ? 400
+    : pop.classList.contains("is-detail") ? 660 : 540;
+  const targetW = (!pop.classList.contains("is-empty") && Number.isFinite(savedW))
+    ? clampGitW(savedW) : fallbackW;
+  pop.style.width = targetW + "px";
+  positionAnchoredPop(pop, btn, targetW);
 }
 
 function syncGitFilter() {
@@ -5833,30 +5900,38 @@ async function loadGitList(reset = false) {
 }
 
 function renderGitList(data, reset) {
+  const pop = $("git-pop");
   const body = $("git-body");
   const branchBtn = $("git-branch");
+  const wasDetail = pop ? pop.classList.contains("is-detail") : false;
+  if (pop) pop.classList.remove("is-detail");
+  if (wasDetail) positionGitPop();
   branchBtn.textContent = (data.branch || "") + " ▾";
   branchBtn.classList.toggle("hidden", !data.ok || !data.branch);
   $("git-chip").classList.toggle("warn", !data.ok);
-  // 头部标出这份列表读的是哪个项目文件夹：多个任务各绑不同项目时，
-  // 只靠分支名分不清是哪个仓库（都在 main 上时尤其明显）。
   const scope = $("git-scope");
   const wsPath = $("ws-pick") ? $("ws-pick").title : "";
   scope.innerHTML = data.ok && wsPath ? icoText("folder", wsPath) : "";
   scope.title = data.ok ? wsPath : "";
   setGitChipBranch(data.ok ? data.branch : "");
-  // 底部身份行：告诉用户"我"是按哪个 git 身份判定的
   const id = data.identity || {};
-  $("git-identity").textContent = id.email ? `本机身份：${id.name || id.email}` : "";
-  $("git-dirty").textContent = data.dirty ? `${data.dirty} 处未提交改动` : "";
+  $("git-identity").textContent = id.email ? `身份：${id.name || id.email}` : "";
+  setGitDirtyState(data.dirty);
 
   if (!data.ok) {
-    // not_repo / no_workspace：都是正常状态，给引导文案而非报错。
-    // 未绑定项目时后端只回一句"还没有绑定项目文件夹"，用户看不出下一步该
-    // 干什么——这里换成可操作提示（选目录 / 先把首条消息发出去）。
+    if (pop) {
+      pop.classList.add("is-empty");
+      pop.style.height = "";
+      positionGitPop();
+    }
     const hint = data.reason === "no_workspace" ? gitPickHint() : "";
     body.innerHTML = `<div class="git-empty">${esc(hint || data.error || "无法读取 Git 信息")}</div>`;
     return;
+  }
+  if (pop) {
+    const wasEmpty = pop.classList.contains("is-empty");
+    pop.classList.remove("is-empty");
+    if (wasEmpty) { restoreGitSize(); positionGitPop(); }
   }
   const commits = data.commits || [];
   if (reset) body.innerHTML = "";
@@ -5867,15 +5942,12 @@ function renderGitList(data, reset) {
     body.innerHTML = `<div class="git-empty">${tip}</div>`;
     return;
   }
-  // 追加前先摘掉上一页遗留的"加载更多"：否则每次翻页都会再挂一个，
-  // 按钮越堆越多（旧按钮还指向过期的 offset）
   const oldMore = body.querySelector(".git-more");
   if (oldMore) oldMore.remove();
   const frag = document.createDocumentFragment();
   for (const c of commits) frag.appendChild(gitRow(c));
   body.appendChild(frag);
   gitOffset += commits.length;
-  // 本页取满一页才可能还有下一页（取不满说明已到尾部）
   if (commits.length >= GIT_PAGE) {
     const more = document.createElement("button");
     more.className = "git-more";
@@ -5888,47 +5960,70 @@ function renderGitList(data, reset) {
 function gitRow(c) {
   const row = document.createElement("button");
   row.className = "git-row";
-  const l1 = document.createElement("div");
-  l1.className = "git-row-l1";
+  row.type = "button";
+
+  const main = document.createElement("div");
+  main.className = "git-row-main";
+
+  // 第一行（主信息）：提交说明，一眼扫完
+  const subj = document.createElement("div");
+  subj.className = "git-row-subj";
+  subj.textContent = c.subject || "(无提交信息)";
+
+  // 第二行（元信息）：可复制短 Hash 徽章 · 作者 · 我 · +N -M · 相对时间
+  const meta = document.createElement("div");
+  meta.className = "git-row-l1";
   const hash = document.createElement("span");
   hash.className = "git-row-hash";
   hash.textContent = c.short;
+  hash.title = "点击复制短 Hash";
+  hash.onclick = (e) => {
+    e.stopPropagation();
+    navigator.clipboard?.writeText(c.short || c.hash || "").catch(() => {});
+    const orig = hash.textContent;
+    hash.textContent = "已复制";
+    setTimeout(() => { hash.textContent = orig; }, 900);
+  };
   const author = document.createElement("span");
   author.className = "git-row-author";
   author.textContent = c.author;
-  const date = document.createElement("span");
-  date.className = "git-row-date";
-  date.textContent = gitTimeAgo(c.date);
-  l1.append(hash, author);
+  meta.append(hash, author);
   if (c.mine) {
     const mine = document.createElement("span");
     mine.className = "git-mine";
     mine.textContent = "我";
-    l1.appendChild(mine);
+    meta.appendChild(mine);
   }
-  l1.appendChild(date);
-
-  const subj = document.createElement("div");
-  subj.className = "git-row-subj";
-  subj.textContent = c.subject || "(无提交信息)";
-  // 增删行数：贴在同一行右侧（小字、红绿）
   if (c.added || c.removed) {
     const stat = document.createElement("span");
     stat.className = "git-row-stat";
     stat.innerHTML = `<span class="add">+${c.added}</span> <span class="del">−${c.removed}</span>`;
-    subj.appendChild(stat);
+    meta.appendChild(stat);
   }
-  row.append(l1, subj);
-  // stopPropagation：阻止冒泡到 document 的"点浮层外关闭"处理器。
-  // 行内是 <span>，点它们时 e.target 是 span 而非按钮本身——虽然
-  // closest()/contains() 理论上能兜住，但显式停掉冒泡最稳妥：
-  // 详情视图就在同一个浮窗里切换，绝不该因为一次点击把浮窗关掉。
+  const date = document.createElement("span");
+  date.className = "git-row-date";
+  date.textContent = gitTimeAgo(c.date);
+  meta.appendChild(date);
+
+  main.append(subj, meta);
+
+  const chev = document.createElement("span");
+  chev.className = "git-row-chev";
+  chev.setAttribute("aria-hidden", "true");
+  chev.textContent = "›";
+
+  row.append(main, chev);
   row.onclick = (e) => { e.stopPropagation(); openGitDetail(c.hash); };
   return row;
 }
 
 async function openGitDetail(hash) {
+  const pop = $("git-pop");
   const body = $("git-body");
+  if (pop) {
+    pop.classList.add("is-detail");
+    positionGitPop();
+  }
   body.innerHTML = '<div class="git-loading">加载提交详情…</div>';
   let data;
   try {
@@ -5939,6 +6034,12 @@ async function openGitDetail(hash) {
   }
   body.innerHTML = "";
   body.appendChild(gitDetailHead(data));
+  if (data.subject) {
+    const title = document.createElement("div");
+    title.className = "git-detail-subj";
+    title.textContent = data.subject;
+    body.appendChild(title);
+  }
   if (data.body) {
     const b = document.createElement("div");
     b.className = "git-detail-body";
@@ -5976,19 +6077,24 @@ function gitDetailHead(data) {
   return head;
 }
 
-// 单个文件的 diff 块：复用执行过程里那套 .diff / .diff-line 样式，
-// 保证"写入卡"和"提交详情"两处的红绿观感一致。
+// 单个文件的 diff 块：复用 .diff / .diff-line 样式，并从 hunk 头解析旧/新行号
 function gitFileBlock(f) {
   const box = document.createElement("div");
   box.className = "git-file";
   const head = document.createElement("div");
   head.className = "git-file-head";
+  if (f.status) {
+    const badge = document.createElement("span");
+    badge.className = "git-file-status";
+    badge.textContent = f.status === "??" ? "U" : f.status.trim()[0] || "M";
+    head.appendChild(badge);
+  }
   const p = document.createElement("span");
   p.className = "path";
   p.textContent = f.path;
   const st = document.createElement("span");
   st.className = "stat";
-  st.innerHTML = `<span class="add">+${f.added}</span> <span class="del">−${f.removed}</span>`;
+  st.innerHTML = `<span class="add">+${f.added || 0}</span> <span class="del">−${f.removed || 0}</span>`;
   head.append(p, st);
   box.appendChild(head);
 
@@ -5999,16 +6105,28 @@ function gitFileBlock(f) {
     hh.className = "git-hunk-head";
     hh.textContent = h.header;
     diff.appendChild(hh);
+    const m = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(h.header || "");
+    let oldLn = m ? parseInt(m[1], 10) : null;
+    let newLn = m ? parseInt(m[2], 10) : null;
     for (const ln of h.lines || []) {
       const row = document.createElement("div");
       row.className = "diff-line " + ln.t;
+      const oSpan = document.createElement("span");
+      oSpan.className = "diff-ln";
+      const nSpan = document.createElement("span");
+      nSpan.className = "diff-ln";
+      if (oldLn !== null && newLn !== null) {
+        if (ln.t === "del") { oSpan.textContent = String(oldLn++); }
+        else if (ln.t === "add") { nSpan.textContent = String(newLn++); }
+        else { oSpan.textContent = String(oldLn++); nSpan.textContent = String(newLn++); }
+      }
       const mark = document.createElement("span");
       mark.className = "diff-sign";
       mark.textContent = ln.t === "add" ? "+" : ln.t === "del" ? "−" : " ";
       const txt = document.createElement("span");
       txt.className = "diff-text";
       txt.textContent = ln.text || " ";
-      row.append(mark, txt);
+      row.append(oSpan, nSpan, mark, txt);
       diff.appendChild(row);
     }
   }
@@ -6020,6 +6138,112 @@ function gitFileBlock(f) {
   }
   box.appendChild(diff);
   return box;
+}
+
+// 解析 unified diff 文本为 hunk 数组（供工作区未提交改动查看器复用 gitFileBlock）
+function parseUnifiedDiff(diffText) {
+  const hunks = [];
+  let cur = null;
+  for (const raw of String(diffText || "").split("\n")) {
+    if (raw.startsWith("@@ ")) {
+      cur = { header: raw, lines: [] };
+      hunks.push(cur);
+    } else if (cur) {
+      if (raw.startsWith("+") && !raw.startsWith("+++")) cur.lines.push({ t: "add", text: raw.slice(1) });
+      else if (raw.startsWith("-") && !raw.startsWith("---")) cur.lines.push({ t: "del", text: raw.slice(1) });
+      else if (raw.startsWith(" ")) cur.lines.push({ t: "ctx", text: raw.slice(1) });
+    }
+  }
+  return hunks;
+}
+
+// 点击「N 处未提交改动」：切到工作区未提交变更详情视图（复用 /api/git/working + /api/git/file_diff）
+async function openGitWorking() {
+  const pop = $("git-pop");
+  const body = $("git-body");
+  if (!pop || !body) return;
+  pop.classList.add("is-detail");
+  positionGitPop();
+  body.innerHTML = '<div class="git-loading">加载未提交改动…</div>';
+  let data;
+  try {
+    data = await api("/api/git/working?" + gitQs());
+  } catch (e) {
+    body.innerHTML = `<div class="git-empty">加载失败：${esc(e.message)}</div>`;
+    return;
+  }
+  body.innerHTML = "";
+  const files = (data && data.files) || [];
+  const totalAdd = files.reduce((s, f) => s + (f.added || 0), 0);
+  const totalDel = files.reduce((s, f) => s + (f.removed || 0), 0);
+
+  const head = document.createElement("div");
+  head.className = "git-detail-head";
+  const back = document.createElement("button");
+  back.className = "git-back";
+  back.type = "button";
+  back.textContent = "← 返回";
+  back.onclick = (e) => { e.stopPropagation(); gitOffset = 0; loadGitList(true); };
+  const meta = document.createElement("span");
+  meta.className = "git-detail-meta";
+  meta.textContent = `工作区未提交改动 · ${files.length} 个文件`;
+  const stat = document.createElement("span");
+  stat.className = "git-row-stat";
+  stat.style.marginLeft = "auto";
+  if (totalAdd || totalDel) stat.innerHTML = `<span class="add">+${totalAdd}</span> <span class="del">−${totalDel}</span>`;
+  head.append(back, meta, stat);
+  body.appendChild(head);
+
+  if (!files.length) {
+    body.innerHTML += '<div class="git-empty">工作区干净，没有未提交改动</div>';
+    return;
+  }
+
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const card = document.createElement("div");
+    card.className = "git-file";
+    const fh = document.createElement("button");
+    fh.type = "button";
+    fh.className = "git-file-head git-working-toggle";
+    const stTag = f.status === "??" ? "U" : (f.status || "M").trim()[0] || "M";
+    fh.innerHTML = `<span class="git-file-status">${esc(stTag)}</span><span class="path">${esc(f.path)}</span><span class="stat"><span class="add">+${f.added || 0}</span> <span class="del">−${f.removed || 0}</span></span>`;
+    const slot = document.createElement("div");
+    slot.className = "git-working-slot";
+    let loaded = false;
+    async function toggleFileDiff(e) {
+      if (e) e.stopPropagation();
+      if (loaded) {
+        slot.classList.toggle("hidden");
+        return;
+      }
+      loaded = true;
+      slot.innerHTML = '<div class="git-loading">加载差异…</div>';
+      try {
+        const res = await api("/api/git/file_diff?" + gitQs({ path: f.path }));
+        if (res.binary) {
+          slot.innerHTML = '<div class="git-more-note">（二进制文件，无法展示文本差异）</div>';
+          return;
+        }
+        const hunks = parseUnifiedDiff(res.diff);
+        if (!hunks.length) {
+          slot.innerHTML = '<div class="git-more-note">（无行级文本差异）</div>';
+          return;
+        }
+        const rendered = gitFileBlock({ path: f.path, added: f.added, removed: f.removed, hunks, truncated: res.truncated });
+        slot.innerHTML = "";
+        slot.appendChild(rendered.querySelector(".diff"));
+      } catch (err) {
+        loaded = false;
+        slot.innerHTML = `<div class="git-more-note">加载失败：${esc(err.message)}</div>`;
+      }
+    }
+    fh.onclick = toggleFileDiff;
+    card.append(fh, slot);
+    body.appendChild(card);
+    if (i === 0) toggleFileDiff(); // 默认展开第一个文件，所见即所得
+  }
+  body.scrollTop = 0;
 }
 
 // 提交时间的相对表达：今天显示时刻，昨天/更早显示天数（git 给的是 ISO 串）
@@ -6045,7 +6269,21 @@ function esc(s) {
 
 // 触发按钮与筛选按钮的事件绑定
 $("git-chip").addEventListener("click", toggleGitPop);
-$("git-close").addEventListener("click", () => $("git-pop").classList.add("hidden"));
+$("git-close").addEventListener("click", () => {
+  $("git-pop").classList.add("hidden");
+  $("git-branch-pop").classList.add("hidden");
+  $("git-chip")?.classList.remove("is-active");
+});
+$("git-refresh")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (!currentSession) { renderGitNoSession(); return; }
+  gitOffset = 0;
+  loadGitList(true);
+});
+$("git-dirty")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (gitDirtyCount > 0) openGitWorking();
+});
 for (const b of document.querySelectorAll(".git-fbtn")) {
   b.addEventListener("click", () => {
     gitWho = b.dataset.who;
@@ -6056,7 +6294,25 @@ for (const b of document.querySelectorAll(".git-fbtn")) {
 }
 window.addEventListener("resize", () => {
   if (!$("git-pop").classList.contains("hidden")) positionGitPop();
+  if (!$("attach-pop").classList.contains("hidden")) positionAttachPop();
+  if (!$("todo-pop").classList.contains("hidden")) positionTodoPop();
 });
+
+let _cachedBranches = [];
+function renderFilteredBranches(q) {
+  const list = $("git-branch-list");
+  if (!list) return;
+  const kw = (q || "").trim().toLowerCase();
+  const items = kw ? _cachedBranches.filter(b => b.name.toLowerCase().includes(kw)) : _cachedBranches;
+  list.innerHTML = "";
+  if (!items.length) {
+    list.innerHTML = '<div class="git-empty">无匹配分支</div>';
+    return;
+  }
+  for (const b of items) list.appendChild(branchItem(b));
+}
+$("git-branch-search")?.addEventListener("input", (e) => renderFilteredBranches(e.target.value));
+$("git-branch-search")?.addEventListener("click", (e) => e.stopPropagation());
 
 // ---------- 分支切换 ----------
 // 点浮窗头部的分支名弹出小面板；选中即调 /api/git/checkout 真实切分支。
@@ -6068,6 +6324,13 @@ function toggleBranchPop() {
   if (!pop.classList.contains("hidden")) { pop.classList.add("hidden"); return; }
   positionBranchPop();
   pop.classList.remove("hidden");
+  const tip = $("git-branch-dirty-tip");
+  if (tip) {
+    tip.classList.toggle("hidden", gitDirtyCount <= 0);
+    if (gitDirtyCount > 0) tip.textContent = `⚠ 当前有 ${gitDirtyCount} 处未提交改动，切分支可能冲突`;
+  }
+  const inp = $("git-branch-search");
+  if (inp) { inp.value = ""; setTimeout(() => inp.focus(), 0); }
   loadBranches();
 }
 
@@ -6083,12 +6346,13 @@ async function loadBranches() {
   list.innerHTML = '<div class="git-loading">加载中…</div>';
   try {
     const data = await api("/api/git/branches?" + gitQs());
-    list.innerHTML = "";
     if (!data.ok) {
+      _cachedBranches = [];
       list.innerHTML = `<div class="git-empty">${esc(data.error || "无法读取分支")}</div>`;
       return;
     }
-    for (const b of data.branches || []) list.appendChild(branchItem(b));
+    _cachedBranches = data.branches || [];
+    renderFilteredBranches($("git-branch-search")?.value || "");
   } catch (e) {
     list.innerHTML = `<div class="git-empty">加载失败：${esc(e.message)}</div>`;
   }
@@ -6190,9 +6454,10 @@ function boot() {  // 登录成功（或刷新后 token 仍有效）后的页面
   initSidebar();            // 侧栏收起/展开 + 收起后左缘悬浮唤出
   restoreSidebarWidth();    // 恢复上次的侧栏宽度
   bindSideResizer();        // 侧栏右缘的拖拽条
-  bindAttachResizer();      // 附件浮窗左下角的拖拽把手
+  bindAttachResizer();      // 附件浮窗四角拖拽缩放
   bindAttachListControls(); // 附件浮窗：列表宽度拖拽 + 列表收起/展开
-  bindGitResizer();         // Git 浮窗左下角的拖拽把手
+  bindGitResizer();         // Git 浮窗四角拖拽缩放
+  bindTodoResizer();        // 任务清单浮窗四角拖拽缩放
   if (window.ExperimentsUI) window.ExperimentsUI.route();
 }
 
@@ -6609,16 +6874,15 @@ function bindAttachListControls() {
 }
 
 // ---------- Git 浮窗大小拖拽 ----------
-// 与附件浮窗同款左下角把手：宽高持久化，未拖过时用 CSS 默认尺寸。
 const GIT_W_KEY = "gitPopW", GIT_H_KEY = "gitPopH";
-const GIT_W_MIN = 480, GIT_H_MIN = 320;
+const GIT_W_MIN = 420, GIT_H_MIN = 280;
 
 function clampGitW(w) { return Math.max(GIT_W_MIN, Math.min(innerWidth - 32, w)); }
 function clampGitH(h) { return Math.max(GIT_H_MIN, Math.min(innerHeight - 80, h)); }
 
-// 打开时若保存过尺寸则恢复；positionGitPop 只设 left/top，不覆盖宽度之外的高度
 function restoreGitSize() {
   const pop = $("git-pop");
+  if (!pop || pop.classList.contains("is-empty")) return;
   const w = parseInt(localStorage.getItem(GIT_W_KEY) || "", 10);
   const h = parseInt(localStorage.getItem(GIT_H_KEY) || "", 10);
   if (Number.isFinite(w)) pop.style.width = clampGitW(w) + "px";
@@ -6633,6 +6897,34 @@ function bindGitResizer() {
     onEnd: (w, h) => {
       localStorage.setItem(GIT_W_KEY, String(w));
       localStorage.setItem(GIT_H_KEY, String(h));
+    },
+    onReset: () => {
+      localStorage.removeItem(GIT_W_KEY);
+      localStorage.removeItem(GIT_H_KEY);
+      pop.style.height = "";
+      positionGitPop();
+    },
+  });
+}
+
+const TODO_W_KEY = "todoPopW", TODO_H_KEY = "todoPopH";
+function clampTodoW(w) { return Math.max(300, Math.min(innerWidth - 32, w)); }
+function clampTodoH(h) { return Math.max(200, Math.min(innerHeight - 80, h)); }
+function bindTodoResizer() {
+  const pop = $("todo-pop");
+  if (!pop) return;
+  bindEdgeResize(pop, {
+    clampW: clampTodoW, clampH: clampTodoH,
+    onEnd: (w, h) => {
+      localStorage.setItem(TODO_W_KEY, String(w));
+      localStorage.setItem(TODO_H_KEY, String(h));
+    },
+    onReset: () => {
+      localStorage.removeItem(TODO_W_KEY);
+      localStorage.removeItem(TODO_H_KEY);
+      pop.style.width = "";
+      pop.style.height = "";
+      positionTodoPop();
     },
   });
 }
@@ -6653,18 +6945,24 @@ function resetAttachPop() {
 
 function toggleAttachPop() {
   const pop = $("attach-pop");
+  const chip = $("attach-chip");
   if (!pop) return;
-  if (!pop.classList.contains("hidden")) { pop.classList.add("hidden"); return; }
-  $("git-pop").classList.add("hidden");  // 与 git 浮窗互斥，不叠层
-  positionAttachPop();
+  if (!pop.classList.contains("hidden")) {
+    pop.classList.add("hidden");
+    if (chip) chip.classList.remove("is-active");
+    return;
+  }
+  $("git-pop")?.classList.add("hidden");
+  $("git-branch-pop")?.classList.add("hidden");
+  $("git-chip")?.classList.remove("is-active");
   pop.classList.remove("hidden");
   renderAttachList();
+  positionAttachPop();
+  if (chip) chip.classList.add("is-active");
 }
 
-// 贴在触发按钮下方；右侧留 16px 边距，避免贴边（与 positionGitPop 同套路）。
-// 用户拖过大小后（localStorage 有记录）沿用保存的宽高，且保持水平锚点不跳动。
 const ATTACH_W_KEY = "attachPopW", ATTACH_H_KEY = "attachPopH";
-const ATTACH_W_MIN = 480, ATTACH_H_MIN = 320;
+const ATTACH_W_MIN = 380, ATTACH_H_MIN = 260;
 
 function clampAttachW(w) { return Math.max(ATTACH_W_MIN, Math.min(innerWidth - 32, w)); }
 function clampAttachH(h) { return Math.max(ATTACH_H_MIN, Math.min(innerHeight - 80, h)); }
@@ -6673,53 +6971,90 @@ function positionAttachPop() {
   const pop = $("attach-pop"), btn = $("attach-chip");
   if (!pop || !btn) return;
   if (pop.classList.contains("hosted")) return;
-  const rect = btn.getBoundingClientRect();
+  const isEmpty = pop.classList.contains("is-empty");
   const savedW = parseInt(localStorage.getItem(ATTACH_W_KEY) || "", 10);
   const savedH = parseInt(localStorage.getItem(ATTACH_H_KEY) || "", 10);
-  const w = Number.isFinite(savedW) ? clampAttachW(savedW) : Math.min(760, innerWidth - 32);
-  const h = Number.isFinite(savedH) ? clampAttachH(savedH) : null;
+  const w = isEmpty ? 380 : (Number.isFinite(savedW) ? clampAttachW(savedW) : Math.min(620, innerWidth - 32));
   pop.style.width = w + "px";
-  if (h) pop.style.height = h + "px";
-  // 锚点：优先按触发按钮左缘对齐；拖宽后若右边距不够则往左收
-  pop.style.left = Math.max(16, Math.min(rect.left, innerWidth - w - 16)) + "px";
-  pop.style.top = (rect.bottom + 8) + "px";
+  if (isEmpty) pop.style.height = "";
+  else if (Number.isFinite(savedH)) pop.style.height = clampAttachH(savedH) + "px";
+  positionAnchoredPop(pop, btn, w);
 }
 
-// 隐形边缘拖拽（所有浮窗通用）：浮窗的【左缘】与【下缘】各是一条 6px 的
-// 透明热区（不画任何把手标志），鼠标靠上去变对应方向的 resize 光标。
-// 左缘左右拖 = 变宽（右缘钉住）；下缘上下拖 = 变高（顶缘钉住）；左下角
-// 两方向同时生效。松开时把最终尺寸交给 onEnd 持久化。
+let _popResizeHud = null;
+let _popResizeHudTimer = null;
+function showPopResizeHud(text) {
+  if (!_popResizeHud) {
+    _popResizeHud = document.createElement("div");
+    _popResizeHud.className = "pop-resize-hud mono";
+    document.body.appendChild(_popResizeHud);
+  }
+  _popResizeHud.textContent = text;
+  _popResizeHud.classList.add("show");
+  clearTimeout(_popResizeHudTimer);
+  _popResizeHudTimer = setTimeout(() => _popResizeHud.classList.remove("show"), 750);
+}
+
+// 通用四角 + 边缘拖拽缩放（支持左下角 + 右下角斜向拉伸，带视觉角标 + 实时尺寸 HUD，双击角标恢复默认尺寸）
 function bindEdgeResize(pop, opts) {
-  const { clampW, clampH, onEnd } = opts;
-  const EDGE = 6;  // 热区厚度
-  // 左下角斜向热区：独立元素盖在两条边热区之上（同为角部，避免被左缘热区
-  // 挡住落点），拖动时宽高同时跟随，光标是斜向箭头。
-  const corner = document.createElement("div");
-  corner.className = "pop-edge pop-edge-corner";
-  pop.appendChild(corner);
-  corner.addEventListener("mousedown", (e) => startDrag(e, "wh"));
-  for (const edge of ["w", "h"]) {
-    const zone = document.createElement("div");
-    zone.className = `pop-edge pop-edge-${edge}`;
-    pop.appendChild(zone);
-    zone.addEventListener("mousedown", (e) => startDrag(e, edge));
+  const { clampW, clampH, onEnd, onReset } = opts;
+
+  const cornerBR = document.createElement("div");
+  cornerBR.className = "pop-edge pop-edge-corner-br";
+  cornerBR.title = "拖动右下角调整大小（双击恢复默认）";
+  pop.appendChild(cornerBR);
+  cornerBR.addEventListener("mousedown", (e) => startDrag(e, "br"));
+
+  const cornerBL = document.createElement("div");
+  cornerBL.className = "pop-edge pop-edge-corner-bl";
+  cornerBL.title = "拖动左下角调整大小（双击恢复默认）";
+  pop.appendChild(cornerBL);
+  cornerBL.addEventListener("mousedown", (e) => startDrag(e, "bl"));
+
+  if (onReset) {
+    const resetHandler = (e) => {
+      e.stopPropagation();
+      onReset();
+      showPopResizeHud("已恢复默认尺寸");
+    };
+    cornerBR.addEventListener("dblclick", resetHandler);
+    cornerBL.addEventListener("dblclick", resetHandler);
   }
 
-  function startDrag(e, dirs) {  // dirs: "w" | "h" | "wh"（wh = 两方向同时）
+  for (const [cls, dir] of [["w", "wl"], ["wr", "wr"], ["h", "h"]]) {
+    const zone = document.createElement("div");
+    zone.className = `pop-edge pop-edge-${cls}`;
+    pop.appendChild(zone);
+    zone.addEventListener("mousedown", (e) => startDrag(e, dir));
+  }
+
+  function startDrag(e, dir) {
+    if (e.button !== 0) return;
     e.preventDefault();
-    e.stopPropagation();  // 别冒泡进「点空白关浮窗」
+    e.stopPropagation();
     const startX = e.clientX, startY = e.clientY;
     const rect = pop.getBoundingClientRect();
     document.body.classList.add("pop-resizing");
     const onMove = (ev) => {
-      if (dirs.includes("w")) {
-        const w = clampW(rect.width + (startX - ev.clientX));  // 左拽 = 变宽
+      if (dir === "wl" || dir === "bl") {
+        const w = clampW(rect.width + (startX - ev.clientX));
+        const maxLeftW = Math.max(200, rect.right - 12);
+        const finalW = Math.min(w, maxLeftW);
+        pop.style.width = finalW + "px";
+        pop.style.left = Math.max(12, rect.right - finalW) + "px";
+      }
+      if (dir === "wr" || dir === "br") {
+        const maxRightW = Math.max(200, innerWidth - rect.left - 12);
+        const w = Math.min(clampW(rect.width + (ev.clientX - startX)), maxRightW);
         pop.style.width = w + "px";
-        pop.style.left = Math.max(4, rect.right - w) + "px";   // 右缘钉住
       }
-      if (dirs.includes("h")) {
-        pop.style.height = clampH(rect.height + (ev.clientY - startY)) + "px";  // 下拽 = 变高
+      if (dir === "h" || dir === "bl" || dir === "br") {
+        const maxH = Math.max(180, innerHeight - rect.top - 12);
+        const h = Math.min(clampH(rect.height + (ev.clientY - startY)), maxH);
+        pop.style.height = h + "px";
       }
+      const cur = pop.getBoundingClientRect();
+      showPopResizeHud(`${Math.round(cur.width)} × ${Math.round(cur.height)}`);
     };
     const onUp = () => {
       document.body.classList.remove("pop-resizing");
@@ -6742,14 +7077,22 @@ function bindAttachResizer() {
       localStorage.setItem(ATTACH_W_KEY, String(w));
       localStorage.setItem(ATTACH_H_KEY, String(h));
     },
+    onReset: () => {
+      localStorage.removeItem(ATTACH_W_KEY);
+      localStorage.removeItem(ATTACH_H_KEY);
+      pop.style.height = "";
+      positionAttachPop();
+    },
   });
 }
 
 function renderAttachList() {
+  const pop = $("attach-pop");
   const list = $("attach-list");
   const view = $("attach-view");
   if (!list) return;
   list.innerHTML = "";
+  if (pop) pop.classList.toggle("is-empty", attachItems.length === 0);
   $("attach-scope").textContent = attachItems.length
     ? `${attachItems.length} 项附件` + (attachItems.some(a => a.bytes > 0) ? ` · ${fmtBytes(attachItems.reduce((s, a) => s + (a.bytes || 0), 0))}` : "")
     : "";
