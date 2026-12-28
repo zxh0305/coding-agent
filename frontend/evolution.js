@@ -1206,15 +1206,75 @@
       return;
     }
     det.innerHTML = '<div class="evo-det-wrap"><h3 class="evo-det-title">发布历史与一键批次回滚</h3>' +
-      '<p class="evo-det-sum">每次批量合并都会记录批次 Commit，出现回归可一键 git revert 并重启 :8000。</p>' +
+      '<p class="evo-det-sum">每次批量合并都会记录批次 Commit，可随时展开查看完整代码 Diff 与现场截图，出现回归可一键 git revert 并重启 :8000。</p>' +
       '<div class="evo-rel-list">' + releases.map(function (r) {
-        return '<div class="evo-det-card evo-rel-card"><div>' +
-          '<div class="evo-rel-meta"><strong>' + esc(r.id) + '</strong><span class="mono">' + esc((r.commits || []).join(", ")) + '</span>' +
-          '<span class="' + (r.status === "reverted" ? "is-warn" : "is-ok") + '">' + (r.status === "reverted" ? "已回滚" : "运行中") + '</span></div>' +
-          '<ul class="evo-rel-items">' + (r.titles || []).map(function (t) { return '<li>' + esc(t) + '</li>'; }).join("") + '</ul></div>' +
-          (r.status === "active" ? '<button type="button" class="evo-btn-err" data-rev="' + esc(r.id) + '">回滚该批次并重启</button>' : '') +
+        return '<div class="evo-det-card evo-rel-wrap" data-rel-id="' + esc(r.id) + '">' +
+          '<div class="evo-rel-card"><div>' +
+            '<div class="evo-rel-meta"><strong>' + esc(r.id) + '</strong><span class="mono">' + esc((r.commits || []).join(", ")) + '</span>' +
+            '<span class="' + (r.status === "reverted" ? "is-warn" : "is-ok") + '">' + (r.status === "reverted" ? "已回滚" : "运行中") + '</span></div>' +
+            '<ul class="evo-rel-items">' + (r.titles || []).map(function (t) { return '<li>' + esc(t) + '</li>'; }).join("") + '</ul></div>' +
+            '<div class="evo-det-acts">' +
+              '<button type="button" class="evo-btn-ghost" data-view-rel="' + esc(r.id) + '">查看修改</button>' +
+              (r.status === "active" ? '<button type="button" class="evo-btn-err" data-rev="' + esc(r.id) + '">回滚该批次并重启</button>' : '') +
+            '</div>' +
+          '</div>' +
+          '<div class="evo-rel-detail hidden"></div>' +
         '</div>';
       }).join("") + '</div></div>';
+
+    det.querySelectorAll("[data-view-rel]").forEach(function (btn) {
+      btn.addEventListener("click", async function () {
+        var rid = btn.getAttribute("data-view-rel");
+        var wrap = det.querySelector('[data-rel-id="' + rid + '"]');
+        var box = wrap && wrap.querySelector(".evo-rel-detail");
+        if (!box) return;
+        if (!box.classList.contains("hidden")) {
+          box.classList.add("hidden");
+          btn.textContent = "查看修改";
+          return;
+        }
+        box.classList.remove("hidden");
+        btn.textContent = "收起修改";
+        if (box.getAttribute("data-loaded") === "1") return;
+        box.innerHTML = '<div class="evo-pop-empty">正在读取 Git 改动详情…</div>';
+        var res = await apiJson("/api/evolution/releases/" + encodeURIComponent(rid) + "/detail");
+        if (!res.ok || !res.data || !res.data.ok) {
+          box.innerHTML = '<div class="evo-pop-empty">读取改动详情失败</div>';
+          return;
+        }
+        box.setAttribute("data-loaded", "1");
+        var commits = res.data.commits || [];
+        var items = res.data.items || [];
+        var html = "";
+        commits.forEach(function (c) {
+          var diffLines = String(c.diff || "").split("\n");
+          html += '<div class="evo-rel-commit">' +
+            '<div class="evo-rel-commit-h"><span class="mono">' + esc(c.hash) + '</span><span>' + esc(c.subject) + '</span><span class="mono evo-fp">' + esc(c.date) + '</span></div>' +
+            (c.stat ? '<pre class="evo-pre mono">' + esc(c.stat) + '</pre>' : '') +
+            '<div class="evo-diff-box mono">' + diffLines.map(function (ln) {
+              var cls = ln.indexOf("+++") === 0 || ln.indexOf("---") === 0 ? "" :
+                (ln.indexOf("+") === 0 ? "is-add" : (ln.indexOf("-") === 0 ? "is-del" : (ln.indexOf("@@") === 0 ? "is-hunk" : "")));
+              return '<div class="evo-diff-ln ' + cls + '">' + esc(ln) + '</div>';
+            }).join("") + '</div></div>';
+        });
+        items.forEach(function (it) {
+          if (it.gate && it.gate.log) {
+            html += '<details class="evo-det-card"><summary class="evo-det-card-h"><span>修复说明与门禁日志（' + esc(it.title) + '）</span><span>展开</span></summary>' +
+              '<pre class="evo-pre mono">' + esc(it.gate.log) + '</pre></details>';
+          }
+          if (it.shots && it.shots.length) {
+            html += '<div class="evo-shots-gallery">' + it.shots.map(function (sh) {
+              var src = withTokenUrl(sh.url || "");
+              return '<figure class="evo-gallery-card"><img src="' + esc(src) + '" alt="' + esc(sh.label || "截图") + '" data-zoom="' + esc(src) + '" /><figcaption>' + esc(sh.label || "现场截图") + '</figcaption></figure>';
+            }).join("") + '</div>';
+          }
+        });
+        box.innerHTML = html || '<div class="evo-pop-empty">暂无可展示的 Diff 内容</div>';
+        box.querySelectorAll("[data-zoom]").forEach(function (img) {
+          img.addEventListener("click", function () { openLightbox(img.getAttribute("data-zoom")); });
+        });
+      });
+    });
     det.querySelectorAll("[data-rev]").forEach(function (b) {
       b.addEventListener("click", async function () {
         var rid = b.getAttribute("data-rev");

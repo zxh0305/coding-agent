@@ -3172,7 +3172,14 @@ html[data-theme="dark"] .evo-studio-banner.is-err { color: #f87171; }
 .evo-diff-ln { padding: 2px 12px; white-space: pre; }
 .evo-diff-ln.is-add { background: rgba(16, 185, 129, 0.12); color: #10b981; }
 .evo-diff-ln.is-del { background: rgba(239, 68, 68, 0.12); color: #ef4444; }
+.evo-diff-ln.is-hunk { color: var(--accent); font-weight: 500; }
 .evo-rel-list, .evo-rules-list { display: flex; flex-direction: column; gap: 10px; }
+.evo-rel-wrap { display: flex; flex-direction: column; gap: 10px; }
+.evo-rel-card { display: flex; flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.evo-rel-detail { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+.evo-rel-detail.hidden { display: none; }
+.evo-rel-commit { display: flex; flex-direction: column; gap: 8px; }
+.evo-rel-commit-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; font-weight: 500; }
 .evo-rule-card.is-disabled { opacity: 0.62; }
 .evo-rule-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .evo-rule-badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }

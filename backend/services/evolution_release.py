@@ -176,3 +176,44 @@ def rollback_release(release_id: str, *, restart: bool = True) -> dict[str, Any]
         schedule_service_restart(0.8)
 
     return {"ok": True, "release_id": release_id, "restarting": bool(restart)}
+
+
+def get_release_detail(release_id: str) -> dict[str, Any] | None:
+    """获取某个历史发布批次的完整改动明细（git show stat + unified diff + 关联条目详情/截图）。"""
+    rels = db.list_evolution_releases(limit=50)
+    target = next((r for r in rels if r["id"] == release_id), None)
+    if not target:
+        return None
+
+    commit_details: list[dict[str, Any]] = []
+    for ch in target.get("commits") or []:
+        meta = _git(["show", "-s", "--format=%h\t%ci\t%s", ch])
+        stat = _git(["show", "--stat", "--format=", ch])
+        diff = _git(["show", "--format=", ch])
+        parts = (meta.stdout or "").strip().split("\t", 2)
+        commit_details.append({
+            "hash": parts[0] if parts and parts[0] else ch,
+            "date": parts[1] if len(parts) > 1 else "",
+            "subject": parts[2] if len(parts) > 2 else "",
+            "stat": (stat.stdout or "").strip()[:2000],
+            "diff": (diff.stdout or "")[:16000],
+        })
+
+    items: list[dict[str, Any]] = []
+    for iid in target.get("item_ids") or []:
+        it = db.get_evolution_item(iid)
+        if it:
+            items.append({
+                "id": it["id"],
+                "title": it["title"],
+                "summary": it.get("summary") or "",
+                "shots": it.get("shots") or [],
+                "gate": it.get("gate"),
+            })
+
+    return {
+        "ok": True,
+        "release": target,
+        "commits": commit_details,
+        "items": items,
+    }

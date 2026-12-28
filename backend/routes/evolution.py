@@ -303,6 +303,16 @@ def install_evolution_routes(app, require_user, owned_sid) -> None:
         )
         return _json(res, 200 if res.get("ok") or res.get("needs_confirm") else 409)
 
+    @app.get("/api/evolution/releases/{release_id}/detail")
+    async def evolution_release_detail(release_id: str, request: Request):
+        user, err = require_user(request)
+        if err is not None:
+            return err
+        detail = evolution_release.get_release_detail(release_id)
+        if not detail:
+            return _json({"error": "发布批次不存在"}, 404)
+        return _json(detail)
+
     @app.post("/api/evolution/releases/{release_id}/rollback")
     async def evolution_rollback(release_id: str, request: Request):
         user, err = require_user(request)
