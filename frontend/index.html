@@ -22,7 +22,7 @@
   <script>Icons.mount();</script>
   <link rel="stylesheet" href="style.css?v=20261228-g">
   <!-- 设计系统（2026-12 前端重做）：令牌层 + 组件视觉，必须加载在 style.css 之后 -->
-  <link rel="stylesheet" href="theme.css?v=20261228-k">
+  <link rel="stylesheet" href="theme.css?v=20261228-n">
   <link rel="stylesheet" href="vendor/xterm/xterm.css">
   <!-- highlight.js 主题（代码块高亮配色，配合 .md-pre 的深色底）。
        marked / DOMPurify / hljs 三个库 vendor 在 vendor/，任一缺失时
@@ -75,6 +75,7 @@
                title="按标题过滤会话（⌘K 聚焦 · Esc 清空）">
       </div>
       <ul id="task-list" class="task-list"></ul>
+      <button id="sidebar-browser-open" class="new-task" type="button" title="打开内置沙箱浏览器（可随时手动使用或实时观看 Agent 测试）"><svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg><span>内置浏览器</span><span id="sidebar-browser-dot" class="sb-live-dot hidden" aria-hidden="true"></span></button>
       <button id="exp-open" class="new-task" type="button"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-flask-conical"/></svg><span>实验与运行记录</span></button>
 
       <!-- 左下角快捷条（Cmd+K 命令面板 + Light/Dark 双主题一键切换） -->
@@ -219,6 +220,12 @@
         <button id="bv-device" class="bv-ibtn" type="button" title="切换桌面 / 手机视口" aria-label="切换桌面 / 手机视口">
           <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="14" height="11" rx="2"/><path d="M6 19h6"/><rect x="16" y="9" width="6" height="11" rx="1.5"/></svg>
         </button>
+        <button id="bv-som-btn" class="bv-ibtn" type="button" title="显示 / 隐藏 @eN 语义元素角标" aria-label="显示语义元素角标">
+          <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h16"/><path d="M4 15h16"/><path d="M10 3 8 21"/><path d="M16 3l-2 18"/></svg>
+        </button>
+        <button id="bv-inspector-btn" class="bv-ibtn" type="button" title="展开 / 收起底部轨迹与网络面板" aria-label="展开轨迹与网络面板">
+          <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        </button>
         <button id="bv-inspect" class="bv-ibtn" type="button" title="拾取页面元素发给 Agent" aria-label="拾取页面元素">
           <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 7.07 17 2.51-7.39L21 11.07z"/><path d="M13 13l6 6"/></svg>
         </button>
@@ -252,13 +259,23 @@
         <div id="bv-live" class="bv-live hidden">
           <div id="bv-stage" class="bv-stage">
             <canvas id="bv-canvas" class="bv-canvas" tabindex="0"></canvas>
+            <div id="bv-som-layer" class="bv-som-layer hidden" aria-hidden="true"></div>
+            <div id="bv-agent-cursor" class="bv-agent-cursor hidden" aria-hidden="true">
+              <div class="bv-cursor-ripple"></div>
+              <div class="bv-cursor-dot"></div>
+              <span id="bv-agent-cursor-label" class="bv-cursor-label"></span>
+            </div>
             <div id="bv-inspect-box" class="bv-inspect-box hidden"><span id="bv-inspect-label" class="bv-inspect-label"></span></div>
           </div>
           <div id="bv-loading" class="bv-loading hidden">正在启动沙箱浏览器…</div>
         </div>
         <div id="bv-console" class="bv-console hidden">
           <div class="bv-console-head">
-            <span>Console / Network</span>
+            <div class="bv-ins-tabs" role="tablist">
+              <button type="button" class="bv-ins-tab active" data-bv-ins="timeline">操作轨迹 <span id="bv-cnt-tl" class="bv-ins-cnt">0</span></button>
+              <button type="button" class="bv-ins-tab" data-bv-ins="network">网络请求 <span id="bv-cnt-net" class="bv-ins-cnt">0</span></button>
+              <button type="button" class="bv-ins-tab" data-bv-ins="console">控制台 <span id="bv-cnt-con" class="bv-ins-cnt">0</span></button>
+            </div>
             <div class="bv-console-acts">
               <button id="bv-console-clear" type="button">清空</button>
               <button id="bv-console-close" type="button">✕</button>
@@ -682,13 +699,13 @@
   <script src="trace_status.js?v=20261225-d"></script>
   <script src="trace_summary.js?v=20261225-d"></script>
   <script src="stream_buffer.js?v=20261225-h"></script>
-  <script src="live_trace.js?v=20261228-a"></script>
+  <script src="live_trace.js?v=20261228-b"></script>
   <script src="stall_runtime.js?v=20261225-d"></script>
   <script src="device_mode.js?v=20261225-d"></script>
   <script src="drafts.js?v=20261225-d"></script>
   <script src="bubble_actions.js?v=20261225-d"></script>
   <script src="blocks.js?v=20261226-a"></script>
-  <script src="render_blocks.js?v=20261228-a"></script>
+  <script src="render_blocks.js?v=20261228-b"></script>
   <!-- 回合状态机与排队队列的纯逻辑（有单测：queue_state.test.mjs）。
        与 blocks.js / render_blocks.js 同属"纯模块 + 单测"三层：数据→结构、
        结构→DOM、状态→动作。必须排在 app.js 之前。 -->
@@ -699,9 +716,9 @@
   <script src="image_editor.js?v=20261225-d"></script>
   <script src="server_queue.js?v=20261226-b"></script>
   <script src="conversation_inputs.js?v=20261226-b"></script>
-  <script src="app.js?v=20261228-d"></script>
+  <script src="app.js?v=20261228-e"></script>
   <script src="model_center.js?v=20261228-d"></script>
-  <script src="browser_view.js?v=20261225-c"></script>
+  <script src="browser_view.js?v=20261228-b"></script>
   <script src="skills_state.js?v=20261225-d"></script>
   <script src="skills_view.js?v=20261225-d"></script>
   <script src="project_context_view.js?v=20261228-a"></script>

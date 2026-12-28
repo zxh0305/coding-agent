@@ -200,22 +200,33 @@
       return g;
     }
 
-    // 思考条目：分段头（轮次标题）+ 正文段，与实时路径同名类（think-seg-*）
-    function appendThinkOps(body, thinkOps, running) {
-      for (const op of thinkOps) {
-        const s = op.seg;
-        if (s.head) {
-          const h = doc.createElement("div");
-          h.className = "think-seg-head";
-          // 轮次标题由 blocks.js 生成，可能带旧式 emoji 前缀：剥掉后统一配脑图标
-          setHead(doc, h, "brain", String(s.head).replace(/^[^\u4e00-\u9fffA-Za-z]+/, ""));
-          body.appendChild(h);
-        }
-        const b = doc.createElement("div");
-        b.className = "think-seg-body" + (running && s.live ? " live" : "");
-        b.textContent = s.text;
-        body.appendChild(b);
-      }
+    // 提炼单轮思考的一行可读摘要（跳过空行与纯 "计划:" 这种无信息前缀）
+    function thoughtPreview(text) {
+      const lines = String(text || "").split("\n").map((s) => s.trim()).filter(Boolean);
+      if (!lines.length) return "";
+      const first = (lines[0].length <= 6 && lines[1]) ? `${lines[0]} ${lines[1]}` : lines[0];
+      return first.replace(/^#+\s*/, "").slice(0, 76);
+    }
+
+    // 单轮思考节点：参考 Cursor / Claude / o3 的极简时间线设计——
+    // 默认折叠为单行可读摘要（思考 · 第 N 轮 · 这一轮在想什么），点开无灰框、无限高截断、
+    // 仅以左侧极细引导线柔和缩进展示全文，与下方工具调用保持真实因果时序。
+    function renderThinkItem(seg, roundIdx, running) {
+      const d = doc.createElement("details");
+      d.className = "tl-think" + (running && seg.live ? " is-live" : "");
+      if (running && seg.live) d.open = true;
+      const s = doc.createElement("summary");
+      const preview = thoughtPreview(seg.text);
+      const label = (running && seg.live)
+        ? (preview ? `正在思考 · ${preview}` : "正在思考…")
+        : (preview ? `思考 · ${preview}` : `思考 · 第 ${roundIdx} 轮`);
+      setHead(doc, s, "brain", label);
+      const body = doc.createElement("div");
+      body.className = "think-seg-body" + (running && seg.live ? " live" : "");
+      body.textContent = String(seg.text || "").trim();
+      d.appendChild(s);
+      d.appendChild(body);
+      return d;
     }
 
     // ---- 过程条目按类型归组：思考一窗、说明一卡、其余保持时序 ----
@@ -281,61 +292,48 @@
       if (procOps.length) {
         const box = doc.createElement("div");
         box.className = "proc-line";
-        // 统一与实时路径一致的清爽双分组结构：
-        // 1) 所有思考段收拢为 1 个 .pg-think（内部按轮次分段 + 超长渐隐展开按钮）；
-        // 2) 所有工具调用收拢为 1 个 .pg-call（内部 1:1 配对单行，不再割裂成 N 行交替条）。
-        const thinkOps = procOps.filter((op) => !!op.seg);
-        const callOps = procOps.filter((op) => !op.seg);
-        if (thinkOps.length) {
-          const lastSeg = thinkOps[thinkOps.length - 1].seg;
-          const liveLine = running && lastSeg.live && _TraceSummary
-            ? _TraceSummary.latestThoughtLine(lastSeg.text)
-            : "";
-          const thinkTitle = liveLine ? `正在思考 · ${liveLine}` : `思考 · ${thinkOps.length} 轮`;
-          const firstLine = !liveLine && thinkOps[0].seg.text
-            ? String(thinkOps[0].seg.text).trim().split("\n")[0].slice(0, 88)
-            : "";
-          const g = renderProcGroup("think", thinkTitle, false, (body) => {
-            appendThinkOps(body, thinkOps, running);
+        // 参考 Cursor / Claude / ChatGPT o3 的真实因果时间线：
+        // 按「思考 → 工具 → 思考 → 工具」原始顺序线性排列，不再把 34 轮思考塞进一个大灰盒；
+        // 每轮思考默认收起成一行可读摘要，点开即见全文（无盒框、无 120px/240px 截断）。
+        const thinkCount = procOps.filter((op) => !!op.seg).length;
+        const callCount = procOps.filter((op) => !op.seg).length;
+        // 多步回合（含思考且总步数 >= 4）在时间线顶部放一条极轻的快捷切换条
+        if (typeof box.addEventListener === "function" && thinkCount > 0 && procOps.length >= 4) {
+          const bar = doc.createElement("div");
+          bar.className = "trace-toolbar";
+          const btnAll = doc.createElement("button");
+          btnAll.type = "button"; btnAll.className = "trace-tb-btn active"; btnAll.textContent = "全部";
+          const btnOps = doc.createElement("button");
+          btnOps.type = "button"; btnOps.className = "trace-tb-btn"; btnOps.textContent = `仅看操作 (${callCount})`;
+          const btnExp = doc.createElement("button");
+          btnExp.type = "button"; btnExp.className = "trace-tb-btn"; btnExp.textContent = "展开全部思考";
+          btnAll.addEventListener("click", () => {
+            box.classList.remove("ops-only");
+            btnAll.classList.add("active"); btnOps.classList.remove("active");
           });
-          setHead(doc, g.children[0], "brain", thinkTitle, firstLine);
-          // 浏览器真实 DOM 下，超长思考给柔化渐隐 + 一键展开全部（不再 240px 硬截断）
-          const totalLen = thinkOps.reduce((acc, o) => acc + (o.seg.text || "").length, 0);
-          if (typeof g.addEventListener === "function" && (totalLen > 380 || thinkOps.length >= 3)) {
-            const body = g.children[1];
-            body.classList.add("clamped");
-            const foot = doc.createElement("div");
-            foot.className = "think-footer";
-            const meta = doc.createElement("span");
-            meta.textContent = `共 ${thinkOps.length} 轮思考`;
-            const btn = doc.createElement("button");
-            btn.type = "button";
-            btn.className = "think-toggle-btn";
-            btn.textContent = "展开全部内容";
-            btn.addEventListener("click", (e) => {
-              e.stopPropagation();
-              const clamped = body.classList.toggle("clamped");
-              btn.textContent = clamped ? "展开全部内容" : "收起长思考";
-            });
-            foot.appendChild(meta);
-            foot.appendChild(btn);
-            g.appendChild(foot);
-          }
-          box.appendChild(g);
+          btnOps.addEventListener("click", () => {
+            box.classList.add("ops-only");
+            btnOps.classList.add("active"); btnAll.classList.remove("active");
+          });
+          btnExp.addEventListener("click", () => {
+            const thinks = [...box.querySelectorAll(":scope > details.tl-think")];
+            const anyClosed = thinks.some((t) => !t.open);
+            thinks.forEach((t) => { t.open = anyClosed; });
+            btnExp.textContent = anyClosed ? "收起全部思考" : "展开全部思考";
+          });
+          bar.appendChild(btnAll);
+          if (callCount > 0) bar.appendChild(btnOps);
+          bar.appendChild(btnExp);
+          box.appendChild(bar);
         }
-        if (callOps.length) {
-          const groupTools = [];
-          const g = renderProcGroup("call", "工具调用", false, (body) => {
-            for (const op of callOps) {
-              if (op.it && op.it.kind === "tool") groupTools.push(op.it.name || "");
-              body.appendChild(renderProcessItem(op.it, running));
-            }
-          });
-          const callTitle = _TraceSummary && groupTools.length
-            ? _TraceSummary.summarizeToolGroup(groupTools, !running)
-            : `工具调用 · ${groupTools.length} 步`;
-          setHead(doc, g.children[0], "wrench", callTitle);
-          box.appendChild(g);
+        let roundIdx = 0;
+        for (const op of procOps) {
+          if (op.seg) {
+            roundIdx += 1;
+            box.appendChild(renderThinkItem(op.seg, roundIdx, running));
+          } else {
+            box.appendChild(renderProcessItem(op.it, running));
+          }
         }
         procLine = box;
         frag.appendChild(box);
