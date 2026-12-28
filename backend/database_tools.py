@@ -67,6 +67,15 @@ def _sql_cache_key(sql) -> str:
     return str(sql or "").strip().removesuffix(";").rstrip()
 
 
+def _sql_cache_key(sql) -> str:
+    """SQL 缓存键：与 databases.query 执行前的归一化保持一致（去首尾空白与结尾分号），
+
+    只做不改变语义的归一化——同一语句因尾部换行/分号不同再次发出时也能命中缓存；
+    不做空白折叠，避免字符串字面量内的空格差异导致误命中。
+    """
+    return str(sql or "").strip().removesuffix(";").rstrip()
+
+
 def _owner_uid(ctx) -> tuple[int | None, str]:
     import db
     sid = getattr(ctx, "session_id", None) or ""
