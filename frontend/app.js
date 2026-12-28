@@ -1496,6 +1496,7 @@ const blocksRenderer = window.CodingAgentRenderBlocks.createRenderer({
   // 这几个是"首帧渲染就可能用到"的，用延迟解引用避免顶层求值期引用未定义名。
   makeToolCallLine: (...a) => liveTrace.makeToolCallLine(...a),
   makeToolResultLine: (...a) => liveTrace.makeToolResultLine(...a),
+  attachToolResult: (...a) => liveTrace.attachToolResult(...a),
   decorateWriteCard: (...a) => liveTrace.decorateWriteCard(...a),
   metaText: metaText,
   compactCard: compactCard,

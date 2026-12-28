@@ -128,10 +128,14 @@
           frag.appendChild(wrap);
         }
         if (item.status !== "running" && item.status !== "waiting" && item.result != null) {
-          if (callEl.classList && callEl.classList.contains("card")) {
-            deps.decorateWriteCard(callEl, item.result);
+          if (typeof deps.attachToolResult === "function") {
+            deps.attachToolResult(callEl, item.name, item.result, "", item);
+          } else {
+            if (callEl.classList && callEl.classList.contains("card")) {
+              deps.decorateWriteCard(callEl, item.result);
+            }
+            frag.appendChild(deps.makeToolResultLine(item.name, item.result));
           }
-          frag.appendChild(deps.makeToolResultLine(item.name, item.result));
         }
         return frag;
       }
@@ -152,14 +156,30 @@
     // 标题 = 文字 + 前置图标槽。先写 textContent 再 prepend 图标：单测的极简假 DOM
     // 没有 innerHTML 聚合，这样断言 textContent 仍拿到纯文字；真机 DOM 里图标槽无文字，
     // textContent 同样是纯文字。
-    function setHead(doc, el, iconName, text) {
+    function setHead(doc, el, iconName, text, previewText) {
       el.textContent = text;
-      if (typeof Icons === "undefined" || !Icons.svg || !Icons.has(iconName)) return;
       if (typeof el.prepend !== "function") return;
-      const slot = doc.createElement("span");
-      slot.className = "row-ico";
-      slot.innerHTML = Icons.svg(iconName, 14);
-      el.prepend(slot);
+      if (typeof Icons !== "undefined" && Icons.svg && Icons.has(iconName)) {
+        const slot = doc.createElement("span");
+        slot.className = "row-ico";
+        slot.innerHTML = Icons.svg(iconName, 14);
+        el.prepend(slot);
+      }
+      if (el.className === "pg-head") {
+        const chev = doc.createElement("span");
+        chev.className = "pg-chev";
+        el.prepend(chev);
+        if (previewText) {
+          const sep = doc.createElement("span");
+          sep.className = "pg-sep";
+          sep.textContent = "·";
+          const prev = doc.createElement("span");
+          prev.className = "pg-preview";
+          prev.textContent = previewText;
+          el.appendChild(sep);
+          el.appendChild(prev);
+        }
+      }
     }
 
     function renderProcGroup(kind, headText, expanded, fill) {
@@ -261,41 +281,61 @@
       if (procOps.length) {
         const box = doc.createElement("div");
         box.className = "proc-line";
-        // 【分组按真实时序交错排列】不能把"所有思考"和"所有工具"各自打包成一组
-        // 再拼接——那样「想→跑→再想→再跑」会被压成「想×N / 跑×N」，和实时路径
-        // （按到达顺序新建分组）也对不上。这里顺序扫 procOps，分组身份变了就
-        // 起一个新分组，连续的同类条目才并进同一组。计数按条实时累加进标题。
-        let thinkRounds = 0, lastKind = null, lastFill = null, lastHead = null, groupTools = [];
-        for (const op of procOps) {
-          const kind = op.seg ? "think" : "call";
-          if (kind !== lastKind) {
-            groupTools = [];
-            const headText = kind === "think"
-              ? `思考 · ${thinkRounds} 轮`
-              : "工具调用";
-            // ZCode 风格：默认收起为高密度单行胶囊，点开看明细
-            const g = renderProcGroup(kind, headText, false, () => {});
-            lastFill = g.children[1];                       // pg-body
-            lastHead = g.children[0];                       // pg-head
-            lastKind = kind;
-            box.appendChild(g);
+        // 统一与实时路径一致的清爽双分组结构：
+        // 1) 所有思考段收拢为 1 个 .pg-think（内部按轮次分段 + 超长渐隐展开按钮）；
+        // 2) 所有工具调用收拢为 1 个 .pg-call（内部 1:1 配对单行，不再割裂成 N 行交替条）。
+        const thinkOps = procOps.filter((op) => !!op.seg);
+        const callOps = procOps.filter((op) => !op.seg);
+        if (thinkOps.length) {
+          const lastSeg = thinkOps[thinkOps.length - 1].seg;
+          const liveLine = running && lastSeg.live && _TraceSummary
+            ? _TraceSummary.latestThoughtLine(lastSeg.text)
+            : "";
+          const thinkTitle = liveLine ? `正在思考 · ${liveLine}` : `思考 · ${thinkOps.length} 轮`;
+          const firstLine = !liveLine && thinkOps[0].seg.text
+            ? String(thinkOps[0].seg.text).trim().split("\n")[0].slice(0, 88)
+            : "";
+          const g = renderProcGroup("think", thinkTitle, false, (body) => {
+            appendThinkOps(body, thinkOps, running);
+          });
+          setHead(doc, g.children[0], "brain", thinkTitle, firstLine);
+          // 浏览器真实 DOM 下，超长思考给柔化渐隐 + 一键展开全部（不再 240px 硬截断）
+          const totalLen = thinkOps.reduce((acc, o) => acc + (o.seg.text || "").length, 0);
+          if (typeof g.addEventListener === "function" && (totalLen > 380 || thinkOps.length >= 3)) {
+            const body = g.children[1];
+            body.classList.add("clamped");
+            const foot = doc.createElement("div");
+            foot.className = "think-footer";
+            const meta = doc.createElement("span");
+            meta.textContent = `共 ${thinkOps.length} 轮思考`;
+            const btn = doc.createElement("button");
+            btn.type = "button";
+            btn.className = "think-toggle-btn";
+            btn.textContent = "展开全部内容";
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const clamped = body.classList.toggle("clamped");
+              btn.textContent = clamped ? "展开全部内容" : "收起长思考";
+            });
+            foot.appendChild(meta);
+            foot.appendChild(btn);
+            g.appendChild(foot);
           }
-          if (op.seg) {
-            thinkRounds += 1;
-            appendThinkOps(lastFill, [op], running);
-            const liveLine = running && op.seg.live && _TraceSummary
-              ? _TraceSummary.latestThoughtLine(op.seg.text)
-              : "";
-            const thinkTitle = liveLine ? `正在思考 · ${liveLine}` : `思考 · ${thinkRounds} 轮`;
-            setHead(doc, lastHead, "brain", thinkTitle);
-          } else {
-            if (op.it && op.it.kind === "tool") groupTools.push(op.it.name || "");
-            lastFill.appendChild(renderProcessItem(op.it, running));
-            const callTitle = _TraceSummary && groupTools.length
-              ? _TraceSummary.summarizeToolGroup(groupTools, !running)
-              : `工具调用 · ${groupTools.length} 步`;
-            setHead(doc, lastHead, "wrench", callTitle);
-          }
+          box.appendChild(g);
+        }
+        if (callOps.length) {
+          const groupTools = [];
+          const g = renderProcGroup("call", "工具调用", false, (body) => {
+            for (const op of callOps) {
+              if (op.it && op.it.kind === "tool") groupTools.push(op.it.name || "");
+              body.appendChild(renderProcessItem(op.it, running));
+            }
+          });
+          const callTitle = _TraceSummary && groupTools.length
+            ? _TraceSummary.summarizeToolGroup(groupTools, !running)
+            : `工具调用 · ${groupTools.length} 步`;
+          setHead(doc, g.children[0], "wrench", callTitle);
+          box.appendChild(g);
         }
         procLine = box;
         frag.appendChild(box);

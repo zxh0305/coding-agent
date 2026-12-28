@@ -286,10 +286,11 @@ function createLiveTrace(deps) {
       g._toolNames = [];
       const h = document.createElement("div");
       h.className = "pg-head";
+      const chev = `<span class="pg-chev" aria-hidden="true"></span>`;
       if (kind === "think") {
-        h.innerHTML = `${iconHtml("brain", 14)}<span class="pg-label">思考</span><span class="pg-sep" hidden>·</span><span class="pg-preview"></span>`;
+        h.innerHTML = `${chev}${iconHtml("brain", 14)}<span class="pg-label">思考</span><span class="pg-sep" hidden>·</span><span class="pg-preview"></span>`;
       } else {
-        h.innerHTML = `${iconHtml("wrench", 14)}<span class="pg-label">工具调用</span>`;
+        h.innerHTML = `${chev}${iconHtml("wrench", 14)}<span class="pg-label">工具调用</span>`;
       }
       // 只记「人点的」：程序化 toggle 不产生 click，天然区分（同 watchUserToggle）
       h.addEventListener("click", () => {
@@ -485,28 +486,171 @@ function createLiveTrace(deps) {
     summary.replaceChildren(ico, txt);
   }
 
+  // 构建一体化命令/参数展示区（告别原始 JSON 转义黑框）
+  function buildDrawerCmd(name, a, argsStr) {
+    const bar = document.createElement("div");
+    bar.className = "tl-drawer-cmd";
+    const code = document.createElement("code");
+    let rawCopy = "";
+    if (name === "run_bash" && typeof a.command === "string") {
+      const prompt = document.createElement("span");
+      prompt.className = "tl-prompt";
+      prompt.textContent = "$";
+      code.append(prompt, document.createTextNode(a.command));
+      rawCopy = a.command;
+    } else if (a && typeof a === "object" && Object.keys(a).length) {
+      const parts = [];
+      for (const [k, v] of Object.entries(a)) {
+        const s = typeof v === "string" ? v : JSON.stringify(v);
+        parts.push(`${k}: ${s.length > 180 ? s.slice(0, 180) + "…" : s}`);
+      }
+      code.textContent = `${name} · ${parts.join("  |  ")}`;
+      rawCopy = typeof a.url === "string" ? a.url : (typeof a.path === "string" ? a.path : argsStr);
+    } else {
+      code.textContent = g('prettyJson')(argsStr);
+      rawCopy = argsStr;
+    }
+    bar.appendChild(code);
+    if (rawCopy) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tl-copy";
+      btn.textContent = "复制";
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        try { navigator.clipboard?.writeText(rawCopy); } catch {}
+        btn.textContent = "已复制";
+        setTimeout(() => { btn.textContent = "复制"; }, 1200);
+      });
+      bar.appendChild(btn);
+    }
+    return bar;
+  }
+
+  // 构建输出区（对 [stderr] 段高亮，不把 stdout/stderr 混成一坨黑块）
+  function buildDrawerOut(text) {
+    const pre = document.createElement("pre");
+    pre.className = "tl-drawer-out";
+    const raw = String(text || "(无输出)");
+    const stderrIdx = raw.indexOf("[stderr]");
+    if (stderrIdx >= 0) {
+      const before = raw.slice(0, stderrIdx);
+      const after = raw.slice(stderrIdx);
+      if (before) pre.appendChild(document.createTextNode(before));
+      const errSpan = document.createElement("span");
+      errSpan.className = "stderr";
+      errSpan.textContent = after;
+      pre.appendChild(errSpan);
+    } else {
+      pre.textContent = raw;
+    }
+    return pre;
+  }
+
+  // 解析工具结果为 { statusText, isErr, outText, hasFull }
+  function parseToolResult(resultStr) {
+    let parsed = null;
+    try { parsed = JSON.parse(resultStr); } catch { /* 纯文本 */ }
+    const hintSuffix = (p) => p && p.hint ? `\n提示：${p.hint}` : "";
+    let statusText = "完成", isErr = false, outText = "", hasFull = false;
+    if (parsed && typeof parsed === "object" && "exit_code" in parsed) {
+      statusText = `exit ${parsed.exit_code}`;
+      isErr = parsed.exit_code !== 0;
+      outText = (parsed.result || "(无输出)") + hintSuffix(parsed);
+    } else if (parsed && typeof parsed === "object" && "error" in parsed) {
+      const denied = typeof parsed.error === "string" && parsed.error.startsWith("权限拒绝");
+      statusText = denied ? "已拒绝" : "出错";
+      isErr = true;
+      outText = [parsed.error, parsed.hint ? "提示：" + parsed.hint : ""].filter(Boolean).join("\n");
+    } else if (parsed && typeof parsed === "object" && "added" in parsed) {
+      statusText = `+${parsed.added} −${parsed.removed}`;
+      outText = parsed.result || statusText;
+    } else if (parsed && typeof parsed === "object" && "lines" in parsed) {
+      statusText = `${parsed.lines} 行`;
+      outText = parsed.result || statusText;
+    } else if (parsed && typeof parsed === "object" && "ok" in parsed && "result" in parsed) {
+      const r = parsed.result;
+      const flat = typeof r === "string" ? r : JSON.stringify(r, null, 2);
+      const lineCnt = typeof r === "string" ? r.split("\n").length : 0;
+      statusText = parsed.ok === false ? "失败" : (lineCnt > 1 ? `${lineCnt} 行` : "完成");
+      isErr = parsed.ok === false;
+      outText = flat + hintSuffix(parsed);
+    } else if (parsed) {
+      statusText = parsed.ok === false ? "失败" : "完成";
+      isErr = parsed.ok === false;
+      outText = JSON.stringify(parsed, null, 2);
+    } else {
+      statusText = "完成";
+      outText = String(resultStr || "");
+    }
+    if (parsed && typeof parsed === "object" && parsed.full && parsed.full.path) hasFull = true;
+    return { statusText, isErr, outText, hasFull };
+  }
+
+  // 将结果 1:1 合并挂载到对应的调用行上（告别两行平铺与并发错位）
+  function attachToolResult(callEl, name, resultStr, dur = "", tool = null) {
+    if (!callEl) return false;
+    const isWrite = callEl.classList && callEl.classList.contains("card");
+    if (isWrite) decorateWriteCard(callEl, resultStr);
+    const info = parseToolResult(resultStr);
+    if (tool && (tool.status === "err" || tool.status === "denied")) info.isErr = true;
+    if (info.isErr && callEl.classList) callEl.classList.add("is-err");
+    const sum = callEl.querySelector ? callEl.querySelector(":scope > summary") : null;
+    if (sum) {
+      if (info.isErr && sum.classList) sum.classList.add("err");
+      if (info.hasFull && sum.classList) sum.classList.add("has-full");
+      let right = sum.querySelector ? sum.querySelector(".tl-right") : null;
+      if (!right) {
+        right = document.createElement("span");
+        right.className = "tl-right";
+        sum.appendChild(right);
+      }
+      right.replaceChildren();
+      const cleanDur = String(dur || "").replace(/^\s*·\s*/, "").trim();
+      if (cleanDur) {
+        const dEl = document.createElement("span");
+        dEl.className = "tl-dur";
+        dEl.textContent = cleanDur;
+        right.appendChild(dEl);
+      }
+      const stEl = document.createElement("span");
+      stEl.className = "tl-status " + (info.isErr ? "err" : "ok");
+      stEl.textContent = info.statusText;
+      right.appendChild(stEl);
+    }
+    if (!isWrite) {
+      let drawer = callEl.querySelector ? callEl.querySelector(":scope > .tl-drawer") : null;
+      if (!drawer) {
+        drawer = document.createElement("div");
+        drawer.className = "tl-drawer";
+        callEl.appendChild(drawer);
+      }
+      const oldOut = drawer.querySelector ? drawer.querySelector(".tl-drawer-out") : null;
+      if (oldOut) oldOut.remove();
+      drawer.appendChild(buildDrawerOut(info.outText));
+    } else if (info.isErr) {
+      const errOut = buildDrawerOut(info.outText);
+      callEl.appendChild(errOut);
+    }
+    return true;
+  }
+
   // 构建工具调用行（游离节点）：实时流与历史回放共用
   function makeToolCallLine(name, argsStr) {
     let a = {};
     try { a = JSON.parse(argsStr); } catch { /* 参数不是 JSON */ }
-    const main = g('summarize')(a.command || a.path || a.expression || a.pattern || a.city || "", 46);
+    const main = g('summarize')(a.command || a.path || a.url || a.expression || a.pattern || a.city || "", 64);
     const kind = TOOL_KIND[name] || "";
-    // 写入类（write_file/apply_patch）用卡片：文件名作标题，一眼看到"动了哪个文件"。
-    // 其余工具仍是单行摘要——读取/搜索是噪声，不该和写入抢注意力。
     const isWrite = name === "write_file" || name === "apply_patch";
     const d = document.createElement("details");
     d.className = "tl" + (isWrite ? " write card" : "");
     const summary = document.createElement("summary");
-    // 没有可摘的参数时退回工具名：行不至于只剩一个图标
     setSummary(summary, TOOL_ICONS[name] || "wrench", `${kind}${kind ? " " : ""}${main || (kind ? "" : name)}`);
     d.append(summary, buildArgsBody(name, a, argsStr));
     return d;
   }
 
-  // 调用卡的展开正文。apply_patch 渲染成红（删除）/绿（新增）的 diff——直接
-  // 展示原始参数 JSON 的话，用户看到的是转义成一行的 \n 字符串，完全看不出
-  // 改了什么（这正是"展开也不清楚"的根源）。write_file 没有旧文可对比，按
-  // 新增（全绿）展示。其余工具照旧回退到格式化 JSON。
   function buildArgsBody(name, a, argsStr) {
     if (name === "apply_patch" && typeof a.search === "string" && typeof a.replace === "string") {
       return buildDiffBody(a.search, a.replace);
@@ -514,9 +658,10 @@ function createLiveTrace(deps) {
     if (name === "write_file" && typeof a.content === "string") {
       return buildDiffBody("", a.content);
     }
-    const pre = document.createElement("pre");
-    pre.textContent = g('prettyJson')(argsStr);
-    return pre;
+    const drawer = document.createElement("div");
+    drawer.className = "tl-drawer";
+    drawer.appendChild(buildDrawerCmd(name, a, argsStr));
+    return drawer;
   }
 
   // 逐行 diff 视图：删除行红底、新增行绿底，行首 −/+ 前缀。
@@ -646,36 +791,34 @@ function createLiveTrace(deps) {
   // tool 块（可选）：来自共用追踪器的配对结果，携带权威的工具状态。
   // 计时仍由 DOM 侧的 pendingCalls 负责（那是渲染关注点，与语义无关）。
   function toolResultLine(name, resultStr, tool) {
-    // 持续时长：配对最近一次同名调用
+    // 持续时长：配对最近一次同名调用，将结果直接合并到该调用行（单行 + 一体化抽屉）
     let dur = "";
     const idx = pendingCalls.map(c => c.name).lastIndexOf(name);
     let callWasEdit = isEditTool(name);  // 未配对也按工具名判归属（补发场景）
+    let pairedEl = null;
     if (idx >= 0) {
       const call = pendingCalls.splice(idx, 1)[0];
       dur = ` · ${((Date.now() - call.t) / 1000).toFixed(1)}s`;
-      // 写入类：把结果里的增删行数回填成调用卡上的徽章，让"改了多大"一眼可见
-      if (call.el && call.el.classList.contains("card")) { decorateWriteCard(call.el, resultStr); callWasEdit = true; }
+      pairedEl = call.el || null;
+      if (pairedEl && pairedEl.classList.contains("card")) callWasEdit = true;
     }
-    // 写入类的成功结果不再画小行：修改区的调用卡上已回填 +N −M / 新建 N 行徽章，
-    // 再来一行 `+30 −19` 与卡片完全重复（2026-10-08 用户反馈去掉）。
-    // 失败/拒绝（error 信封）与非标准返回仍照旧画，保留可展开的详情。
-    // 下面的 ✓ 摘要行状态更新不依赖结果行存在，照常执行。
-    let earlyParsed = null;
-    try { earlyParsed = JSON.parse(resultStr); } catch { /* 纯文本 */ }
-    const editSuccess = callWasEdit && earlyParsed && typeof earlyParsed === "object"
-      && (("added" in earlyParsed) || ("lines" in earlyParsed))
-      && !("error" in earlyParsed);
-    if (!editSuccess) {
-      const line = makeToolResultLine(name, resultStr, dur);
-      // 结果行跟随调用行的归属：修改类工具的结果也留在修改区（失败详情要在卡片旁）
-      if (callWasEdit) line.dataset.editBy = "1";
-      // 追踪器判定的状态落成 DOM 标记：denied（权限拒绝）与 err（失败）都标 err 样式，
-      // 与历史回放同一判据（blocks.js 的 toolStatus）——不再各判一次。
-      if (tool && (tool.status === "err" || tool.status === "denied")) {
-        const sum = line.querySelector("summary");
-        if (sum) sum.classList.add("err");
+    if (pairedEl) {
+      attachToolResult(pairedEl, name, resultStr, dur, tool);
+    } else {
+      let earlyParsed = null;
+      try { earlyParsed = JSON.parse(resultStr); } catch { /* 纯文本 */ }
+      const editSuccess = callWasEdit && earlyParsed && typeof earlyParsed === "object"
+        && (("added" in earlyParsed) || ("lines" in earlyParsed))
+        && !("error" in earlyParsed);
+      if (!editSuccess) {
+        const line = makeToolResultLine(name, resultStr, dur);
+        if (callWasEdit) line.dataset.editBy = "1";
+        if (tool && (tool.status === "err" || tool.status === "denied")) {
+          const sum = line.querySelector("summary");
+          if (sum) sum.classList.add("err");
+        }
+        appendTrace(line);
       }
-      appendTrace(line);
     }
     // 工具已返回：摘要行从"▶️ 正在命令 xxx"切换为"✓ 命令 xxx · 完成(0.4s)"并
     // 定格到下一次事件——而不是清空退回阶段文案。否则秒回的命令会让"正在→思考
@@ -910,6 +1053,7 @@ function createLiveTrace(deps) {
     TRACE_MIN_STATE_MS,
     appendTrace,
     applySubagentEvent,
+    attachToolResult,
     buildArgsBody,
     buildDiffBody,
     buildPermissionBody,
