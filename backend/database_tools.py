@@ -161,7 +161,7 @@ def _run(ctx, action: str, connection=None, sql=None, *, table=None, search=None
             return payload
 
         if action == "query":
-            key = (*_cache_prefix(uid, ws, cid), "query", str(sql))
+            key = (*_cache_prefix(uid, ws, cid), "query", _sql_cache_key(sql))
             cached = _cache_get(key)
             if cached is not None:
                 return cached
