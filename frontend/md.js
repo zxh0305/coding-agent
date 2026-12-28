@@ -59,6 +59,23 @@ async function copyCodeBlock(text) {
   }
 }
 
+// 回答里的 ![](shots/x.png) 这类工作区相对路径：浏览器按页面地址解析必然 404
+// （图片裂成 alt 文本）。改写成后端会话工作区图片接口（带 ?token=，<img> 带不了
+// 请求头），由后端把相对路径落到该会话工作区并做边界/扩展名校验。
+// 已有 URL（http(s)/data:/blob:/协议相对/站内 /api/ 接口/锚点）一律原样保留。
+function resolveMarkdownImageSrc(src) {
+  const raw = String(src || "").trim();
+  if (!raw) return src;
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/api\/|#)/i.test(raw)) return src;
+  const sid = (typeof currentSession === "string") ? currentSession : "";
+  if (!sid) return src;  // 无会话上下文（如独立渲染）时保持原样
+  const tok = (typeof authToken === "string") ? authToken : "";
+  const path = raw.replace(/^\.\//, "");
+  let url = `/api/sessions/${encodeURIComponent(sid)}/workspace/image?path=${encodeURIComponent(path)}`;
+  if (tok) url += `&token=${encodeURIComponent(tok)}`;
+  return url;
+}
+
 // 把 marked 的标准标签回填成本项目既有的 .md-* 类名——.bubble.md 与
 // .docs-view 两套排版 CSS（间距/字号/表格滚动）原样复用，一行都不用改。
 function decorateMarkdown(root, opts) {
@@ -125,6 +142,12 @@ function decorateMarkdown(root, opts) {
   root.querySelectorAll("a").forEach((a) => {
     a.target = "_blank";
     a.rel = "noopener noreferrer";
+  });
+  root.querySelectorAll("img").forEach((img) => {
+    const src = img.getAttribute("src") || "";
+    const resolved = resolveMarkdownImageSrc(src);
+    if (resolved && resolved !== src) img.setAttribute("src", resolved);
+    img.loading = "lazy";
   });
   return root;
 }
@@ -419,4 +442,5 @@ function mermaidFallback(container, src, reason) {
 if (typeof globalThis !== "undefined") {
   globalThis.__mdStreaming = { splitStreamingBlocks, closeIncompleteMarkdown };
   globalThis.__mdMermaid = { loadMermaid, renderMermaidInto, mountMermaidBlock };
+  globalThis.__mdImage = { resolveMarkdownImageSrc };
 }

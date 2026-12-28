@@ -25,6 +25,7 @@ messages 分页的组包逻辑在 services/conversation_view.messages_page——
 from __future__ import annotations
 
 import json
+import os
 import urllib.parse
 
 from fastapi import Request, Response
@@ -59,8 +60,8 @@ def _auth_user(request: Request) -> dict | None:
 def _require_user(request: Request, *, allow_query_token: bool = False):
     """返回 (user, error_response)。error 非 None 时调用方直接返回它。
 
-    allow_query_token 仅限 browser/shot（legacy 同款窄口子：<img> 带不了
-    自定义请求头，token 只好出现在 URL 里；其余端点不开这个暴露面）。
+    allow_query_token 仅限 browser/shot 与 workspace/image（窄口子：<img>
+    带不了自定义请求头，token 只好出现在 URL 里；其余端点不开这个暴露面）。
     """
     user = _auth_user(request)
     if user is None and allow_query_token:
@@ -235,6 +236,43 @@ def install_native_routes(app) -> None:
             return _json_bytes({"error": "截图不存在"}, 404)
         return FileResponse(target, media_type="image/png",
                             headers={"Cache-Control": "no-store"})
+
+    # 回答里 markdown 图片（![](shots/xxx.png)）指向会话工作区内的文件：
+    # 浏览器拿不到工作区相对路径，这里按会话工作区根解析并流式回字节。
+    # 只放行图片扩展名（模型输出的 markdown 不可信，不能变成任意文件读取口子），
+    # 路径 realpath 必须落在本会话工作区内（防 ../ 与符号链接逃逸）。
+    _WS_IMAGE_TYPES = {
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+        ".ico": "image/x-icon", ".avif": "image/avif",
+    }
+
+    @app.get("/api/sessions/{sid}/workspace/image")
+    async def session_workspace_image(sid: str, request: Request):
+        # <img> 标签带不了请求头：与 browser/shot 同款开 ?token= 查询参数鉴权口子
+        user, err = _require_user(request, allow_query_token=True)
+        if err is not None:
+            return err
+        if not sid or db.session_owner(sid) != user["id"]:
+            return _json_bytes(_NOT_OWNER, 404)
+        rel = (_query(request).get("path") or [""])[0].strip()
+        if not rel or "\x00" in rel:
+            return _json_bytes({"error": "缺少图片路径"}, 400)
+        ws = db.get_session_workspace(sid)
+        if not ws:
+            return _json_bytes({"error": "会话没有关联工作区"}, 404)
+        root = os.path.realpath(ws)
+        target = os.path.realpath(rel if os.path.isabs(rel) else os.path.join(root, rel))
+        if target != root and not target.startswith(root + os.sep):
+            return _json_bytes({"error": "非法的图片路径"}, 400)
+        media = _WS_IMAGE_TYPES.get(os.path.splitext(target)[1].lower())
+        if not media:
+            return _json_bytes({"error": "仅支持图片文件"}, 400)
+        if not os.path.isfile(target):
+            return _json_bytes({"error": "图片不存在"}, 404)
+        return FileResponse(target, media_type=media,
+                            headers={"Cache-Control": "no-store",
+                                     "X-Content-Type-Options": "nosniff"})
 
     @app.get("/api/experiments/{rid}/download")
     async def experiment_download(rid: str, request: Request):

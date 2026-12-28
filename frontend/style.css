@@ -426,6 +426,10 @@ body.side-resizing .sidebar { transition: none; }
 .bubble.md .md-p { margin: 0 0 8px; line-height: 1.7; }
 .bubble.md .md-p:last-child { margin-bottom: 0; }
 
+/* 回答里的图片（工作区截图/生成图常 1500px+）：限宽等比缩放，不撑破气泡 */
+.bubble.md img { display: block; max-width: 100%; height: auto; margin: 8px 0; border-radius: 8px; }
+.docs-view img { height: auto; }
+
 /* 标题：加左侧色条 + 分级字号，长回答一眼能分段 */
 .bubble.md .md-h {
   margin: 14px 0 8px; line-height: 1.4; font-weight: 700;
