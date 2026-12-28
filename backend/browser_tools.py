@@ -282,6 +282,9 @@ class BrowserManager:
         self._last_action_event: dict | None = None  # 最近一次操作的光标位置与文案
         self._last_refs: list[dict] = []  # 最近一次快照的 @eN 语义元素表（含 rect）
         self._takeover_reason: str = ""  # Agent 主动请求人工接管时的说明文案
+        self._state_seq = 1  # 状态版本号：只有 URL/标题/日志/网络/轨迹/模式变化才递增，避免每帧重复下发大 JSON
+        self._cached_url = ""
+        self._cached_title = ""
         self._cdp = None
         self._screencast_active = False
         self._screencast_lock = threading.Lock()
@@ -327,15 +330,36 @@ class BrowserManager:
         live=page is not None and not page.is_closed()
         if not live:
             self._manual=False;self._takeover_reason="";self._released.set()
-        return {"open":live,"url":page.url if live else "", "manual":self._manual,
+            self._cached_url = ""; self._cached_title = ""
+        else:
+            self._cached_url = page.url or ""
+            try:
+                self._cached_title = page.title() or ""
+            except Exception:
+                pass
+        return {"open":live,"url":self._cached_url if live else "", "manual":self._manual,
                 "takeover_reason": self._takeover_reason if self._manual else "",
-                "mode":"sandbox","title":page.title() if live else "",
+                "mode":"sandbox","title":self._cached_title if live else "",
                 "scope":self.scope,"workspace_name":self.workspace_name,
+                "state_seq": self._state_seq,
                 "action_event": self._last_action_event,
                 "refs": list(self._last_refs[:40]),
                 "timeline": list(self._timeline[-30:]),
                 "network": list(self._network[-30:]),
                 "logs": list(self._logs[-30:])}
+
+    def fast_meta(self) -> dict:
+        """零 Playwright 线程阻塞的轻量元信息（供推帧循环使用，绝不抢占点击/输入锁）。"""
+        return {
+            "open": self.is_open(),
+            "url": self._cached_url,
+            "title": self._cached_title,
+            "manual": self._manual,
+            "takeover_reason": self._takeover_reason if self._manual else "",
+            "scope": self.scope,
+            "workspace_name": self.workspace_name,
+            "state_seq": self._state_seq,
+        }
 
     def is_open(self) -> bool:
         p = self._page
@@ -349,6 +373,7 @@ class BrowserManager:
         })
         if len(self._logs) > 40:
             del self._logs[:-40]
+        self._state_seq += 1
 
     def _record_action(self, action: str, label: str, rect: dict | None = None, ok: bool = True) -> None:
         ts = round(time.time(), 2)
@@ -357,6 +382,7 @@ class BrowserManager:
         self._timeline.append(ev)
         if len(self._timeline) > 40:
             del self._timeline[:-40]
+        self._state_seq += 1
 
     def _on_response(self, res) -> None:
         try:
@@ -386,6 +412,7 @@ class BrowserManager:
                 })
                 if len(self._network) > 60:
                     del self._network[:-60]
+                self._state_seq += 1
         except Exception:
             pass
 
@@ -400,6 +427,22 @@ class BrowserManager:
             ))
             page.on("pageerror", lambda err: self._push_log("error", f"PageError: {err}"))
             page.on("response", self._on_response)
+            def _on_nav(_frame):
+                try:
+                    if _frame == page.main_frame:
+                        self._cached_url = page.url or ""
+                        self._state_seq += 1
+                except Exception:
+                    pass
+            page.on("framenavigated", _on_nav)
+            def _on_load(_p):
+                try:
+                    self._cached_url = page.url or ""
+                    self._cached_title = page.title() or ""
+                    self._state_seq += 1
+                except Exception:
+                    pass
+            page.on("load", _on_load)
         except Exception:
             pass
 
@@ -438,11 +481,15 @@ class BrowserManager:
                         pass
             cdp.on("Page.screencastFrame", _on_frame)
             vp = page.viewport_size or VIEWPORT
+            # 侧栏实际宽度通常 500~900px，限制最高 1600×1000（~2x 清晰度且单帧仅 ~60-110KB，
+            # 避免 2560×1600 单帧 400KB+ 造成 WebSocket 与主线程解码卡顿）
+            max_w = min(1600, int(vp.get("width", VIEWPORT["width"])) * 2)
+            max_h = min(1000, int(vp.get("height", VIEWPORT["height"])) * 2)
             cdp.send("Page.startScreencast", {
                 "format": "jpeg",
-                "quality": max(60, min(95, int(quality))),
-                "maxWidth": int(vp.get("width", VIEWPORT["width"])) * 2,
-                "maxHeight": int(vp.get("height", VIEWPORT["height"])) * 2,
+                "quality": max(60, min(90, int(quality))),
+                "maxWidth": max_w,
+                "maxHeight": max_h,
                 "everyNthFrame": 1,
             })
             self._cdp = cdp
@@ -591,7 +638,8 @@ class BrowserManager:
         page.set_viewport_size({"width": w, "height": h})
         if self._screencast_active:
             self._stop_screencast()
-            self._ensure_screencast(88)
+            self._ensure_screencast(80)
+        self._state_seq += 1
         return self._state()
 
     def inspect_at(self, x: float, y: float) -> dict:
@@ -621,6 +669,7 @@ class BrowserManager:
     def clear_logs(self) -> None:
         self._logs.clear()
         self._network.clear()
+        self._state_seq += 1
 
     def control(self,action,url=None):
         return self._call(self._control,action,url)
@@ -629,6 +678,7 @@ class BrowserManager:
         self._last_action=time.monotonic()
         if action=="release":
             self._manual=False;self._takeover_reason="";self._released.set()
+            self._state_seq += 1
         elif action=="close":
             self._close()
         elif action in ("takeover","open","back","forward","reload"):

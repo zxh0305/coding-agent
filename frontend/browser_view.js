@@ -61,6 +61,12 @@
   var lastLogs = [];
   var lastRefs = [];
   var lastActionTs = 0;
+  var lastRecordedUrl = "";
+  var imgDecoding = false;
+  var queuedFrame = null;
+  var wheelAccumY = 0;
+  var wheelPt = null;
+  var wheelTimer = null;
   var cursorHideTimer = null;
   var lastHoverSent = 0;
   var pendingImg = new Image();
@@ -300,10 +306,14 @@
       if (document.activeElement !== addrEl && addrEl) addrEl.value = st.url;
     }
     if (st.title) currentTitle = st.title;
-    if (isOpen && st.url && st.url !== "about:blank") {
+    if (isOpen && st.url && st.url !== "about:blank" && st.url !== lastRecordedUrl) {
+      lastRecordedUrl = st.url;
       recordVisit(st.url, st.title);
     }
-    if (!isOpen) hideLoading();
+    if (!isOpen) {
+      lastRecordedUrl = "";
+      hideLoading();
+    }
     if (Array.isArray(st.timeline)) lastTimeline = st.timeline;
     if (Array.isArray(st.network)) lastNetwork = st.network;
     if (Array.isArray(st.logs)) lastLogs = st.logs;
@@ -318,23 +328,43 @@
   }
 
   function handleFrame(msg, connSid) {
-    handleState(msg);
+    // 轻量视频帧路径：如果只带 b64/width/height（CDP 零阻塞推帧），绝不触发昂贵的 state/DOM 重建
+    if (msg.url !== undefined || msg.logs !== undefined || msg.timeline !== undefined || msg.manual !== undefined) {
+      handleState(msg);
+    } else if (!isOpen) {
+      isOpen = true;
+      if (msg.transport) transportMode = String(msg.transport);
+      syncViews();
+    }
     if (!msg.b64 || !canvasEl || !ctx2d) return;
+    if (imgDecoding) {
+      queuedFrame = { msg: msg, connSid: connSid };
+      return;
+    }
+    imgDecoding = true;
     frameW = msg.width || 1280;
     frameH = msg.height || 800;
     pendingImg.onload = function () {
-      if (connSid && connSid !== activeSid()) return;
-      // 使用 JPEG 实际物理像素（Retina 2x 下为 2560×1600）绘制 canvas，避免模糊；
-      // 逻辑坐标换算仍用 frameW × frameH（1280×800）保证点击 1:1 精准命中。
-      var drawW = pendingImg.naturalWidth || frameW;
-      var drawH = pendingImg.naturalHeight || frameH;
-      if (canvasEl.width !== drawW || canvasEl.height !== drawH) {
-        canvasEl.width = drawW;
-        canvasEl.height = drawH;
+      imgDecoding = false;
+      if (!connSid || connSid === activeSid()) {
+        var drawW = pendingImg.naturalWidth || frameW;
+        var drawH = pendingImg.naturalHeight || frameH;
+        if (canvasEl.width !== drawW || canvasEl.height !== drawH) {
+          canvasEl.width = drawW;
+          canvasEl.height = drawH;
+        }
+        ctx2d.drawImage(pendingImg, 0, 0, drawW, drawH);
+        hideLoading();
       }
-      ctx2d.drawImage(pendingImg, 0, 0, drawW, drawH);
-      hideLoading();
-      renderSomBadges();
+      if (queuedFrame) {
+        var next = queuedFrame;
+        queuedFrame = null;
+        handleFrame(next.msg, next.connSid);
+      }
+    };
+    pendingImg.onerror = function () {
+      imgDecoding = false;
+      queuedFrame = null;
     };
     pendingImg.src = "data:image/jpeg;base64," + msg.b64;
   }
@@ -671,8 +701,19 @@
       });
       canvasEl.addEventListener("wheel", function (e) {
         e.preventDefault();
-        var pt = canvasCoords(e);
-        sendWs({ type: "wheel", x: pt.x, y: pt.y, deltaY: e.deltaY });
+        wheelPt = canvasCoords(e);
+        wheelAccumY += e.deltaY;
+        if (!wheelTimer) {
+          wheelTimer = setTimeout(function () {
+            wheelTimer = null;
+            var dy = wheelAccumY;
+            var pt = wheelPt;
+            wheelAccumY = 0;
+            if (pt && Math.abs(dy) >= 1) {
+              sendWs({ type: "wheel", x: pt.x, y: pt.y, deltaY: dy });
+            }
+          }, 45);
+        }
       }, { passive: false });
       canvasEl.addEventListener("keydown", function (e) {
         if (e.isComposing || e.keyCode === 229) return;
