@@ -151,3 +151,28 @@ class TurnInputApiTest(ApiTestBase):
         self.assertEqual(self.call("POST","/api/sessions/s1/inputs",dict(body,nonce="late"))[0],409)
         self.assertEqual(db.count_messages("s1"),1)
         self.assertEqual(self.call("GET","/api/sessions/s1/queue")[1]["items"],[])
+
+    def test_steer_supports_file_and_folder_attachments(self):
+        import base64
+        db.save_messages("s1",[{"role":"user","content":"original","_mid":"root"}],{})
+        db.turn_started("s1","root");controller=inputs.TurnInputs("s1","root")
+        folder=Path(self.tmp)/"docs_dir";folder.mkdir(exist_ok=True)
+        body={
+            "user_mid":"root",
+            "nonce":"steer-with-file",
+            "message":"看下这个文件",
+            "attachments":[
+                {"kind":"text","name":"note.txt","mime":"text/plain","data":base64.b64encode(b"hello world").decode()},
+                {"kind":"folder","name":"docs_dir","path":str(folder),"data":""},
+            ],
+        }
+        code,res=self.call("POST","/api/sessions/s1/inputs",body)
+        self.assertEqual(code,200,res)
+        saved_items=inputs.list_inputs("s1","root")
+        self.assertEqual(len(saved_items),1)
+        self.assertIn("note.txt",saved_items[0]["text"])
+        content=saved_items[0].get("content")
+        self.assertIsInstance(content,list)
+        joined=" ".join(p.get("text","") for p in content if isinstance(p,dict))
+        self.assertIn("read_attachment",joined)
+        self.assertIn(str(folder),joined)

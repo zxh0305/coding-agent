@@ -352,11 +352,24 @@ class SessionRoutes:
         try:
             if self.command=="POST":
                 body=self._body()
-                if body.get("attachments") or body.get("skills"):
-                    raise ValueError("补充仅支持文字与引用，附件和技能请作为下一项发送")
-                ident=inputs.accept(sid,self.user["id"],body.get("user_mid"),body.get("nonce"),body.get("message"),
+                if body.get("skills"):
+                    raise ValueError("插话暂不支持切换技能，技能请作为下一项发送")
+                msg_text=body.get("message") or ""
+                msg_content=None
+                if body.get("attachments"):
+                    plain,user_message=_build_user_message(body,sid)
+                    if not plain or user_message is None:
+                        raise ValueError("附件无效或内容为空")
+                    att_names=[str(a.get("name") or "").strip() for a in (body.get("attachments") or [])[:6] if str(a.get("name") or "").strip()]
+                    if att_names and not any(n in plain for n in att_names):
+                        msg_text=f"{plain} [附件: {', '.join(att_names)}]"
+                    else:
+                        msg_text=plain
+                    msg_content=user_message.get("content")
+                ident=inputs.accept(sid,self.user["id"],body.get("user_mid"),body.get("nonce"),msg_text,
                                     body.get("references",[]),body.get("expected_workspace"),
-                                    lambda: bool((agent:=busref._running_agents.get(sid)) and agent.cancel_event and agent.cancel_event.is_set()))
+                                    lambda: bool((agent:=busref._running_agents.get(sid)) and agent.cancel_event and agent.cancel_event.is_set()),
+                                    content=msg_content)
                 busref._event_bus(sid).publish({"type":"turn_inputs_changed","user_mid":body.get("user_mid")})
                 return self._json({"session_id":sid,"supplement_id":ident})
             nonce=(self._query().get("nonce") or [None])[0]

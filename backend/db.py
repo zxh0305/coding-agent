@@ -352,6 +352,7 @@ MIGRATIONS: list[tuple[int, str | None]] = [
          "id TEXT PRIMARY KEY,item_id TEXT,level TEXT NOT NULL,"
          "rule_key TEXT NOT NULL UNIQUE,rule_value TEXT NOT NULL,"
          "enabled INTEGER NOT NULL DEFAULT 1,created_at REAL NOT NULL,updated_at REAL NOT NULL)"),
+    (43, "ALTER TABLE turn_inputs ADD COLUMN content_json TEXT"),
 ]
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]

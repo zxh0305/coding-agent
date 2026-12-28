@@ -5017,7 +5017,7 @@ async function send(overrideMode = null) {
   const text = inputEl.value.trim();
   if (!text && !attachments.length) return;
   const delivery = ConversationInputsUI.delivery(overrideMode);
-  const asSupplement = delivery.delivery === "steer" && !attachments.length && !editTarget
+  const asSupplement = delivery.delivery === "steer" && !editTarget
     && delivery.targetMid === activeTurnMid;
   if (text === "/compact") {  // 斜杠命令：手动压缩，不作为消息发送
     inputEl.value = "";
@@ -5158,7 +5158,7 @@ async function acceptQueued(item) {
     if (!accepted) {
       if (item.delivery !== "steer") await ServerQueueUI.ensureAvailable(item.sessionId);
       await api(`/api/sessions/${encodeURIComponent(item.sessionId)}/${item.delivery === "steer" ? "inputs" : "messages"}`, {method:"POST", body:JSON.stringify({
-        message:item.text, nonce:item.nonce, attachments:item.delivery === "steer" ? undefined : item.payloadAtts,
+        message:item.text, nonce:item.nonce, attachments:item.payloadAtts,
         skills:item.delivery === "steer" ? undefined : item.skills || [],
         user_mid:item.delivery === "steer" ? item.targetMid : undefined,
         references:item.references?.length ? item.references : undefined, expected_workspace:item.expectedWorkspace

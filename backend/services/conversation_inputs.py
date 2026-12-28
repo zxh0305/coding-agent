@@ -44,7 +44,7 @@ def referenced_content(content, references):
 
 def list_inputs(sid, mid=None, parents=None):
     with db._conn() as conn:
-        sql="SELECT id,user_mid,text,refs_json,state,created FROM turn_inputs WHERE session_id=?"
+        sql="SELECT id,user_mid,text,refs_json,state,created,content_json FROM turn_inputs WHERE session_id=?"
         args=[sid]
         if mid: sql+=" AND user_mid=?";args.append(mid)
         if parents is not None:
@@ -52,17 +52,30 @@ def list_inputs(sid, mid=None, parents=None):
             sql+=" AND user_mid IN ("+",".join("?" for _ in parents)+")";args.extend(parents)
         rows=conn.execute(sql+" ORDER BY created DESC,rowid DESC"+(" LIMIT 100" if not mid and parents is None else ""),args).fetchall()
         rows=list(reversed(rows))
-    return [{**{k:r[k] for k in ("id","user_mid","text","state","created")},"references":json.loads(r["refs_json"])} for r in rows]
+    out=[]
+    for r in rows:
+        item={**{k:r[k] for k in ("id","user_mid","text","state","created")},"references":json.loads(r["refs_json"])}
+        if r["content_json"]:
+            try:
+                item["content"]=json.loads(r["content_json"])
+            except Exception:
+                pass
+        out.append(item)
+    return out
 
 
-def accept(sid,uid,mid,nonce,text,references,expected_workspace,is_cancelled=None):
+def accept(sid,uid,mid,nonce,text,references,expected_workspace,is_cancelled=None,content=None):
     if not isinstance(mid,str) or not mid or len(mid)>128:
         raise ValueError("需要明确当前需求 ID")
-    if not isinstance(text,str) or not text.strip() or len(text.encode())>8192:
-        raise ValueError("补充正文不能为空，最多8KB")
+    text_clean=(text or "").strip() if isinstance(text,str) else ""
+    if not text_clean and content is None:
+        raise ValueError("补充正文或附件不能为空")
+    if len(text_clean.encode())>8192:
+        raise ValueError("补充正文最多8KB")
     if not isinstance(nonce,str) or not nonce or len(nonce)>128:
         raise ValueError("无效的补充标识")
-    digest=hashlib.sha256(json.dumps([sid,mid,text,references,expected_workspace],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    content_json=json.dumps(content,ensure_ascii=False) if content is not None else None
+    digest=hashlib.sha256(json.dumps([sid,mid,text_clean,references,expected_workspace,content_json],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     with db._conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
         old=conn.execute("SELECT id,digest FROM turn_inputs WHERE user_id=? AND nonce=?",(uid,nonce)).fetchone()
@@ -82,8 +95,9 @@ def accept(sid,uid,mid,nonce,text,references,expected_workspace,is_cancelled=Non
         if conn.execute("SELECT COUNT(*) FROM turn_inputs WHERE session_id=? AND user_mid=?",(sid,mid)).fetchone()[0]>=20:
             raise InputConflict("本回合已接收20条补充，请等待结束后发送下一项")
         ident=uuid.uuid4().hex
-        conn.execute("INSERT INTO turn_inputs VALUES(?,?,?,?,?,?,?,?,'accepted',?)",
-                     (ident,sid,mid,uid,nonce,digest,text.strip(),json.dumps(references,ensure_ascii=False),time.time()))
+        conn.execute("INSERT INTO turn_inputs(id,session_id,user_mid,user_id,nonce,digest,text,refs_json,state,created,content_json) "
+                     "VALUES(?,?,?,?,?,?,?,?,'accepted',?,?)",
+                     (ident,sid,mid,uid,nonce,digest,text_clean or "（附件）",json.dumps(references,ensure_ascii=False),time.time(),content_json))
     return ident
 
 
@@ -104,7 +118,8 @@ class TurnInputs:
         known={message.get("_mid") for message in agent.history}
         for item in pending:
             if item["id"] not in known:
-                agent.history.append({"role":"user","content":item["text"],"_mid":item["id"],
+                msg_content=item.get("content") if item.get("content") is not None else item["text"]
+                agent.history.append({"role":"user","content":msg_content,"_mid":item["id"],
                                       "_references":item["references"],"_supplement_of":self.mid})
         for message in agent.history:
             if message.get("_completion_feedback"):
