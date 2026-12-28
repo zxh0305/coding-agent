@@ -26,7 +26,7 @@
   <script>Icons.mount();</script>
   <link rel="stylesheet" href="style.css?v=20261228-g">
   <!-- 设计系统（2026-12 前端重做）：令牌层 + 组件视觉，必须加载在 style.css 之后 -->
-  <link rel="stylesheet" href="theme.css?v=20261228-wco4">
+  <link rel="stylesheet" href="theme.css?v=20261228-pop3">
   <link rel="stylesheet" href="vendor/xterm/xterm.css">
   <!-- highlight.js 主题（代码块高亮配色，配合 .md-pre 的深色底）。
        marked / DOMPurify / hljs 三个库 vendor 在 vendor/，任一缺失时
@@ -116,6 +116,7 @@
         <button id="git-chip" class="git-chip" title="查看当前项目文件夹的 Git 提交记录">
           <span class="git-chip-icon"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-git-branch"/></svg></span>
           <span id="git-chip-branch" class="git-chip-branch mono">Git</span>
+          <span id="git-chip-dirty" class="git-chip-dirty hidden" aria-hidden="true"></span>
         </button>
         <!-- 会话附件浮窗的入口：只看【已经上传落盘】的附件（用户视角的查看器），
              与工具栏的 📎（选本地文件、待发队列）是两回事，所以图标与位置都分开。
@@ -529,24 +530,27 @@
     <div class="perm-row" data-mode="yolo"><b><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-zap"/></svg> 完全访问</b><span class="hint">全部放行，不再弹确认卡（工作区外的路径仍拒绝）</span></div>
   </div>
 
-  <!-- Git 提交记录浮窗：右上角触发，列表 ↔ 详情两级 -->
+  <!-- Git 提交记录浮窗：锚定在顶栏按钮下方，列表 ↔ 详情两级，支持四角缩放 -->
   <div id="git-pop" class="git-pop hidden">
     <div class="git-head">
       <b><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-git-branch"/></svg> 提交记录</b>
       <button id="git-branch" class="git-branch mono" title="点击切换分支"></button>
-      <button id="git-close" class="git-x" title="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button>
+      <div class="git-head-actions">
+        <button id="git-refresh" class="git-x" type="button" title="刷新提交记录" aria-label="刷新提交记录"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-refresh-cw"/></svg></button>
+        <button id="git-close" class="git-x" type="button" title="关闭 (Esc)" aria-label="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
     </div>
-    <!-- 这个列表读的是「当前任务绑定的项目文件夹」里的仓库，不是服务进程的
-         cwd——多个任务各自绑不同项目时，这里显示的是当前任务那个 -->
-    <div id="git-scope" class="git-scope mono"></div>
     <div class="git-filter">
-      <button class="git-fbtn active" data-who="all">全部</button>
-      <button class="git-fbtn" data-who="me">我</button>
-      <button class="git-fbtn" data-who="other">他人</button>
-      <span id="git-dirty" class="git-dirty"></span>
+      <div class="git-fseg" role="tablist" aria-label="提交筛选">
+        <button class="git-fbtn active" data-who="all" type="button">全部</button>
+        <button class="git-fbtn" data-who="me" type="button">我</button>
+        <button class="git-fbtn" data-who="other" type="button">他人</button>
+      </div>
+      <button id="git-dirty" class="git-dirty" type="button" title="点击查看当前工作区未提交改动"></button>
     </div>
     <div id="git-body" class="git-body"></div>
     <div class="git-foot">
+      <span id="git-scope" class="git-scope mono"></span>
       <span id="git-identity" class="git-id mono"></span>
     </div>
   </div>
@@ -623,7 +627,10 @@
 
   <!-- 分支切换：浮窗内的二级小面板 -->
   <div id="git-branch-pop" class="git-branch-pop hidden">
-    <div class="gbp-head">切换分支</div>
+    <div class="gbp-head">
+      <input id="git-branch-search" class="gbp-search mono" type="search" placeholder="搜索本地分支…" autocomplete="off" spellcheck="false">
+    </div>
+    <div id="git-branch-dirty-tip" class="gbp-dirty-tip hidden"></div>
     <div id="git-branch-list" class="gbp-list"></div>
   </div>
 
@@ -719,9 +726,9 @@
   <script src="image_editor.js?v=20261225-d"></script>
   <script src="server_queue.js?v=20261226-b"></script>
   <script src="conversation_inputs.js?v=20261226-b"></script>
-  <script src="app.js?v=20261228-e"></script>
+  <script src="app.js?v=20261228-pop3"></script>
   <script src="model_center.js?v=20261228-d"></script>
-  <script src="browser_view.js?v=20261228-f"></script>
+  <script src="browser_view.js?v=20261228-g"></script>
   <script src="skills_state.js?v=20261225-d"></script>
   <script src="skills_view.js?v=20261225-d"></script>
   <script src="project_context_view.js?v=20261228-a"></script>
@@ -734,7 +741,7 @@
 <script src="vendor/xterm/addon-fit.js"></script>
 <script src="side_pane.js?v=20261225-s"></script>
 <script src="cmd_palette.js?v=20261225-g"></script>
-<script src="session_inspector.js?v=20261228-wpop"></script>
+<script src="session_inspector.js?v=20261228-pop1"></script>
 <script src="intent_guard.js?v=20261228-c"></script>
 <script src="evolution.js?v=20261228-c"></script>
 <script src="composer_dock.js?v=20261225-v"></script>

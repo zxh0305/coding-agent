@@ -490,8 +490,39 @@ class BrowserManager:
                 return False
         return bool(self._call(self._ensure_screencast, quality))
 
-    def set_frame_callback(self, cb) -> None:
-        self._on_frame_cb = cb
+    def _alloc_cdp_port(self) -> int:
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return int(s.getsockname()[1])
+
+    def cdp_page_ws_url(self) -> str:
+        """返回当前沙箱 Chromium 活跃页面的原生 CDP WebSocket 地址（供 FastAPI 异步直连）。"""
+        port = self._cdp_port
+        if not port or not self.is_open():
+            return ""
+        import urllib.request
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=1.0) as resp:
+                targets = json.loads(resp.read().decode("utf-8"))
+            pages = [t for t in targets if isinstance(t, dict) and t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+            if not pages:
+                return ""
+            # 优先匹配当前缓存 URL 的 page target，否则取最后一个 page
+            cur = self._cached_url
+            if cur:
+                for t in pages:
+                    if t.get("url") == cur:
+                        return str(t["webSocketDebuggerUrl"])
+            return str(pages[-1]["webSocketDebuggerUrl"])
+        except Exception:
+            return ""
+
+    def current_viewport(self) -> tuple[int, int]:
+        return int(self._viewport_size.get("width", VIEWPORT["width"])), int(self._viewport_size.get("height", VIEWPORT["height"]))
+
+    def update_cached_viewport(self, w: int, h: int) -> None:
+        self._viewport_size = {"width": int(w), "height": int(h)}
 
     def _ensure_screencast(self, quality: int) -> bool:
         import base64
@@ -800,6 +831,7 @@ class BrowserManager:
                 raise
             self._pw = sync_playwright().start()
             try:
+                self._cdp_port = self._alloc_cdp_port()
                 # 默认用 chromium（playwright install 装的内核，不依赖本机 Chrome）；
                 # 配了 BROWSER_CHROME_PATH / BROWSER_CHANNEL 则改用本机 Chrome 作为
                 # 合法降级路径——这正是"内核版本对不上"时最省事的一条路。
@@ -810,7 +842,12 @@ class BrowserManager:
                     device_scale_factor=2,
                     accept_downloads=True,
                     downloads_path=str(self._downloads_dir()),
-                    args=["--no-sandbox", "--disable-dev-shm-usage"],
+                    args=[
+                        "--no-sandbox",
+                        "--disable-dev-shm-usage",
+                        f"--remote-debugging-port={self._cdp_port}",
+                        "--remote-debugging-address=127.0.0.1",
+                    ],
                     **launch_opts,
                 )
                 self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
@@ -844,6 +881,8 @@ class BrowserManager:
             self._page = None
             self._ctx = None
             self._pw = None
+            self._cdp_port = 0
+            self._viewport_size = dict(VIEWPORT)
             self._manual = False
             self._takeover_reason = ""
             self._released.set()

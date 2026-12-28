@@ -336,24 +336,30 @@
   }
 
   function handleBinaryFrame(buf, connSid) {
-    if (!buf || buf.byteLength < 8 || !canvasEl || !ctx2d) return;
-    var dv = new DataView(buf, 0, 4);
-    var w = dv.getUint16(0, false) || 1280;
-    var h = dv.getUint16(2, false) || 800;
+    if (!buf || buf.byteLength < 10 || !canvasEl || !ctx2d) return;
+    // 5 字节头：[flags(1B: 0=jpeg, 1=png), width(2B BE), height(2B BE)] + 原始图像字节
+    var dv = new DataView(buf, 0, 5);
+    var flags = dv.getUint8(0);
+    var w = dv.getUint16(1, false) || 1280;
+    var h = dv.getUint16(3, false) || 800;
+    var mime = (flags === 1) ? "image/png" : "image/jpeg";
     if (!isOpen) {
       isOpen = true;
-      transportMode = "cdp";
+      transportMode = "async-cdp";
       syncViews();
       scheduleViewportSync();
     }
     if (imgDecoding) {
-      queuedFrame = { bin: buf, connSid: connSid };
+      // 无损 PNG 静帧优先保留，不被旧 JPEG 挤掉
+      if (!queuedFrame || flags === 1 || queuedFrame.flags !== 1) {
+        queuedFrame = { bin: buf, connSid: connSid, flags: flags };
+      }
       return;
     }
     imgDecoding = true;
     frameW = w;
     frameH = h;
-    var blob = new Blob([buf.slice(4)], { type: "image/jpeg" });
+    var blob = new Blob([buf.slice(5)], { type: mime });
     if (typeof createImageBitmap === "function") {
       createImageBitmap(blob).then(function (bmp) {
         imgDecoding = false;
@@ -532,7 +538,8 @@
         ctrlTextEl.textContent = "你正在手动操作浏览器（Agent 暂停等待）";
         ctrlBtnEl.textContent = "交回 Agent";
       } else {
-        ctrlTextEl.textContent = scopePrefix + (transportMode === "cdp" ? " · CDP 实时流" : "") + " · 点击画面可直接操作";
+        var modeTag = transportMode === "async-cdp" ? " · 异步 CDP 2×" : (transportMode === "cdp" ? " · CDP 实时流" : "");
+        ctrlTextEl.textContent = scopePrefix + modeTag + " · 点击画面可直接操作";
         ctrlBtnEl.textContent = "接管操作";
       }
     }
@@ -803,7 +810,7 @@
             if (pt && Math.abs(dy) >= 1) {
               sendWs({ type: "wheel", x: pt.x, y: pt.y, deltaY: dy });
             }
-          }, 45);
+          }, 16);
         }
       }, { passive: false });
       canvasEl.addEventListener("keydown", function (e) {
