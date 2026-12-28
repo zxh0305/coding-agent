@@ -137,19 +137,35 @@ def probe_turn_end(
             session_id=sid,
         ))
 
-    # 2. 单回合超长耗时 (> 60s) -> Latency (L3)
-    if duration_s >= 60.0:
+    # 2. 单回合超长耗时 (>= 120s) -> Latency (L3)，附带本回合工具调用统计明细供精准定位
+    if duration_s >= 120.0:
+        tool_counts: dict[str, int] = {}
+        recent_calls: list[str] = []
+        for msg in (history or [])[-40:]:
+            if msg.get("role") == "assistant":
+                for tc in (msg.get("tool_calls") or []):
+                    fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
+                    tname = str(fn.get("name") or "")
+                    if tname:
+                        tool_counts[tname] = tool_counts.get(tname, 0) + 1
+                        arg_preview = str(fn.get("arguments") or "")[:100].replace("\n", " ")
+                        recent_calls.append(f"{tname}({arg_preview})")
+        top_tools = ", ".join(f"{k}×{v}" for k, v in sorted(tool_counts.items(), key=lambda kv: -kv[1])[:6]) or "无工具调用（纯模型生成）"
         fp = f"fp_slow_turn_{sid[:8]}"
         created.append(db.upsert_evolution_item(
             fingerprint=fp,
             category="latency",
             level="L3",
             status="pending",
-            title=f"单回合耗时过长（{duration_s:.1f}s）",
-            metric=f"耗时 {duration_s:.1f}s（阈值 60s）",
-            summary="当前回合耗时偏高，可能存在串行 I/O、慢工具或冗余模型调用。",
-            evidence=f"[latency_probe] session={sid} duration_s={duration_s:.2f}",
-            diff_text="+ 建议排查慢工具并增加缓存或并发优化",
+            title=f"单回合耗时过长（{duration_s:.1f}s · {top_tools[:36]}）",
+            metric=f"耗时 {duration_s:.1f}s · 共 {sum(tool_counts.values())} 次工具调用",
+            summary=f"本回合耗时偏高，主要工具分布：{top_tools}。建议检查是否存在串行重复调用、慢命令或可缓存查询。",
+            evidence=(
+                f"[latency_probe] session={sid} duration_s={duration_s:.2f}\n"
+                f"[tool_counts] {top_tools}\n"
+                f"[recent_tool_calls]\n  " + "\n  ".join(recent_calls[-12:])
+            ),
+            diff_text="+ 根据上方工具调用明细定位耗时瓶颈并优化缓存或并发",
             source="probe",
             session_id=sid,
         ))

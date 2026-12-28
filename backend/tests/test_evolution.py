@@ -66,7 +66,7 @@ def test_probe_turn_end_and_l2_hot_apply(isolated_db):
         sid="sess-probe",
         outcome="error",
         error="RuntimeError: boom",
-        duration_s=65.0,
+        duration_s=135.0,
         history=big_history,
     )
     cats = {x["category"] for x in created}
