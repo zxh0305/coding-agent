@@ -1,15 +1,13 @@
-/* 自进化中心与本会话体检浮窗（Self-Evolution UI）
+/* 自进化中心与本会话体检面板（Self-Evolution UI — 右侧停靠版）
  * ===================================================
  * 1. 内容严格按 session_id 隔离（本会话体检仅看当前会话命中项，全局共享指纹去重修复）；
- * 2. 位置与展开态全局持久化（evolutionPosV1 / evolutionOpenV1），跨会话保持同一位置，与意图守卫独立可同时展开；
+ * 2. 挂载在右侧停靠检查器（SessionInspector）内，顶栏显示紧凑状态胶囊，0 遮挡正文；
  * 3. 常驻底部多图提报框（支持 ⌘V 贴图 / 拖放 / 多选上传 / 截屏 / 页面元素吸管 + 前端环形日志自动打包）；
  * 4. 完整自进化中心弹窗：L1/L2 0重启热生效、L3 evolve/next 批量修复与合并、活跃会话保护、发布历史与一键回滚。
  */
 (function () {
   "use strict";
 
-  var POS_KEY = "evolutionPosV1";
-  var OPEN_KEY = "evolutionOpenV1";
   var MAX_SHOTS = 4;
 
   var CAT_META = {
@@ -63,7 +61,6 @@
 
   // ---- 运行态 ----
   var activeSid = null;
-  var evoOpen = false;
   var composerFocused = false;
   var composerCat = "friction";
   var draftShots = []; // [{ id, name, data_url }]
@@ -78,17 +75,12 @@
   var pendingMergeIds = null;
   var pollTimer = null;
 
-  var slotEl = null;
-  var pillEl = null;
   var popEl = null;
   var studioEl = null;
   var guardEl = null;
   var lightboxEl = null;
   var pickerBoxEl = null;
   var pickerBannerEl = null;
-  var savedPos = null;
-  var slotDragging = false;
-  var suppressClickUntil = 0;
   var picking = false;
 
   // ---- 前端 4 类环形日志缓冲 ----
@@ -244,87 +236,6 @@
     } catch (_) {}
   }
 
-  // ---- 拖拽与全局位置持久化 ----
-  function loadJson(k, fb) {
-    try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch (_) { return fb; }
-  }
-  function saveJson(k, v) {
-    try {
-      if (v === null || v === undefined) localStorage.removeItem(k);
-      else localStorage.setItem(k, JSON.stringify(v));
-    } catch (_) {}
-  }
-
-  function applySlotPos(main, pos, preserveAlign) {
-    if (!slotEl || !main) return;
-    if (!pos) {
-      slotEl.style.left = "";
-      slotEl.style.top = "";
-      slotEl.style.right = "";
-      slotEl.classList.remove("is-left-anchor");
-      return;
-    }
-    var w = slotEl.offsetWidth || 180;
-    var h = slotEl.offsetHeight || 36;
-    var maxX = Math.max(10, main.clientWidth - w - 10);
-    var maxT = Math.max(56, main.clientHeight - h - 12);
-    slotEl.style.top = Math.max(56, Math.min(maxT, Math.round(pos.top))) + "px";
-    if (pos.side === "right" && typeof pos.right === "number") {
-      slotEl.style.right = Math.max(10, Math.min(maxX, Math.round(pos.right))) + "px";
-      slotEl.style.left = "auto";
-      if (!preserveAlign) slotEl.classList.remove("is-left-anchor");
-    } else {
-      slotEl.style.left = Math.max(10, Math.min(maxX, Math.round(pos.left || 0))) + "px";
-      slotEl.style.right = "auto";
-      if (!preserveAlign) slotEl.classList.add("is-left-anchor");
-    }
-  }
-
-  function bindSlotDrag(main, handleEl, isPill) {
-    handleEl.addEventListener("pointerdown", function (e) {
-      if (e.button !== 0) return;
-      if (e.target.closest("button:not(.evo-pill), input, textarea")) return;
-      var sx = e.clientX, sy = e.clientY;
-      var mr = main.getBoundingClientRect(), sr = slotEl.getBoundingClientRect();
-      var ox = sr.left - mr.left, oy = sr.top - mr.top;
-      var moved = false, lastPos = null;
-
-      function onMove(ev) {
-        var dx = ev.clientX - sx, dy = ev.clientY - sy;
-        if (!moved) {
-          if (Math.hypot(dx, dy) < 5) return;
-          moved = true;
-          slotDragging = true;
-          slotEl.classList.add("is-dragging");
-        }
-        ev.preventDefault();
-        lastPos = { side: "left", left: ox + dx, top: oy + dy };
-        applySlotPos(main, lastPos, true);
-      }
-      function onUp() {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onUp);
-        slotDragging = false;
-        slotEl.classList.remove("is-dragging");
-        if (moved && lastPos) {
-          if (isPill) suppressClickUntil = Date.now() + 220;
-          var r = slotEl.getBoundingClientRect(), m = main.getBoundingClientRect();
-          var cx = (r.left + r.right) / 2 - m.left;
-          var top = Math.round(r.top - m.top);
-          savedPos = cx >= m.width / 2
-            ? { side: "right", right: Math.max(10, Math.round(m.right - r.right)), top: top }
-            : { side: "left", left: Math.max(10, Math.round(r.left - m.left)), top: top };
-          saveJson(POS_KEY, savedPos);
-          applySlotPos(main, savedPos);
-        }
-      }
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
-    });
-  }
-
   // ---- 多图读取 & 屏幕截图 & 元素吸管 ----
   function addImageFiles(fileList) {
     var files = Array.prototype.slice.call(fileList || []).filter(function (f) {
@@ -410,84 +321,62 @@
 
   // ---- DOM 挂载 ----
   function ensureMounted() {
-    if (slotEl) return;
-    var main = document.querySelector("main.main");
-    if (!main) return;
+    if (popEl) return;
+    var mount = window.SessionInspector && window.SessionInspector.getMount("evo");
+    if (!mount) return;
 
-    evoOpen = Boolean(loadJson(OPEN_KEY, false));
-    savedPos = loadJson(POS_KEY, null);
-
-    // 1. 悬浮槽（独立于意图守卫）
-    slotEl = document.createElement("div");
-    slotEl.id = "evolution-slot";
-    slotEl.className = "evo-slot float-twin-slot hidden";
-    slotEl.innerHTML =
-      '<button type="button" class="evo-pill float-twin-pill" title="点击展开 · 按住拖动位置">' +
-        '<span class="evo-dot float-twin-dot"></span>' +
-        '<span class="evo-pill-txt">本会话健康</span>' +
-        '<span class="evo-pill-ready hidden"></span>' +
-      '</button>' +
-      '<section class="evo-card float-twin-card hidden" aria-label="本会话体检">' +
-        '<div class="evo-head float-twin-head" title="按住拖动位置（全局同步）· 双击复位">' +
-          '<div class="float-twin-head-left">' +
-            '<svg class="evo-head-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48 2.83-2.83"/></svg>' +
-            '<span class="evo-title">本会话体检</span>' +
-            '<span class="evo-sid-badge mono"></span>' +
-          '</div>' +
-          '<button type="button" class="evo-close float-twin-icon-btn" title="收起为胶囊">' +
-            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>' +
-          '</button>' +
+    // 1. 停靠式本会话体检面板
+    popEl = document.createElement("div");
+    popEl.className = "evo-card is-docked";
+    popEl.setAttribute("aria-label", "本会话体检");
+    popEl.innerHTML =
+      '<div class="evo-metrics float-twin-metrics">' +
+        '<div><div class="ft-m-k">平均耗时</div><div class="ft-m-v mono evo-m-lat">0s</div></div>' +
+        '<div><div class="ft-m-k">累计 Token</div><div class="ft-m-v mono evo-m-tok">0</div></div>' +
+        '<div><div class="ft-m-k">用户摩擦</div><div class="ft-m-v mono evo-m-fri">0 次</div></div>' +
+      '</div>' +
+      '<div class="evo-pop-list"></div>' +
+      '<form class="evo-composer">' +
+        '<div class="evo-drop-mask hidden">松开即可添加到问题截图</div>' +
+        '<div class="evo-media-tray hidden">' +
+          '<div class="evo-shots-grid"></div>' +
+          '<div class="evo-el-chip hidden"></div>' +
         '</div>' +
-        '<div class="evo-metrics float-twin-metrics">' +
-          '<div><div class="ft-m-k">平均耗时</div><div class="ft-m-v mono evo-m-lat">0s</div></div>' +
-          '<div><div class="ft-m-k">累计 Token</div><div class="ft-m-v mono evo-m-tok">0</div></div>' +
-          '<div><div class="ft-m-k">用户摩擦</div><div class="ft-m-v mono evo-m-fri">0 次</div></div>' +
-        '</div>' +
-        '<div class="evo-pop-list"></div>' +
-        '<form class="evo-composer">' +
-          '<div class="evo-drop-mask hidden">松开即可添加到问题截图</div>' +
-          '<div class="evo-media-tray hidden">' +
-            '<div class="evo-shots-grid"></div>' +
-            '<div class="evo-el-chip hidden"></div>' +
-          '</div>' +
-          '<div class="evo-comp-box">' +
-            '<textarea class="evo-comp-input" rows="1" placeholder="记一条问题（可直接 ⌘V 贴图 / 拖入截图）"></textarea>' +
-            '<div class="evo-comp-bar">' +
-              '<div class="evo-comp-tools">' +
-                '<button type="button" class="evo-tool-btn evo-btn-img" title="上传本地图片（最多 4 张）">' +
-                  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>' +
-                  '<span>图片</span>' +
-                '</button>' +
-                '<button type="button" class="evo-tool-btn evo-btn-shot" title="一键截取当前画面">' +
-                  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>' +
-                  '<span>截屏</span>' +
-                '</button>' +
-                '<button type="button" class="evo-tool-btn evo-btn-pick" title="点选页面元素定位">' +
-                  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/><circle cx="12" cy="12" r="2"/></svg>' +
-                  '<span>选元素</span>' +
-                '</button>' +
-                '<input type="file" class="evo-file-input hidden" accept="image/*" multiple />' +
-              '</div>' +
-              '<button type="submit" class="evo-comp-submit">记入</button>' +
+        '<div class="evo-comp-box">' +
+          '<textarea class="evo-comp-input" rows="1" placeholder="记一条问题（可直接 ⌘V 贴图 / 拖入截图）"></textarea>' +
+          '<div class="evo-comp-bar">' +
+            '<div class="evo-comp-tools">' +
+              '<button type="button" class="evo-tool-btn evo-btn-img" title="上传本地图片（最多 4 张）">' +
+                '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>' +
+                '<span>图片</span>' +
+              '</button>' +
+              '<button type="button" class="evo-tool-btn evo-btn-shot" title="一键截取当前画面">' +
+                '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>' +
+                '<span>截屏</span>' +
+              '</button>' +
+              '<button type="button" class="evo-tool-btn evo-btn-pick" title="点选页面元素定位">' +
+                '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/><circle cx="12" cy="12" r="2"/></svg>' +
+                '<span>选元素</span>' +
+              '</button>' +
+              '<input type="file" class="evo-file-input hidden" accept="image/*" multiple />' +
             '</div>' +
+            '<button type="submit" class="evo-comp-submit">记入</button>' +
           '</div>' +
-          '<div class="evo-comp-extra hidden">' +
-            '<div class="evo-comp-cats-row">' +
-              '<div class="evo-comp-cats"></div>' +
-              '<span class="evo-shot-cnt mono">0/4 图</span>' +
-            '</div>' +
-            '<div class="evo-comp-ctx">自动附带前端日志、操作轨迹与最近 3 轮上下文</div>' +
-          '</div>' +
-        '</form>' +
-        '<div class="evo-foot float-twin-foot">' +
-          '<span class="evo-global-ready">evolve/next 与 main 同步</span>' +
-          '<button type="button" class="evo-open-studio-btn">自进化中心 →</button>' +
         '</div>' +
-      '</section>';
+        '<div class="evo-comp-extra hidden">' +
+          '<div class="evo-comp-cats-row">' +
+            '<div class="evo-comp-cats"></div>' +
+            '<span class="evo-shot-cnt mono">0/4 图</span>' +
+          '</div>' +
+          '<div class="evo-comp-ctx">自动附带前端日志、操作轨迹与最近 3 轮上下文</div>' +
+        '</div>' +
+      '</form>' +
+      '<div class="evo-foot float-twin-foot">' +
+        '<span class="evo-global-ready">evolve/next 与 main 同步</span>' +
+        '<button type="button" class="evo-open-studio-btn">自进化中心 →</button>' +
+      '</div>';
 
-    main.appendChild(slotEl);
-    pillEl = slotEl.querySelector(".evo-pill");
-    popEl = slotEl.querySelector(".evo-card");
+    mount.appendChild(popEl);
 
     // 2. 自进化中心弹窗 + 活跃保护弹窗 + Lightbox + 元素吸管层
     studioEl = document.createElement("div");
@@ -580,38 +469,18 @@
     pickerBannerEl.querySelector(".evo-picker-cancel").addEventListener("click", stopPicker);
     document.body.appendChild(pickerBannerEl);
 
-    // 绑定拖拽 & 开关事件
-    var headEl = slotEl.querySelector(".evo-head");
-    bindSlotDrag(main, headEl, false);
-    bindSlotDrag(main, pillEl, true);
-    headEl.addEventListener("dblclick", function (e) {
-      if (e.target.closest("button")) return;
-      savedPos = null;
-      saveJson(POS_KEY, null);
-      applySlotPos(main, null);
-      showHint("本会话体检浮窗已复位到右上角");
-    });
-
-    pillEl.addEventListener("click", function () {
-      if (Date.now() < suppressClickUntil) return;
-      evoOpen = !evoOpen;
-      saveJson(OPEN_KEY, evoOpen);
-      renderFloating();
-      if (evoOpen) fetchSessionView();
-      if (savedPos) applySlotPos(main, savedPos);
-    });
-    slotEl.querySelector(".evo-close").addEventListener("click", function () {
-      evoOpen = false;
-      saveJson(OPEN_KEY, false);
-      renderFloating();
-      if (savedPos) applySlotPos(main, savedPos);
-    });
+    // 监听右侧停靠面板展开时刷新会话体检数据
+    if (window.SessionInspector && typeof window.SessionInspector.onOpenChange === "function") {
+      window.SessionInspector.onOpenChange(function (isOpen) {
+        if (isOpen && activeSid) fetchSessionView();
+      });
+    }
 
     // 常驻提报框事件
-    var compForm = slotEl.querySelector(".evo-composer");
-    var compInput = slotEl.querySelector(".evo-comp-input");
-    var fileInput = slotEl.querySelector(".evo-file-input");
-    var dropMask = slotEl.querySelector(".evo-drop-mask");
+    var compForm = popEl.querySelector(".evo-composer");
+    var compInput = popEl.querySelector(".evo-comp-input");
+    var fileInput = popEl.querySelector(".evo-file-input");
+    var dropMask = popEl.querySelector(".evo-drop-mask");
 
     compInput.addEventListener("focus", function () { composerFocused = true; renderComposer(); });
     compInput.addEventListener("input", function () { renderComposer(); });
@@ -628,10 +497,10 @@
       dropMask.classList.add("hidden");
       if (e.dataTransfer && e.dataTransfer.files) addImageFiles(e.dataTransfer.files);
     });
-    slotEl.querySelector(".evo-btn-img").addEventListener("click", function () { fileInput.click(); });
+    popEl.querySelector(".evo-btn-img").addEventListener("click", function () { fileInput.click(); });
     fileInput.addEventListener("change", function (e) { addImageFiles(e.target.files); e.target.value = ""; });
-    slotEl.querySelector(".evo-btn-shot").addEventListener("click", captureViewportShot);
-    slotEl.querySelector(".evo-btn-pick").addEventListener("click", startPicker);
+    popEl.querySelector(".evo-btn-shot").addEventListener("click", captureViewportShot);
+    popEl.querySelector(".evo-btn-pick").addEventListener("click", startPicker);
 
     compForm.addEventListener("submit", async function (e) {
       e.preventDefault();
@@ -666,7 +535,7 @@
       }
     });
 
-    slotEl.querySelector(".evo-open-studio-btn").addEventListener("click", function () { openStudio("session"); });
+    popEl.querySelector(".evo-open-studio-btn").addEventListener("click", function () { openStudio("session"); });
 
     // Studio 事件
     studioEl.addEventListener("click", function (e) { if (e.target === studioEl) closeStudio(); });
@@ -772,24 +641,16 @@
         else if (studioOpen) closeStudio();
       }
     });
-
-    if (typeof ResizeObserver !== "undefined") {
-      new ResizeObserver(function () {
-        // 拖拽中不要回写旧位置，否则每帧会被拉回 savedPos 造成跳动
-        if (savedPos && !slotDragging) applySlotPos(main, savedPos);
-      }).observe(main);
-    }
-    if (savedPos) applySlotPos(main, savedPos);
   }
 
   function renderComposer() {
-    if (!slotEl) return;
-    var inp = slotEl.querySelector(".evo-comp-input");
+    if (!popEl) return;
+    var inp = popEl.querySelector(".evo-comp-input");
     var showExtra = composerFocused || draftShots.length > 0 || Boolean(draftEl) || Boolean((inp.value || "").trim());
-    slotEl.querySelector(".evo-comp-extra").classList.toggle("hidden", !showExtra);
+    popEl.querySelector(".evo-comp-extra").classList.toggle("hidden", !showExtra);
     inp.rows = showExtra ? 2 : 1;
 
-    var catsBox = slotEl.querySelector(".evo-comp-cats");
+    var catsBox = popEl.querySelector(".evo-comp-cats");
     catsBox.replaceChildren();
     ["friction", "bug", "latency", "token"].forEach(function (k) {
       var b = document.createElement("button");
@@ -799,13 +660,13 @@
       b.addEventListener("click", function () { composerCat = k; renderComposer(); });
       catsBox.appendChild(b);
     });
-    slotEl.querySelector(".evo-shot-cnt").textContent = draftShots.length + "/" + MAX_SHOTS + " 图";
-    slotEl.querySelector(".evo-comp-ctx").textContent =
+    popEl.querySelector(".evo-shot-cnt").textContent = draftShots.length + "/" + MAX_SHOTS + " 图";
+    popEl.querySelector(".evo-comp-ctx").textContent =
       "自动附带 · 前端日志 " + feLogs.length + " 条 · 操作轨迹 " + feBreadcrumbs.length + " 步 · 最近 3 轮";
 
-    var tray = slotEl.querySelector(".evo-media-tray");
-    var grid = slotEl.querySelector(".evo-shots-grid");
-    var elChip = slotEl.querySelector(".evo-el-chip");
+    var tray = popEl.querySelector(".evo-media-tray");
+    var grid = popEl.querySelector(".evo-shots-grid");
+    var elChip = popEl.querySelector(".evo-el-chip");
     tray.classList.toggle("hidden", !(draftShots.length || draftEl));
 
     grid.replaceChildren();
@@ -833,12 +694,13 @@
 
   function renderFloating() {
     ensureMounted();
-    if (!slotEl) return;
+    if (!popEl) return;
     if (!activeSid) {
-      slotEl.classList.add("hidden");
+      if (window.SessionInspector) {
+        window.SessionInspector.updateEvoPill({ visible: false, level: "ok", label: "体检正常", readyCount: 0, sid: "" });
+      }
       return;
     }
-    slotEl.classList.remove("hidden");
 
     var items = sessionData.items || [];
     var warnCnt = items.filter(function (x) {
@@ -846,32 +708,32 @@
     }).length;
     var globalReady = Number(sessionData.global_ready_count) || 0;
 
-    var dot = slotEl.querySelector(".evo-dot");
-    var txt = slotEl.querySelector(".evo-pill-txt");
-    var badge = slotEl.querySelector(".evo-pill-ready");
-    if (!items.length) {
-      dot.className = "evo-dot float-twin-dot is-ok";
-      txt.textContent = "本会话健康";
-    } else if (warnCnt) {
-      dot.className = "evo-dot float-twin-dot is-warn is-pulse";
-      txt.textContent = "本会话 " + items.length + " 项待处理";
-    } else {
-      dot.className = "evo-dot float-twin-dot is-ok is-pulse";
-      txt.textContent = "本会话 " + items.length + " 项就绪";
+    var level = "ok";
+    var label = "体检正常";
+    if (warnCnt) {
+      level = "warn";
+      label = items.length + " 项待处理";
+    } else if (items.length) {
+      level = "ready";
+      label = items.length + " 项就绪";
     }
-    badge.classList.toggle("hidden", !globalReady);
-    badge.textContent = globalReady + " 可合并";
 
-    popEl.classList.toggle("hidden", !evoOpen);
-    if (!evoOpen) return;
+    if (window.SessionInspector) {
+      window.SessionInspector.updateEvoPill({
+        visible: true,
+        level: level,
+        label: label,
+        readyCount: globalReady,
+        sid: activeSid,
+      });
+    }
 
-    slotEl.querySelector(".evo-sid-badge").textContent = activeSid.slice(0, 8);
     var m = sessionData.metrics || {};
-    slotEl.querySelector(".evo-m-lat").textContent = formatLatency(m.avg_latency_s);
-    slotEl.querySelector(".evo-m-tok").textContent = formatTokens(m.total_tokens);
-    slotEl.querySelector(".evo-m-fri").textContent = (Number(m.friction_count) || 0) + " 次";
+    popEl.querySelector(".evo-m-lat").textContent = formatLatency(m.avg_latency_s);
+    popEl.querySelector(".evo-m-tok").textContent = formatTokens(m.total_tokens);
+    popEl.querySelector(".evo-m-fri").textContent = (Number(m.friction_count) || 0) + " 次";
 
-    var listBox = slotEl.querySelector(".evo-pop-list");
+    var listBox = popEl.querySelector(".evo-pop-list");
     listBox.replaceChildren();
     if (!items.length) {
       listBox.innerHTML = '<div class="evo-pop-empty">当前会话运行顺畅，暂未发现异常</div>';
@@ -907,7 +769,7 @@
     }
 
     renderComposer();
-    slotEl.querySelector(".evo-global-ready").textContent =
+    popEl.querySelector(".evo-global-ready").textContent =
       globalReady ? ("全局 " + globalReady + " 项 L3 可批量合并") : "evolve/next 与 main 同步";
   }
 

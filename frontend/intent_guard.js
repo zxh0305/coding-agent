@@ -1,16 +1,14 @@
-/* 会话意图守卫 2.0（Intent & Drift Guard）
+/* 会话意图守卫 2.0（Intent & Drift Guard — 右侧停靠版）
  * ===================================================
  * 1. 严格按 session_id 隔离内容：切换会话瞬间切换意图/约束/步骤轨迹/偏航态；
- * 2. 位置全局持久化（intentGuardPosV1）：任意会话拖动后，所有会话保持同一位置，双击顶栏复位；
- * 3. 与自进化浮窗（evolution.js）共享统一玻璃拟态、32px 胶囊与 360px 浮卡设计，独立开关可同时展开；
- * 4. 支持在线修正核心意图、Pin/移除硬约束、可编辑偏航纠偏、放行本次，以及高频纠偏一键沉淀为自进化 L1 规则。
+ * 2. 挂载在右侧停靠检查器（SessionInspector）内，顶栏显示紧凑状态胶囊，0 遮挡对话正文；
+ * 3. 支持在线修正核心意图、Pin/移除硬约束、可编辑偏航纠偏、放行本次，以及高频纠偏一键沉淀为自进化 L1 规则。
  */
 (function () {
   "use strict";
 
   var STORAGE_COLLAPSED_KEY = "intentGuardCollapsedV1";
   var STORAGE_DISMISSED_KEY = "intentGuardDismissedV1";
-  var STORAGE_POS_KEY = "intentGuardPosV1";
   var MAX_PERSISTED_SESSIONS = 120;
 
   function readStorageMap(storage, key) {
@@ -122,12 +120,7 @@
 
   var store = createIntentGuardStore();
   var steerHandler = null;
-  var autoCompact = false;
-  var slotEl = null;
   var cardEl = null;
-  var pillEl = null;
-  var savedPos = null;
-  var suppressPillClickUntil = 0;
   var editingGoal = false;
   var addingConstraint = false;
 
@@ -172,226 +165,83 @@
     }
   }
 
-  function loadSavedPos() {
-    try {
-      var raw = localStorage.getItem(STORAGE_POS_KEY);
-      if (!raw) return null;
-      var p = JSON.parse(raw);
-      if (!p || typeof p.top !== "number") return null;
-      if (p.side === "right" && typeof p.right === "number") return p;
-      if (p.side === "left" && typeof p.left === "number") return p;
-      if (typeof p.left === "number") return { side: "left", left: p.left, top: p.top };
-    } catch (_) {}
-    return null;
-  }
-
-  function persistPos(pos) {
-    savedPos = pos;
-    try {
-      if (!pos) localStorage.removeItem(STORAGE_POS_KEY);
-      else localStorage.setItem(STORAGE_POS_KEY, JSON.stringify(pos));
-    } catch (_) {}
-  }
-
-  function applySlotPos(main, pos, preserveAlign) {
-    if (!slotEl || !main) return;
-    if (!pos) {
-      slotEl.style.left = "";
-      slotEl.style.top = "";
-      slotEl.style.right = "";
-      slotEl.classList.remove("is-left-anchor");
-      return;
-    }
-    var w = slotEl.offsetWidth || 244;
-    var h = slotEl.offsetHeight || 36;
-    var maxH = Math.max(10, main.clientWidth - w - 10);
-    var maxT = Math.max(56, main.clientHeight - h - 12);
-    var top = Math.max(56, Math.min(maxT, Math.round(pos.top)));
-    slotEl.style.top = top + "px";
-    if (pos.side === "right" && typeof pos.right === "number") {
-      var right = Math.max(10, Math.min(maxH, Math.round(pos.right)));
-      slotEl.style.right = right + "px";
-      slotEl.style.left = "auto";
-      if (!preserveAlign) slotEl.classList.remove("is-left-anchor");
-    } else {
-      var left = Math.max(10, Math.min(maxH, Math.round(pos.left || 0)));
-      slotEl.style.left = left + "px";
-      slotEl.style.right = "auto";
-      if (!preserveAlign) slotEl.classList.add("is-left-anchor");
-    }
-  }
-
-  function bindSlotDrag(main, handleEl, isPill) {
-    handleEl.addEventListener("pointerdown", function (e) {
-      if (e.button !== 0) return;
-      if (e.target.closest("button:not(.intent-pill), input, textarea")) return;
-      var startX = e.clientX;
-      var startY = e.clientY;
-      var mainRect = main.getBoundingClientRect();
-      var slotRect = slotEl.getBoundingClientRect();
-      var origLeft = slotRect.left - mainRect.left;
-      var origTop = slotRect.top - mainRect.top;
-      var moved = false;
-      var lastPos = null;
-
-      function onMove(ev) {
-        var dx = ev.clientX - startX;
-        var dy = ev.clientY - startY;
-        if (!moved) {
-          if (Math.hypot(dx, dy) < 5) return;
-          moved = true;
-          slotEl.classList.add("is-dragging");
-        }
-        ev.preventDefault();
-        lastPos = { side: "left", left: origLeft + dx, top: origTop + dy };
-        applySlotPos(main, lastPos, true);
-      }
-
-      function onUp() {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onUp);
-        slotEl.classList.remove("is-dragging");
-        if (moved && lastPos) {
-          if (isPill) suppressPillClickUntil = Date.now() + 220;
-          var r = slotEl.getBoundingClientRect();
-          var mr = main.getBoundingClientRect();
-          var centerX = (r.left + r.right) / 2 - mr.left;
-          var topVal = Math.round(r.top - mr.top);
-          var anchored = centerX >= mr.width / 2
-            ? { side: "right", right: Math.max(10, Math.round(mr.right - r.right)), top: topVal }
-            : { side: "left", left: Math.max(10, Math.round(r.left - mr.left)), top: topVal };
-          persistPos(anchored);
-          applySlotPos(main, anchored);
-        }
-      }
-
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
-    });
-  }
-
   function ensureMounted() {
-    if (slotEl) return;
-    var main = document.querySelector("main.main");
-    if (!main) return;
+    if (cardEl) return;
+    var mount = window.SessionInspector && window.SessionInspector.getMount("intent");
+    if (!mount) return;
 
-    slotEl = document.createElement("div");
-    slotEl.id = "intent-guard-slot";
-    slotEl.className = "intent-guard-slot float-twin-slot hidden";
-    slotEl.innerHTML =
-      '<button type="button" class="intent-pill float-twin-pill hidden" title="点击展开 · 按住拖动位置">' +
-        '<span class="intent-dot float-twin-dot"></span>' +
-        '<span class="intent-pill-txt">方向一致</span>' +
-        '<span class="intent-pill-badge hidden">偏航</span>' +
-      '</button>' +
-      '<aside class="intent-card float-twin-card hidden" aria-label="意图守卫">' +
-        '<div class="intent-head float-twin-head" title="按住拖动位置（全局同步）· 双击复位">' +
-          '<div class="intent-head-left float-twin-head-left">' +
-            '<svg class="intent-head-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>' +
-            '<span class="intent-title">意图守卫</span>' +
-            '<span class="intent-sid-badge mono"></span>' +
+    cardEl = document.createElement("div");
+    cardEl.className = "intent-card is-docked";
+    cardEl.setAttribute("aria-label", "意图守卫");
+    cardEl.innerHTML =
+      '<div class="intent-metrics float-twin-metrics">' +
+        '<div><div class="ft-m-k">对齐状态</div><div class="ft-m-v intent-m-status">方向一致</div></div>' +
+        '<div><div class="ft-m-k">执行步数</div><div class="ft-m-v mono intent-m-steps">0 步</div></div>' +
+        '<div><div class="ft-m-k">硬约束</div><div class="ft-m-v mono intent-m-cons">0 条</div></div>' +
+      '</div>' +
+      '<div class="intent-body">' +
+        '<div class="intent-sec">' +
+          '<div class="intent-sec-row">' +
+            '<span class="intent-k">当前核心意图</span>' +
+            '<button type="button" class="intent-link-btn intent-edit-goal-btn">修正意图</button>' +
           '</div>' +
-          '<button type="button" class="intent-close float-twin-icon-btn" title="收起为胶囊" aria-label="收起">' +
-            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>' +
-          '</button>' +
+          '<div class="intent-goal"></div>' +
+          '<form class="intent-goal-form hidden">' +
+            '<textarea class="intent-goal-input" rows="2" placeholder="输入你希望智能体坚持的核心目标…"></textarea>' +
+            '<div class="intent-inline-acts">' +
+              '<button type="button" class="intent-btn-ghost intent-goal-cancel">取消</button>' +
+              '<button type="submit" class="intent-btn-primary">保存并同步</button>' +
+            '</div>' +
+          '</form>' +
         '</div>' +
-        '<div class="intent-metrics float-twin-metrics">' +
-          '<div><div class="ft-m-k">对齐状态</div><div class="ft-m-v intent-m-status">方向一致</div></div>' +
-          '<div><div class="ft-m-k">执行步数</div><div class="ft-m-v mono intent-m-steps">0 步</div></div>' +
-          '<div><div class="ft-m-k">硬约束</div><div class="ft-m-v mono intent-m-cons">0 条</div></div>' +
+        '<div class="intent-sec">' +
+          '<div class="intent-sec-row">' +
+            '<span class="intent-k">生效中的硬约束</span>' +
+            '<button type="button" class="intent-link-btn intent-add-cons-btn">+ 添加约束</button>' +
+          '</div>' +
+          '<div class="intent-tags"></div>' +
+          '<form class="intent-cons-form hidden">' +
+            '<input type="text" class="intent-cons-input" placeholder="如：只读不改源码、只查测试库…" />' +
+            '<button type="submit" class="intent-btn-dark">Pin</button>' +
+          '</form>' +
         '</div>' +
-        '<div class="intent-body">' +
-          '<div class="intent-sec">' +
-            '<div class="intent-sec-row">' +
-              '<span class="intent-k">当前核心意图</span>' +
-              '<button type="button" class="intent-link-btn intent-edit-goal-btn">修正意图</button>' +
-            '</div>' +
-            '<div class="intent-goal"></div>' +
-            '<form class="intent-goal-form hidden">' +
-              '<textarea class="intent-goal-input" rows="2" placeholder="输入你希望智能体坚持的核心目标…"></textarea>' +
-              '<div class="intent-inline-acts">' +
-                '<button type="button" class="intent-btn-ghost intent-goal-cancel">取消</button>' +
-                '<button type="submit" class="intent-btn-primary">保存并同步</button>' +
-              '</div>' +
-            '</form>' +
+        '<div class="intent-drift hidden">' +
+          '<div class="intent-drift-head">' +
+            '<span class="intent-drift-title">检测到偏离约束</span>' +
+            '<button type="button" class="intent-ignore-btn">忽略</button>' +
           '</div>' +
-          '<div class="intent-sec">' +
-            '<div class="intent-sec-row">' +
-              '<span class="intent-k">生效中的硬约束</span>' +
-              '<button type="button" class="intent-link-btn intent-add-cons-btn">+ 添加约束</button>' +
-            '</div>' +
-            '<div class="intent-tags"></div>' +
-            '<form class="intent-cons-form hidden">' +
-              '<input type="text" class="intent-cons-input" placeholder="如：只读不改源码、只查测试库…" />' +
-              '<button type="submit" class="intent-btn-dark">Pin</button>' +
-            '</form>' +
-          '</div>' +
-          '<div class="intent-drift hidden">' +
-            '<div class="intent-drift-head">' +
-              '<span class="intent-drift-title">检测到偏离约束</span>' +
-              '<button type="button" class="intent-ignore-btn">忽略</button>' +
-            '</div>' +
-            '<div class="intent-drift-reason"></div>' +
-            '<input type="text" class="intent-steer-input" placeholder="可微调纠偏话术…" />' +
-            '<div class="intent-drift-acts">' +
-              '<button type="button" class="intent-steer-btn">发送插话纠偏</button>' +
-              '<button type="button" class="intent-allow-btn">允许本次</button>' +
-            '</div>' +
-          '</div>' +
-          '<div class="intent-sec intent-sec-sep">' +
-            '<div class="intent-sec-row">' +
-              '<span class="intent-k">智能体最近动作</span>' +
-              '<span class="intent-running-tag"></span>' +
-            '</div>' +
-            '<div class="intent-action"></div>' +
-            '<div class="intent-steps-trail"></div>' +
+          '<div class="intent-drift-reason"></div>' +
+          '<input type="text" class="intent-steer-input" placeholder="可微调纠偏话术…" />' +
+          '<div class="intent-drift-acts">' +
+            '<button type="button" class="intent-steer-btn">发送插话纠偏</button>' +
+            '<button type="button" class="intent-allow-btn">允许本次</button>' +
           '</div>' +
         '</div>' +
-        '<div class="intent-foot float-twin-foot">' +
-          '<span class="intent-foot-txt">双击顶栏可复位到右上角</span>' +
-          '<button type="button" class="intent-promote-btn hidden">沉淀为 L1 规则</button>' +
+        '<div class="intent-sec intent-sec-sep">' +
+          '<div class="intent-sec-row">' +
+            '<span class="intent-k">智能体最近动作</span>' +
+            '<span class="intent-running-tag"></span>' +
+          '</div>' +
+          '<div class="intent-action"></div>' +
+          '<div class="intent-steps-trail"></div>' +
         '</div>' +
-      '</aside>';
+      '</div>' +
+      '<div class="intent-foot float-twin-foot hidden">' +
+        '<span class="intent-foot-txt"></span>' +
+        '<button type="button" class="intent-promote-btn">沉淀为 L1 规则</button>' +
+      '</div>';
 
-    main.appendChild(slotEl);
-    cardEl = slotEl.querySelector(".intent-card");
-    pillEl = slotEl.querySelector(".intent-pill");
-
-    slotEl.querySelector(".intent-close").addEventListener("click", function () {
-      store.setCollapsed(true);
-      render();
-    });
-    pillEl.addEventListener("click", function () {
-      if (Date.now() < suppressPillClickUntil) return;
-      var st = store.getActiveState();
-      var currentlyClosed = cardEl.classList.contains("hidden");
-      store.setCollapsed(!currentlyClosed);
-      render();
-      if (savedPos) applySlotPos(main, savedPos);
-    });
-
-    var headEl = slotEl.querySelector(".intent-head");
-    bindSlotDrag(main, headEl, false);
-    bindSlotDrag(main, pillEl, true);
-    headEl.addEventListener("dblclick", function (e) {
-      if (e.target.closest("button")) return;
-      persistPos(null);
-      applySlotPos(main, null);
-      showHint("意图守卫浮窗已复位到右上角");
-    });
-    savedPos = loadSavedPos();
+    mount.appendChild(cardEl);
 
     // 原地修正核心意图
-    var goalForm = slotEl.querySelector(".intent-goal-form");
-    var goalInput = slotEl.querySelector(".intent-goal-input");
-    slotEl.querySelector(".intent-edit-goal-btn").addEventListener("click", function () {
+    var goalForm = cardEl.querySelector(".intent-goal-form");
+    var goalInput = cardEl.querySelector(".intent-goal-input");
+    cardEl.querySelector(".intent-edit-goal-btn").addEventListener("click", function () {
       editingGoal = !editingGoal;
       render();
       if (editingGoal) setTimeout(function () { goalInput.focus(); }, 30);
     });
-    slotEl.querySelector(".intent-goal-cancel").addEventListener("click", function () {
+    cardEl.querySelector(".intent-goal-cancel").addEventListener("click", function () {
       editingGoal = false;
       render();
     });
@@ -408,9 +258,9 @@
     });
 
     // Pin / 移除硬约束
-    var consForm = slotEl.querySelector(".intent-cons-form");
-    var consInput = slotEl.querySelector(".intent-cons-input");
-    slotEl.querySelector(".intent-add-cons-btn").addEventListener("click", function () {
+    var consForm = cardEl.querySelector(".intent-cons-form");
+    var consInput = cardEl.querySelector(".intent-cons-input");
+    cardEl.querySelector(".intent-add-cons-btn").addEventListener("click", function () {
       addingConstraint = !addingConstraint;
       render();
       if (addingConstraint) setTimeout(function () { consInput.focus(); }, 30);
@@ -432,19 +282,19 @@
     });
 
     // 偏航操作：忽略 / 允许本次 / 发送可编辑插话纠偏
-    slotEl.querySelector(".intent-ignore-btn").addEventListener("click", function () {
+    cardEl.querySelector(".intent-ignore-btn").addEventListener("click", function () {
       store.dismissActive();
       render();
     });
-    slotEl.querySelector(".intent-allow-btn").addEventListener("click", async function () {
+    cardEl.querySelector(".intent-allow-btn").addEventListener("click", async function () {
       await patchIntent({ allow_once: true });
       store.dismissActive();
       showHint("已放行本次偏离");
       render();
     });
-    slotEl.querySelector(".intent-steer-btn").addEventListener("click", function () {
+    cardEl.querySelector(".intent-steer-btn").addEventListener("click", function () {
       var st = store.getActiveState();
-      var inputEl = slotEl.querySelector(".intent-steer-input");
+      var inputEl = cardEl.querySelector(".intent-steer-input");
       var text = (inputEl && inputEl.value.trim()) || (st && st.suggested_steer) || "请回到我刚才的核心需求，直接完成目标。";
       if (typeof steerHandler === "function") {
         steerHandler(text, store.getActiveSid());
@@ -454,7 +304,7 @@
     });
 
     // 一键沉淀为自进化 L1 规则
-    slotEl.querySelector(".intent-promote-btn").addEventListener("click", async function () {
+    cardEl.querySelector(".intent-promote-btn").addEventListener("click", async function () {
       var sid = store.getActiveSid();
       var st = store.getActiveState() || {};
       if (!sid) return;
@@ -473,60 +323,46 @@
         }
       } catch (_) {}
     });
-
-    function checkWidth() {
-      var pane = document.getElementById("side-pane");
-      var paneOpen = !!(pane && !pane.classList.contains("hidden"));
-      autoCompact = paneOpen || main.clientWidth < 1120;
-      render();
-      if (savedPos) applySlotPos(main, savedPos);
-    }
-    if (typeof ResizeObserver !== "undefined") {
-      new ResizeObserver(checkWidth).observe(main);
-    }
-    window.addEventListener("resize", checkWidth);
-    checkWidth();
   }
 
   function render() {
     ensureMounted();
-    if (!slotEl || !cardEl || !pillEl) return;
+    if (!cardEl) return;
     var st = store.getActiveState();
-    if (!st || (!st.goal && !st.current_action)) {
-      slotEl.classList.add("hidden");
+    var hasData = Boolean(st && (st.goal || st.current_action));
+    var sid = store.getActiveSid() || "";
+
+    if (!hasData) {
+      if (window.SessionInspector) {
+        window.SessionInspector.updateIntentPill({ visible: false, isDrift: false, label: "方向一致", sid: "" });
+      }
       return;
     }
-    slotEl.classList.remove("hidden");
 
     var isDrift = st.effectiveStatus === "drift";
     var isRunning = st.running !== false;
-    var savedCollapsed = st.userCollapsed;
-    var showPillOnly = autoCompact || (savedCollapsed === null ? !isRunning : savedCollapsed);
-
-    // 胶囊始终保持显示，点击胶囊切换下方卡片展开/收起（与本会话体检浮窗完全一致）
-    pillEl.classList.remove("hidden");
-    pillEl.classList.toggle("is-drift", isDrift);
-    cardEl.classList.toggle("hidden", showPillOnly);
     cardEl.classList.toggle("is-drift", isDrift);
 
-    var badgeEl = slotEl.querySelector(".intent-pill-badge");
-    if (badgeEl) badgeEl.classList.toggle("hidden", !isDrift);
+    if (window.SessionInspector) {
+      window.SessionInspector.updateIntentPill({
+        visible: true,
+        isDrift: isDrift,
+        label: isDrift ? "疑似偏航" : "方向一致",
+        badge: isDrift ? "偏航" : "",
+        sid: sid,
+      });
+    }
 
-    slotEl.querySelector(".intent-title").textContent = isDrift ? "疑似偏航 · 需关注" : "意图守卫";
-    slotEl.querySelector(".intent-pill-txt").textContent = isDrift ? "疑似偏航" : "方向一致";
-    var sid = store.getActiveSid() || "";
-    slotEl.querySelector(".intent-sid-badge").textContent = sid.slice(0, 8);
-
-    var mStatus = slotEl.querySelector(".intent-m-status");
+    var mStatus = cardEl.querySelector(".intent-m-status");
     mStatus.textContent = isDrift ? "疑似偏航" : "方向一致";
     mStatus.className = "ft-m-v intent-m-status " + (isDrift ? "is-warn" : "is-ok");
-    slotEl.querySelector(".intent-m-steps").textContent = (Number(st.steps) || 0) + " 步";
+    cardEl.querySelector(".intent-m-steps").textContent = (Number(st.steps) || 0) + " 步";
     var tags = Array.isArray(st.constraints) ? st.constraints : [];
-    slotEl.querySelector(".intent-m-cons").textContent = tags.length + " 条";
+    cardEl.querySelector(".intent-m-cons").textContent = tags.length + " 条";
 
-    var goalEl = slotEl.querySelector(".intent-goal");
-    var goalForm = slotEl.querySelector(".intent-goal-form");
-    var goalInput = slotEl.querySelector(".intent-goal-input");
+    var goalEl = cardEl.querySelector(".intent-goal");
+    var goalForm = cardEl.querySelector(".intent-goal-form");
+    var goalInput = cardEl.querySelector(".intent-goal-input");
     goalEl.textContent = st.goal || "正在理解任务目标";
     goalEl.classList.toggle("hidden", editingGoal);
     goalForm.classList.toggle("hidden", !editingGoal);
@@ -534,7 +370,7 @@
       goalInput.value = st.goal || "";
     }
 
-    var tagsEl = slotEl.querySelector(".intent-tags");
+    var tagsEl = cardEl.querySelector(".intent-tags");
     tagsEl.replaceChildren();
     if (!tags.length) {
       var emptyTag = document.createElement("span");
@@ -561,23 +397,23 @@
         tagsEl.appendChild(span);
       });
     }
-    slotEl.querySelector(".intent-cons-form").classList.toggle("hidden", !addingConstraint);
+    cardEl.querySelector(".intent-cons-form").classList.toggle("hidden", !addingConstraint);
 
-    var driftEl = slotEl.querySelector(".intent-drift");
+    var driftEl = cardEl.querySelector(".intent-drift");
     driftEl.classList.toggle("hidden", !isDrift);
     if (isDrift) {
-      slotEl.querySelector(".intent-drift-reason").textContent =
+      cardEl.querySelector(".intent-drift-reason").textContent =
         st.drift_reason || "当前执行方向与用户核心意图可能存在偏差。";
-      var steerInput = slotEl.querySelector(".intent-steer-input");
+      var steerInput = cardEl.querySelector(".intent-steer-input");
       if (steerInput && document.activeElement !== steerInput) {
         steerInput.value = st.suggested_steer || "请回到我刚才的核心需求，直接完成目标。";
       }
     }
 
-    slotEl.querySelector(".intent-running-tag").textContent = isRunning ? "执行中" : "本轮已结束";
-    slotEl.querySelector(".intent-action").textContent = st.current_action || "正在处理…";
+    cardEl.querySelector(".intent-running-tag").textContent = isRunning ? "执行中" : "本轮已结束";
+    cardEl.querySelector(".intent-action").textContent = st.current_action || "正在处理…";
 
-    var trailEl = slotEl.querySelector(".intent-steps-trail");
+    var trailEl = cardEl.querySelector(".intent-steps-trail");
     trailEl.replaceChildren();
     var trail = Array.isArray(st.steps_trail) ? st.steps_trail.slice(-4) : [];
     trail.forEach(function (item) {
@@ -594,19 +430,13 @@
     });
 
     var steerCnt = Number(st.steer_count) || 0;
-    var promoteBtn = slotEl.querySelector(".intent-promote-btn");
-    var footTxt = slotEl.querySelector(".intent-foot-txt");
+    var footEl = cardEl.querySelector(".intent-foot");
+    var footTxt = cardEl.querySelector(".intent-foot-txt");
     if (steerCnt >= 2) {
       footTxt.textContent = "本会话已纠偏 " + steerCnt + " 次";
-      promoteBtn.classList.remove("hidden");
+      footEl.classList.remove("hidden");
     } else {
-      footTxt.textContent = "双击顶栏可复位到右上角";
-      promoteBtn.classList.add("hidden");
-    }
-
-    if (savedPos) {
-      var main = document.querySelector("main.main");
-      if (main) applySlotPos(main, savedPos);
+      footEl.classList.add("hidden");
     }
   }
 
