@@ -113,6 +113,12 @@ class DispatchMixin:
             days = self._query().get("days", ["7"])[0]
             days = int(days) if str(days).isdigit() and int(days) > 0 else None
             self._json(db.usage_summary(days))
+        elif path == "/api/usage/timeseries":
+            # 模型用量趋势分桶（按小时/按天/按月）。
+            q = self._query()
+            days = q.get("days", ["7"])[0]
+            days = int(days) if str(days).isdigit() and int(days) > 0 else None
+            self._json(db.usage_timeseries(days, q.get("provider_id", [""])[0]))
         elif path == "/api/stability":
             # 稳定性指标（回合成功率/首响/耗时/工具占比）。数据源是
             # diagnostics 的 rollup（每回合一行，含失败与停止的回合），

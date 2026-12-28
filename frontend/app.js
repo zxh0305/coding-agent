@@ -2478,7 +2478,10 @@ function toggleModelPop() {
 }
 
 // ---------- 管理模型（供应商 CRUD + 模型列表 + 测试链接） ----------
-async function openProvModal() {
+async function openProvModal(defaultView) {
+  if (window.ModelCenter && typeof window.ModelCenter.open === "function") {
+    return window.ModelCenter.open(defaultView);
+  }
   $("model-pop").classList.add("hidden");
   $("prov-modal").classList.remove("hidden");
   providers = await api("/api/providers").catch(() => []);

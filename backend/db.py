@@ -2547,6 +2547,7 @@ def usage_session_rows(days: int | None = None, provider_id: str = "",
                 "SUM(CASE WHEN COALESCE(u.kind,'turn')='turn' THEN 1 ELSE 0 END) AS turns, "
                 "SUM(u.prompt_tokens) AS prompt_tokens, "
                 "SUM(u.completion_tokens) AS completion_tokens, "
+                "SUM(u.cached_tokens) AS cached_tokens, "
                 "MAX(u.created) AS last_used "
                 "FROM message_usage u LEFT JOIN sessions s ON s.id = u.session_id "
                 f"{where} GROUP BY u.session_id "
@@ -2560,7 +2561,68 @@ def usage_session_rows(days: int | None = None, provider_id: str = "",
                 "project": (r["workspace"] or "").rstrip("/").split("/")[-1] if r["workspace"] else "",
                 "turns": r["turns"], "prompt_tokens": r["prompt_tokens"] or 0,
                 "completion_tokens": r["completion_tokens"] or 0,
+                "cached_tokens": r["cached_tokens"] or 0,
                 "last_used": r["last_used"]} for r in rows]
+        _usage_cache_put(ck, out)
+        return out
+
+
+def usage_timeseries(days: int | None = None, provider_id: str = "") -> list[dict]:
+    """模型用量时间趋势聚合：按小时（1天）/ 按天（7或30天）/ 按月（全部）返回分桶数据。"""
+    ck = ("timeseries", days, provider_id)
+    cached = _usage_cache_get(ck)
+    if cached is not None:
+        return cached
+    with _usage_key_lock(ck):
+        cached = _usage_cache_get(ck)
+        if cached is not None:
+            return cached
+        conds, args = ["u.created IS NOT NULL"], []
+        if days:
+            conds.append("u.created >= ?")
+            args.append(time.time() - days * 86400)
+        if provider_id:
+            conds.append("u.provider_id = ?")
+            args.append(provider_id)
+        if days == 1:
+            fmt = "%H:00"
+        elif days and days <= 31:
+            fmt = "%m-%d"
+        else:
+            fmt = "%Y-%m"
+        where = "WHERE " + " AND ".join(conds)
+        with _conn() as conn:
+            rows = conn.execute(
+                f"SELECT strftime('{fmt}', u.created, 'unixepoch', 'localtime') AS bucket, "
+                "u.provider_id, COALESCE(p.name, '（已删除）') AS provider_name, "
+                "COALESCE(u.model, '—') AS model, "
+                "SUM(CASE WHEN COALESCE(u.kind,'turn')='turn' THEN 1 ELSE 0 END) AS turns, "
+                "SUM(COALESCE(u.prompt_tokens, 0)) AS prompt_tokens, "
+                "SUM(COALESCE(u.completion_tokens, 0)) AS completion_tokens, "
+                "SUM(COALESCE(u.cached_tokens, 0)) AS cached_tokens "
+                "FROM message_usage u LEFT JOIN providers p ON p.id = u.provider_id "
+                f"{where} GROUP BY bucket, u.provider_id, u.model ORDER BY bucket ASC",
+                args,
+            ).fetchall()
+        buckets: dict[str, dict] = {}
+        for r in rows:
+            b = r["bucket"] or "—"
+            cur = buckets.setdefault(b, {
+                "bucket": b, "turns": 0, "prompt_tokens": 0,
+                "completion_tokens": 0, "cached_tokens": 0, "by_model": {},
+            })
+            pt = int(r["prompt_tokens"] or 0)
+            ct = int(r["completion_tokens"] or 0)
+            ca = int(r["cached_tokens"] or 0)
+            cur["turns"] += int(r["turns"] or 0)
+            cur["prompt_tokens"] += pt
+            cur["completion_tokens"] += ct
+            cur["cached_tokens"] += ca
+            # 统一口径：若 cached > prompt，说明 prompt 是未缓存部分，总输入 = prompt + cached
+            tot_in = (pt + ca) if ca > pt else pt
+            mkey = f"{r['provider_id'] or ''}|{r['model']}"
+            cur["by_model"][mkey] = cur["by_model"].get(mkey, 0) + tot_in + ct
+        out = list(buckets.values())
         _usage_cache_put(ck, out)
         return out
 
