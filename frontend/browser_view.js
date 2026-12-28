@@ -67,6 +67,8 @@
   var wheelAccumY = 0;
   var wheelPt = null;
   var wheelTimer = null;
+  var resizeTimer = null;
+  var lastSyncedVp = "";
   var cursorHideTimer = null;
   var lastHoverSent = 0;
   var pendingImg = new Image();
@@ -250,6 +252,7 @@
     var url = proto + "//" + location.host + "/ws/browser/" + encodeURIComponent(sid) + "?token=" + encodeURIComponent(tok);
     try {
       ws = new WebSocket(url);
+      ws.binaryType = "arraybuffer";
     } catch (_) { return; }
 
     ws.onopen = function () {
@@ -260,10 +263,15 @@
       q.forEach(function (m) {
         try { ws.send(JSON.stringify(m)); } catch (_) {}
       });
+      scheduleViewportSync();
     };
 
     ws.onmessage = function (ev) {
       if (connSid !== activeSid()) return;
+      if (ev.data instanceof ArrayBuffer) {
+        handleBinaryFrame(ev.data, connSid);
+        return;
+      }
       var msg;
       try { msg = JSON.parse(ev.data); } catch (_) { return; }
       if (!msg || typeof msg !== "object") return;
@@ -325,6 +333,89 @@
     syncViews();
     renderSomBadges();
     renderInspector();
+  }
+
+  function handleBinaryFrame(buf, connSid) {
+    if (!buf || buf.byteLength < 8 || !canvasEl || !ctx2d) return;
+    var dv = new DataView(buf, 0, 4);
+    var w = dv.getUint16(0, false) || 1280;
+    var h = dv.getUint16(2, false) || 800;
+    if (!isOpen) {
+      isOpen = true;
+      transportMode = "cdp";
+      syncViews();
+      scheduleViewportSync();
+    }
+    if (imgDecoding) {
+      queuedFrame = { bin: buf, connSid: connSid };
+      return;
+    }
+    imgDecoding = true;
+    frameW = w;
+    frameH = h;
+    var blob = new Blob([buf.slice(4)], { type: "image/jpeg" });
+    if (typeof createImageBitmap === "function") {
+      createImageBitmap(blob).then(function (bmp) {
+        imgDecoding = false;
+        if (!connSid || connSid === activeSid()) {
+          if (canvasEl.width !== bmp.width || canvasEl.height !== bmp.height) {
+            canvasEl.width = bmp.width;
+            canvasEl.height = bmp.height;
+          }
+          ctx2d.drawImage(bmp, 0, 0);
+          hideLoading();
+        }
+        try { bmp.close(); } catch (_) {}
+        if (queuedFrame) {
+          var next = queuedFrame;
+          queuedFrame = null;
+          if (next.bin) handleBinaryFrame(next.bin, next.connSid);
+          else handleFrame(next.msg, next.connSid);
+        }
+      }).catch(function () {
+        imgDecoding = false;
+        queuedFrame = null;
+      });
+    } else {
+      var objUrl = URL.createObjectURL(blob);
+      pendingImg.onload = function () {
+        URL.revokeObjectURL(objUrl);
+        imgDecoding = false;
+        if (!connSid || connSid === activeSid()) {
+          var drawW = pendingImg.naturalWidth || frameW;
+          var drawH = pendingImg.naturalHeight || frameH;
+          if (canvasEl.width !== drawW || canvasEl.height !== drawH) {
+            canvasEl.width = drawW;
+            canvasEl.height = drawH;
+          }
+          ctx2d.drawImage(pendingImg, 0, 0, drawW, drawH);
+          hideLoading();
+        }
+        if (queuedFrame) {
+          var next = queuedFrame;
+          queuedFrame = null;
+          if (next.bin) handleBinaryFrame(next.bin, next.connSid);
+          else handleFrame(next.msg, next.connSid);
+        }
+      };
+      pendingImg.src = objUrl;
+    }
+  }
+
+  function scheduleViewportSync() {
+    if (mobileMode || !liveEl || !wsOpened || !isOpen) return;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () {
+      if (mobileMode || !liveEl || !wsOpened || !isOpen) return;
+      var r = liveEl.getBoundingClientRect();
+      var w = Math.max(480, Math.min(1920, Math.round(r.width)));
+      var h = Math.max(360, Math.min(1400, Math.round(r.height)));
+      if (w < 100 || h < 100) return;
+      var key = w + "x" + h;
+      if (key === lastSyncedVp) return;
+      lastSyncedVp = key;
+      sendWs({ type: "viewport", width: w, height: h });
+    }, 140);
   }
 
   function handleFrame(msg, connSid) {
@@ -740,6 +831,13 @@
           sendWs({ type: "type", text: text });
         }
       });
+    }
+
+    if (liveEl && typeof ResizeObserver === "function") {
+      var ro = new ResizeObserver(function () {
+        scheduleViewportSync();
+      });
+      ro.observe(liveEl);
     }
 
     // 监听 #browser-panel 与 #side-pane 可见性变化，自动建连/断连实时流

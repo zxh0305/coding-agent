@@ -304,9 +304,19 @@ class BrowserManager:
     def _work(self):
         # All Playwright objects are created, used and destroyed on this thread.
         while True:
+            # 关键：Playwright sync API 只有在执行 Playwright 调用时才会驱动底层 CDP 事件循环。
+            # 当 CDP Screencast 开启时，短超时轮询 + wait_for_timeout(16) 让 screencastFrame
+            # 与 screencastFrameAck 实时推送（~30fps 丝滑画面），同时点击/输入 ≤16ms 即刻响应。
+            wait_t = 0.012 if self._screencast_active else 60
             try:
-                future,fn,args = self._jobs.get(timeout=60)
+                future,fn,args = self._jobs.get(timeout=wait_t)
             except queue.Empty:
+                if self._screencast_active and self._page is not None and not self._page.is_closed():
+                    try:
+                        self._page.wait_for_timeout(16)
+                    except Exception:
+                        pass
+                    continue
                 with self._dispatch_lock:
                     if self._jobs.empty() and not self._manual and time.monotonic()-self._last_action>1800:
                         self._close()
@@ -453,6 +463,7 @@ class BrowserManager:
         return bool(self._call(self._ensure_screencast, quality))
 
     def _ensure_screencast(self, quality: int) -> bool:
+        import base64
         page = self._page
         if page is None or page.is_closed() or self._ctx is None:
             return False
@@ -463,14 +474,14 @@ class BrowserManager:
             def _on_frame(params):
                 sid = params.get("sessionId")
                 data = params.get("data") or ""
-                meta = params.get("metadata") or {}
                 if data:
                     vp_cur = page.viewport_size or VIEWPORT
+                    raw = base64.b64decode(data)
                     with self._screencast_lock:
                         self._screencast_seq += 1
                         self._screencast_latest = {
                             "seq": self._screencast_seq,
-                            "b64": data,
+                            "bytes": raw,
                             "width": int(vp_cur.get("width") or VIEWPORT["width"]),
                             "height": int(vp_cur.get("height") or VIEWPORT["height"]),
                         }
@@ -481,10 +492,8 @@ class BrowserManager:
                         pass
             cdp.on("Page.screencastFrame", _on_frame)
             vp = page.viewport_size or VIEWPORT
-            # 侧栏实际宽度通常 500~900px，限制最高 1600×1000（~2x 清晰度且单帧仅 ~60-110KB，
-            # 避免 2560×1600 单帧 400KB+ 造成 WebSocket 与主线程解码卡顿）
-            max_w = min(1600, int(vp.get("width", VIEWPORT["width"])) * 2)
-            max_h = min(1000, int(vp.get("height", VIEWPORT["height"])) * 2)
+            max_w = min(2048, int(vp.get("width", VIEWPORT["width"])) * 2)
+            max_h = min(1400, int(vp.get("height", VIEWPORT["height"])) * 2)
             cdp.send("Page.startScreencast", {
                 "format": "jpeg",
                 "quality": max(60, min(90, int(quality))),
@@ -634,11 +643,14 @@ class BrowserManager:
         if page is None or page.is_closed():
             return self._state()
         w = max(320, min(1920, width))
-        h = max(400, min(1400, height))
+        h = max(320, min(1400, height))
+        cur = page.viewport_size or VIEWPORT
+        if cur.get("width") == w and cur.get("height") == h:
+            return self._state()
         page.set_viewport_size({"width": w, "height": h})
         if self._screencast_active:
             self._stop_screencast()
-            self._ensure_screencast(80)
+            self._ensure_screencast(82)
         self._state_seq += 1
         return self._state()
 

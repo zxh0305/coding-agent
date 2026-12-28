@@ -44,7 +44,14 @@ async def handle_browser_websocket(websocket: WebSocket, sid: str, token: str = 
         except Exception:
             stop_flag.set()
 
+    async def _send_bytes(payload: bytes) -> None:
+        try:
+            await websocket.send_bytes(payload)
+        except Exception:
+            stop_flag.set()
+
     async def _frame_loop() -> None:
+        import struct
         last_open = None
         last_b64 = None
         last_seq = 0
@@ -53,7 +60,7 @@ async def handle_browser_websocket(websocket: WebSocket, sid: str, token: str = 
         idle_ticks = 0
         while not stop_flag.is_set():
             try:
-                await asyncio.wait_for(dirty.wait(), timeout=0.05 if sc_started else _FRAME_INTERVAL_S)
+                await asyncio.wait_for(dirty.wait(), timeout=0.025 if sc_started else _FRAME_INTERVAL_S)
                 dirty.clear()
                 forced = True
             except asyncio.TimeoutError:
@@ -73,34 +80,27 @@ async def handle_browser_websocket(websocket: WebSocket, sid: str, token: str = 
                         await _send_json({"type": "state", **st})
                     continue
                 if not sc_started:
-                    sc_started = await anyio.to_thread.run_sync(manager.ensure_screencast, 80)
-                # 仅当状态版本号变更时下发完整 state（logs/network/timeline/refs），绝不每帧阻塞 Playwright 线程
+                    sc_started = await anyio.to_thread.run_sync(manager.ensure_screencast, 82)
+                # 仅当状态版本号变更时下发完整 state，绝不每帧阻塞 Playwright 线程
                 meta = manager.fast_meta()
                 if meta["state_seq"] != last_state_seq:
                     last_state_seq = meta["state_seq"]
                     st = await anyio.to_thread.run_sync(manager.state)
-                    await _send_json({"type": "state", **st})
-                # 消费 CDP Page.startScreencast 推送帧：零 Playwright 锁竞争、极低延迟
+                    await _send_json({"type": "state", **st, "transport": "cdp" if sc_started else "poll"})
+                # 二进制帧直推：[4 字节 big-endian width, height (HH)] + 原始 JPEG 字节，
+                # 零 base64 膨胀、零 JSON.parse 主线程阻塞，配合前端 createImageBitmap 硬件解码
                 sc_frame = manager.latest_screencast_frame(last_seq) if sc_started else None
-                if sc_frame:
+                if sc_frame and sc_frame.get("bytes"):
                     last_seq = sc_frame["seq"]
                     last_open = True
-                    last_b64 = sc_frame["b64"]
                     idle_ticks = 0
-                    await _send_json({
-                        "type": "frame",
-                        "open": True,
-                        "b64": sc_frame["b64"],
-                        "width": sc_frame["width"],
-                        "height": sc_frame["height"],
-                        "transport": "cdp",
-                    })
+                    header = struct.pack(">HH", int(sc_frame["width"]), int(sc_frame["height"]))
+                    await _send_bytes(header + sc_frame["bytes"])
                     continue
-                # 仅在首帧或 CDP 不可用时回退 capture_frame
                 idle_ticks += 1
                 if last_open is not True or (not sc_started and (forced or idle_ticks >= 2)):
                     idle_ticks = 0
-                    frame = await anyio.to_thread.run_sync(manager.capture_frame, 80)
+                    frame = await anyio.to_thread.run_sync(manager.capture_frame, 82)
                     if not frame.get("open"):
                         if last_open is not False:
                             last_open = False
@@ -170,7 +170,12 @@ async def handle_browser_websocket(websocket: WebSocket, sid: str, token: str = 
                         dirty.set()
                     elif mtype == "viewport":
                         vmode = msg.get("mode")
-                        w, h = (390, 844) if vmode == "mobile" else (1280, 800)
+                        if vmode == "mobile":
+                            w, h = 390, 844
+                        elif msg.get("width") and msg.get("height"):
+                            w, h = int(msg.get("width")), int(msg.get("height"))
+                        else:
+                            w, h = 1280, 800
                         st = await anyio.to_thread.run_sync(manager.user_viewport, w, h)
                         await _send_json({"type": "state", **st})
                         dirty.set()
@@ -203,6 +208,10 @@ async def handle_browser_websocket(websocket: WebSocket, sid: str, token: str = 
     finally:
         stop_flag.set()
         frame_task.cancel()
+        try:
+            await anyio.to_thread.run_sync(manager.stop_screencast)
+        except Exception:
+            pass
         try:
             await frame_task
         except asyncio.CancelledError:
