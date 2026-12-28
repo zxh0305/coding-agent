@@ -281,6 +281,15 @@ def _image_part_from_path(path: str, ctx: "ToolContext") -> tuple:
                                   "只能读工作区内的文件（用相对路径，如 shot.png；"
                                   "会话附件用 attachments/xxx）",
                                   code="PATH_DENIED")
+    # 兼容脚本直接写到工作区物理 .scratch/ 目录（而 _resolve 优先桥接到 data/scratch/<sid>/）的情况：
+    # 仅在桥接目标不存在且相对路径在工作区安全边界内时回退检查工作区物理路径。
+    if not p.exists():
+        try:
+            alt = _resolve(path, _ws(ctx), {})
+            if alt.exists() and not alt.is_dir():
+                p = alt
+        except ValueError:
+            pass
     if not p.exists():
         return None, error_result(
             f"文件不存在：{path}",

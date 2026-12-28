@@ -47,34 +47,68 @@ async def handle_browser_websocket(websocket: WebSocket, sid: str, token: str = 
     async def _frame_loop() -> None:
         last_open = None
         last_b64 = None
+        last_seq = 0
+        sc_started = False
+        idle_ticks = 0
         while not stop_flag.is_set():
             try:
-                await asyncio.wait_for(dirty.wait(), timeout=_FRAME_INTERVAL_S)
+                await asyncio.wait_for(dirty.wait(), timeout=0.06 if sc_started else _FRAME_INTERVAL_S)
                 dirty.clear()
+                forced = True
             except asyncio.TimeoutError:
-                pass
+                forced = False
             if stop_flag.is_set():
                 break
             try:
-                frame = await anyio.to_thread.run_sync(manager.capture_frame, 72)
+                is_live = manager.is_open()
+                if not is_live:
+                    sc_started = False
+                    last_seq = 0
+                    if last_open is not False:
+                        last_open = False
+                        last_b64 = None
+                        st = await anyio.to_thread.run_sync(manager.state)
+                        await _send_json({"type": "state", **st})
+                    continue
+                if not sc_started:
+                    sc_started = await anyio.to_thread.run_sync(manager.ensure_screencast, 72)
+                # 优先消费 CDP Page.startScreencast 推送帧（零阻塞、最高 ~20fps）
+                sc_frame = manager.latest_screencast_frame(last_seq) if sc_started else None
+                if sc_frame:
+                    last_seq = sc_frame["seq"]
+                    last_open = True
+                    last_b64 = sc_frame["b64"]
+                    idle_ticks = 0
+                    st = await anyio.to_thread.run_sync(manager.state)
+                    await _send_json({
+                        "type": "frame",
+                        **st,
+                        "b64": sc_frame["b64"],
+                        "width": sc_frame["width"],
+                        "height": sc_frame["height"],
+                        "transport": "cdp",
+                    })
+                    continue
+                # 首帧或刚执行动作尚未收到 CDP 帧时，回退一次 capture_frame 保证画面及时刷新
+                idle_ticks += 1
+                if forced or last_open is not True or (not sc_started and idle_ticks >= 2) or (sc_started and idle_ticks >= 25):
+                    idle_ticks = 0
+                    frame = await anyio.to_thread.run_sync(manager.capture_frame, 72)
+                    if not frame.get("open"):
+                        if last_open is not False:
+                            last_open = False
+                            last_b64 = None
+                            await _send_json({"type": "state", **frame})
+                        continue
+                    last_open = True
+                    b64 = frame.get("b64") or ""
+                    if b64 and (b64 != last_b64 or forced):
+                        last_b64 = b64
+                        await _send_json({"type": "frame", **frame, "transport": "cdp" if sc_started else "poll"})
             except Exception as exc:
                 await _send_json({"type": "error", "message": str(exc)})
                 await asyncio.sleep(0.5)
                 continue
-            is_open = bool(frame.get("open"))
-            if not is_open:
-                if last_open is not False:
-                    last_open = False
-                    last_b64 = None
-                    await _send_json({"type": "state", **frame})
-                continue
-            last_open = True
-            b64 = frame.get("b64") or ""
-            # 画面无变化且无新状态变化时跳过重复帧传输，节省带宽
-            if b64 and b64 == last_b64:
-                continue
-            last_b64 = b64
-            await _send_json({"type": "frame", **frame})
 
     async def _recv_loop() -> None:
         try:

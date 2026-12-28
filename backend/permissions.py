@@ -422,6 +422,13 @@ BROWSER_ASK_RULES = [
     Rule("browser_click", None, ASK, "点击页面元素（内置浏览器）"),
     Rule("browser_type", None, ASK, "向网页输入内容（内置浏览器）"),
     Rule("browser_screenshot", None, ASK, "页面截图（内置浏览器）"),
+    Rule("browser_eval", None, ASK, "在内置浏览器页面执行脚本（检查状态/注入测试存储）"),
+    Rule("browser_network", None, ASK, "查看内置浏览器网络请求记录"),
+    Rule("browser_console", None, ASK, "查看内置浏览器控制台日志"),
+    Rule("browser_wait", None, ASK, "等待内置浏览器元素或页面加载"),
+    Rule("browser_scroll", None, ASK, "滚动内置浏览器页面"),
+    Rule("browser_drag", None, ASK, "在内置浏览器页面执行拖拽操作"),
+    Rule("browser_request_takeover", None, ASK, "请求用户在内置浏览器中人工接管（登录/验证码）"),
 ]
 
 

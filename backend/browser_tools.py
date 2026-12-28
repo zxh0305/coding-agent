@@ -277,6 +277,16 @@ class BrowserManager:
         self._page = None
         self.last_shot_b64 = None  # 最新截图的 base64（analyze_image 的浏览器回退路径用）
         self._logs: list[dict] = []  # 沙箱控制台与 HTTP 4xx/5xx 环形日志（最近 40 条）
+        self._network: list[dict] = []  # 网络请求/响应环形记录（最近 60 条）
+        self._timeline: list[dict] = []  # Agent 操作轨迹环形记录（最近 40 条）
+        self._last_action_event: dict | None = None  # 最近一次操作的光标位置与文案
+        self._last_refs: list[dict] = []  # 最近一次快照的 @eN 语义元素表（含 rect）
+        self._takeover_reason: str = ""  # Agent 主动请求人工接管时的说明文案
+        self._cdp = None
+        self._screencast_active = False
+        self._screencast_lock = threading.Lock()
+        self._screencast_latest: dict | None = None
+        self._screencast_seq = 0
         self._lock = threading.RLock()  # Playwright sync API 不允许跨线程并发使用
 
     def _call(self, fn, *args):
@@ -316,10 +326,16 @@ class BrowserManager:
         page=self._page
         live=page is not None and not page.is_closed()
         if not live:
-            self._manual=False;self._released.set()
+            self._manual=False;self._takeover_reason="";self._released.set()
         return {"open":live,"url":page.url if live else "", "manual":self._manual,
+                "takeover_reason": self._takeover_reason if self._manual else "",
                 "mode":"sandbox","title":page.title() if live else "",
-                "scope":self.scope,"workspace_name":self.workspace_name}
+                "scope":self.scope,"workspace_name":self.workspace_name,
+                "action_event": self._last_action_event,
+                "refs": list(self._last_refs[:40]),
+                "timeline": list(self._timeline[-30:]),
+                "network": list(self._network[-30:]),
+                "logs": list(self._logs[-30:])}
 
     def is_open(self) -> bool:
         p = self._page
@@ -334,6 +350,45 @@ class BrowserManager:
         if len(self._logs) > 40:
             del self._logs[:-40]
 
+    def _record_action(self, action: str, label: str, rect: dict | None = None, ok: bool = True) -> None:
+        ts = round(time.time(), 2)
+        ev = {"ts": ts, "action": action, "label": str(label or "")[:140], "rect": rect, "ok": ok}
+        self._last_action_event = ev
+        self._timeline.append(ev)
+        if len(self._timeline) > 40:
+            del self._timeline[:-40]
+
+    def _on_response(self, res) -> None:
+        try:
+            status = int(res.status)
+            req = res.request
+            rtype = getattr(req, "resource_type", "") or ""
+            url = str(res.url or "")
+            method = str(req.method or "GET")
+            if status >= 400:
+                self._push_log("error", f"[{status}] {method} {url}")
+            if rtype in ("xhr", "fetch", "document") or "/api/" in url:
+                ct = (res.headers or {}).get("content-type", "")
+                preview = ""
+                if "json" in ct.lower() or "text" in ct.lower():
+                    try:
+                        txt = res.text()
+                        preview = (txt or "")[:240]
+                    except Exception:
+                        preview = ""
+                self._network.append({
+                    "ts": round(time.time(), 1),
+                    "method": method,
+                    "url": url[:240],
+                    "status": status,
+                    "type": rtype,
+                    "preview": preview,
+                })
+                if len(self._network) > 60:
+                    del self._network[:-60]
+        except Exception:
+            pass
+
     def _attach_page_listeners(self, page) -> None:
         if getattr(page, "_sandbox_listeners_bound", False):
             return
@@ -344,12 +399,87 @@ class BrowserManager:
                 m.text,
             ))
             page.on("pageerror", lambda err: self._push_log("error", f"PageError: {err}"))
-            page.on("response", lambda res: (
-                self._push_log("error", f"[{res.status}] {res.request.method} {res.url}")
-                if res.status >= 400 else None
-            ))
+            page.on("response", self._on_response)
         except Exception:
             pass
+
+    def ensure_screencast(self, quality: int = 70) -> bool:
+        with self._dispatch_lock:
+            if self._worker is None or not self.is_open():
+                return False
+        return bool(self._call(self._ensure_screencast, quality))
+
+    def _ensure_screencast(self, quality: int) -> bool:
+        page = self._page
+        if page is None or page.is_closed() or self._ctx is None:
+            return False
+        if self._screencast_active and self._cdp is not None:
+            return True
+        try:
+            cdp = self._ctx.new_cdp_session(page)
+            def _on_frame(params):
+                sid = params.get("sessionId")
+                data = params.get("data") or ""
+                meta = params.get("metadata") or {}
+                if data:
+                    with self._screencast_lock:
+                        self._screencast_seq += 1
+                        self._screencast_latest = {
+                            "seq": self._screencast_seq,
+                            "b64": data,
+                            "width": int(meta.get("deviceWidth") or VIEWPORT["width"]),
+                            "height": int(meta.get("deviceHeight") or VIEWPORT["height"]),
+                        }
+                if sid is not None:
+                    try:
+                        cdp.send("Page.screencastFrameAck", {"sessionId": sid})
+                    except Exception:
+                        pass
+            cdp.on("Page.screencastFrame", _on_frame)
+            vp = page.viewport_size or VIEWPORT
+            cdp.send("Page.startScreencast", {
+                "format": "jpeg",
+                "quality": max(35, min(90, int(quality))),
+                "maxWidth": int(vp.get("width", VIEWPORT["width"])),
+                "maxHeight": int(vp.get("height", VIEWPORT["height"])),
+                "everyNthFrame": 1,
+            })
+            self._cdp = cdp
+            self._screencast_active = True
+            return True
+        except Exception:
+            self._cdp = None
+            self._screencast_active = False
+            return False
+
+    def stop_screencast(self) -> None:
+        with self._dispatch_lock:
+            if self._worker is None or not self._screencast_active:
+                return
+        try:
+            self._call(self._stop_screencast)
+        except Exception:
+            pass
+
+    def _stop_screencast(self) -> None:
+        if self._cdp is not None:
+            try:
+                self._cdp.send("Page.stopScreencast")
+            except Exception:
+                pass
+            try:
+                self._cdp.detach()
+            except Exception:
+                pass
+        self._cdp = None
+        self._screencast_active = False
+
+    def latest_screencast_frame(self, after_seq: int = 0) -> dict | None:
+        with self._screencast_lock:
+            f = self._screencast_latest
+            if f and f.get("seq", 0) > after_seq:
+                return dict(f)
+        return None
 
     def capture_frame(self, quality: int = 72) -> dict:
         with self._dispatch_lock:
@@ -379,8 +509,13 @@ class BrowserManager:
                 "width": vp.get("width", VIEWPORT["width"]),
                 "height": vp.get("height", VIEWPORT["height"]),
                 "manual": self._manual,
+                "takeover_reason": self._takeover_reason if self._manual else "",
                 "scope": self.scope,
                 "workspace_name": self.workspace_name,
+                "action_event": self._last_action_event,
+                "refs": list(self._last_refs[:40]),
+                "timeline": list(self._timeline[-30:]),
+                "network": list(self._network[-30:]),
                 "logs": list(self._logs[-30:]),
             }
         except Exception:
@@ -481,6 +616,7 @@ class BrowserManager:
 
     def clear_logs(self) -> None:
         self._logs.clear()
+        self._network.clear()
 
     def control(self,action,url=None):
         return self._call(self._control,action,url)
@@ -488,7 +624,7 @@ class BrowserManager:
     def _control(self,action,url):
         self._last_action=time.monotonic()
         if action=="release":
-            self._manual=False;self._released.set()
+            self._manual=False;self._takeover_reason="";self._released.set()
         elif action=="close":
             self._close()
         elif action in ("takeover","open","back","forward","reload"):
@@ -593,6 +729,7 @@ class BrowserManager:
     def _close(self):
         self._epoch+=1
         with self._lock:
+            self._stop_screencast()
             for closer in (
                 lambda: self._ctx.close(),
                 lambda: self._pw.stop(),
@@ -605,6 +742,7 @@ class BrowserManager:
             self._ctx = None
             self._pw = None
             self._manual = False
+            self._takeover_reason = ""
             self._released.set()
 
     # ---------- 内部动作 ----------
@@ -624,8 +762,12 @@ class BrowserManager:
             log.debug("浏览器状态推送失败（忽略）", exc_info=True)
 
     def _locator(self,page,selector):
-        if selector.startswith(("css=","xpath=","text=","id=")):
-            return page.locator(selector)
+        s = str(selector or "").strip()
+        # 支持 @e1 / @e12 语义引用（由 browser_snapshot / browser_open 自动标定）
+        if s.startswith("@e") and s[2:].isdigit():
+            return page.locator(f'[data-agent-ref="{s[1:]}"]').first
+        if s.startswith(("css=","xpath=","text=","id=")):
+            return page.locator(s)
         # 裸 CSS 选择器（含 #id、.class、[attr=v]、tag[n=v]）：先按 CSS 试，
         # 命中就用。此前只有带 css= 前缀才按选择器解析，模型照着 inputs 里的
         # name 写 `input[name=username]` 会被当成【可见文字】去匹配——页面
@@ -663,9 +805,46 @@ class BrowserManager:
         # 可见性判定：offsetParent 为 null 说明祖先 display:none 或被移出文档；
         # getClientRects() 为空则元素被裁剪到零尺寸。两者任一成立都算不可见。
         visible_js = "e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length)"
+        # 为可见可交互元素标定稳定短引用 @e1..@e40（Playwright MCP / Browser-Use 同款），
+        # 既给模型直达定位（browser_click("@e4")），也供前端画布叠加角标。
+        refs = []
+        try:
+            refs = p.evaluate(
+                """() => {
+                    const ok = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+                    document.querySelectorAll('[data-agent-ref]').forEach(e => e.removeAttribute('data-agent-ref'));
+                    const sels = 'button, a[href], input:not([type=hidden]), textarea, select, [role=button], [role=tab], [role=menuitem], [contenteditable=true]';
+                    const out = [];
+                    let idx = 0;
+                    for (const e of document.querySelectorAll(sels)) {
+                        if (idx >= 40) break;
+                        if (!ok(e) || e.disabled) continue;
+                        const r = e.getBoundingClientRect();
+                        if (r.width < 2 || r.height < 2) continue;
+                        idx += 1;
+                        const id = 'e' + idx;
+                        e.setAttribute('data-agent-ref', id);
+                        const label = (e.innerText || e.value || e.getAttribute('aria-label') || e.placeholder || e.name || '').trim().replace(/\\s+/g, ' ').slice(0, 60);
+                        out.push({
+                            ref: '@' + id,
+                            tag: e.tagName.toLowerCase(),
+                            role: e.getAttribute('role') || e.type || e.tagName.toLowerCase(),
+                            text: label,
+                            name: e.name || '',
+                            placeholder: e.placeholder || '',
+                            rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
+                        });
+                    }
+                    return out;
+                }"""
+            ) or []
+        except Exception:
+            refs = []
+        self._last_refs = refs
         return {
             "title": p.title(),
             "url": p.url,
+            "refs": [{k: v for k, v in r.items() if k != "rect"} for r in refs],
             "headings": p.eval_on_selector_all(
                 "h1, h2, h3", "els => els.slice(0, 10).map(e => e.textContent.trim().slice(0, 120))"),
             "buttons": p.evaluate(
@@ -719,6 +898,15 @@ class BrowserManager:
 
     # ---------- 工具入口（被 browser_tools_* 包装后进 TOOL_REGISTRY） ----------
 
+    def _rect_of(self, loc) -> dict | None:
+        try:
+            box = loc.first.bounding_box(timeout=1200)
+            if box:
+                return {"x": round(box["x"]), "y": round(box["y"]), "w": round(box["width"]), "h": round(box["height"])}
+        except Exception:
+            pass
+        return None
+
     @_serialized
     def open(self, url: str) -> str:
         if not isinstance(url,str) or not url.startswith(("http://","https://")) or len(url)>4096:
@@ -727,6 +915,7 @@ class BrowserManager:
             page = self._ensure()
             page.goto(url, timeout=NAV_TIMEOUT_MS, wait_until="domcontentloaded")
             info = self._describe_page()
+            self._record_action("open", f"打开 {url}")
             self._publish_state("打开页面")
             return _ok({"result": f"已打开 {url}", **info})
         except PWTimeout:
@@ -745,7 +934,10 @@ class BrowserManager:
     def click(self, selector: str) -> str:
         try:
             page = self._ensure()
-            self._locator(page,selector).click(timeout=ACTION_TIMEOUT_MS)
+            loc = self._locator(page, selector)
+            rect = self._rect_of(loc)
+            self._record_action("click", f"点击 {selector}", rect=rect)
+            loc.click(timeout=ACTION_TIMEOUT_MS)
             page.wait_for_load_state("domcontentloaded", timeout=NAV_TIMEOUT_MS)
             info = self._describe_page()
             self._publish_state(f"点击 {selector}")
@@ -786,6 +978,8 @@ class BrowserManager:
         try:
             page = self._ensure()
             loc = self._locator(page, selector)
+            rect = self._rect_of(loc)
+            self._record_action("type", f"输入 {selector}", rect=rect)
             # 先聚焦：部分框架只在 focus 后才绑定监听器
             loc.click(timeout=ACTION_TIMEOUT_MS)
             if mode == "fill":
@@ -832,6 +1026,163 @@ class BrowserManager:
             return _err(str(e))
         except Exception as e:
             return _err(f"输入失败：{e}", code="ACTION_FAILED")
+
+    @_serialized
+    def eval_js(self, expression: str) -> str:
+        expr = str(expression or "").strip()
+        if not expr:
+            return _err("expression 不能为空")
+        try:
+            page = self._ensure()
+            val = page.evaluate(expr)
+            self._record_action("eval", f"JS: {expr[:60]}")
+            self._publish_state("执行脚本")
+            try:
+                serialized = json.dumps(val, ensure_ascii=False)
+                if len(serialized) > 8000:
+                    val = serialized[:8000] + "…(truncated)"
+            except TypeError:
+                val = str(val)[:8000]
+            return _ok({"result": val, "url": page.url})
+        except BrowserUnavailable as e:
+            return _unavailable_err(e)
+        except Exception as e:
+            return _err(f"JS 执行失败：{e}", "传入合法的 JS 表达式或箭头函数，如 `() => localStorage.getItem('token')`", code="EVAL_FAILED")
+
+    @_serialized
+    def network(self, url_filter: str = "", limit: int = 20) -> str:
+        try:
+            self._ensure()
+            flt = str(url_filter or "").strip().lower()
+            items = [n for n in self._network if (not flt or flt in n["url"].lower())]
+            lim = max(1, min(60, int(limit or 20)))
+            out = items[-lim:]
+            self._record_action("network", f"查看网络请求 ({len(out)} 条)")
+            return _ok({"count": len(out), "requests": out})
+        except BrowserUnavailable as e:
+            return _unavailable_err(e)
+        except Exception as e:
+            return _err(f"读取网络日志失败：{e}", code="ACTION_FAILED")
+
+    @_serialized
+    def console(self, limit: int = 30) -> str:
+        try:
+            self._ensure()
+            lim = max(1, min(60, int(limit or 30)))
+            out = list(self._logs[-lim:])
+            return _ok({"count": len(out), "logs": out})
+        except BrowserUnavailable as e:
+            return _unavailable_err(e)
+        except Exception as e:
+            return _err(f"读取控制台日志失败：{e}", code="ACTION_FAILED")
+
+    @_serialized
+    def wait_for(self, selector: str = "", text: str = "", timeout_ms: int = 8000) -> str:
+        try:
+            page = self._ensure()
+            ms = max(500, min(30000, int(timeout_ms or 8000)))
+            if selector:
+                self._locator(page, selector).first.wait_for(state="visible", timeout=ms)
+                label = f"等待元素 {selector}"
+            elif text:
+                page.get_by_text(text).first.wait_for(state="visible", timeout=ms)
+                label = f"等待文案 {text}"
+            else:
+                page.wait_for_load_state("networkidle", timeout=ms)
+                label = "等待网络空闲"
+            self._record_action("wait", label)
+            info = self._describe_page()
+            self._publish_state(label)
+            return _ok({"result": f"{label} 完成", **info})
+        except PWTimeout:
+            return _err("等待超时", "可调大 timeout_ms 或先 browser_snapshot 查看当前页面", code="WAIT_TIMEOUT")
+        except BrowserUnavailable as e:
+            return _unavailable_err(e)
+        except Exception as e:
+            return _err(f"等待失败：{e}", code="ACTION_FAILED")
+
+    @_serialized
+    def scroll(self, direction: str = "down", amount: int = 600) -> str:
+        try:
+            page = self._ensure()
+            d = str(direction or "down").lower()
+            amt = max(100, min(4000, int(amount or 600)))
+            if d == "top":
+                page.evaluate("window.scrollTo(0, 0)")
+            elif d == "bottom":
+                page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            elif d == "up":
+                page.mouse.wheel(0, -amt)
+            else:
+                page.mouse.wheel(0, amt)
+            time.sleep(0.15)
+            self._record_action("scroll", f"滚动 {d}")
+            info = self._describe_page()
+            self._publish_state(f"滚动 {d}")
+            return _ok({"result": f"已向 {d} 滚动", **info})
+        except BrowserUnavailable as e:
+            return _unavailable_err(e)
+        except Exception as e:
+            return _err(f"滚动失败：{e}", code="ACTION_FAILED")
+
+    @_serialized
+    def drag(self, from_selector: str, to_selector: str = "", dx: int = 0, dy: int = 0) -> str:
+        try:
+            page = self._ensure()
+            src = self._locator(page, from_selector).first
+            box = src.bounding_box(timeout=ACTION_TIMEOUT_MS)
+            if not box:
+                return _err(f"找不到拖动起点元素「{from_selector}」", code="ELEMENT_NOT_FOUND")
+            sx = box["x"] + box["width"] / 2
+            sy = box["y"] + box["height"] / 2
+            if to_selector:
+                dst_box = self._locator(page, to_selector).first.bounding_box(timeout=ACTION_TIMEOUT_MS)
+                if not dst_box:
+                    return _err(f"找不到拖动目标元素「{to_selector}」", code="ELEMENT_NOT_FOUND")
+                tx = dst_box["x"] + dst_box["width"] / 2
+                ty = dst_box["y"] + dst_box["height"] / 2
+            else:
+                tx = sx + float(dx or 0)
+                ty = sy + float(dy or 0)
+            self._record_action("drag", f"拖拽 {from_selector}", rect={"x": round(box["x"]), "y": round(box["y"]), "w": round(box["width"]), "h": round(box["height"])})
+            page.mouse.move(sx, sy)
+            page.mouse.down()
+            page.mouse.move(tx, ty, steps=12)
+            page.mouse.up()
+            time.sleep(0.2)
+            info = self._describe_page()
+            self._publish_state(f"拖拽 {from_selector}")
+            return _ok({"result": f"已拖拽「{from_selector}」", **info})
+        except BrowserUnavailable as e:
+            return _unavailable_err(e)
+        except Exception as e:
+            return _err(f"拖拽失败：{e}", code="ACTION_FAILED")
+
+    def request_takeover(self, reason: str = "请完成人工操作（如登录/验证码）后点击交回 Agent", timeout_s: int = 300, ctx=None) -> str:
+        """Agent 主动暂停并请求用户在右侧沙箱浏览器中完成登录/验证码，用户点「交回 Agent」后无缝恢复。"""
+        def _enter():
+            self._ensure()
+            self._manual = True
+            self._takeover_reason = str(reason or "请手动操作后交回 Agent")[:200]
+            self._released.clear()
+            self._record_action("takeover", f"等待人工接管：{self._takeover_reason}")
+            self._publish_state("等待人工接管")
+            return True
+        try:
+            self._call(_enter)
+        except BrowserUnavailable as e:
+            return _unavailable_err(e)
+        except Exception as e:
+            return _err(f"请求人工接管失败：{e}", code="ACTION_FAILED")
+
+        deadline = time.monotonic() + max(10, min(600, int(timeout_s or 300)))
+        cancel = getattr(ctx, "cancel_event", None)
+        while not self._released.wait(0.25):
+            if cancel is not None and cancel.is_set():
+                return _err("任务已停止，结束等待人工接管")
+            if time.monotonic() >= deadline:
+                return _err("等待人工接管超时，用户尚未交回控制权", "可提醒用户在右侧浏览器点击「交回 Agent」后继续", code="TAKEOVER_TIMEOUT")
+        return self._call(lambda: _ok({"result": "用户已完成操作并交回控制权", **self._describe_page()}))
 
     @_serialized
     def snapshot(self):
@@ -1057,9 +1408,71 @@ def browser_press(key,ctx=None):
     return err if err else mgr.tool_call("press",ctx,key)
 
 
-BROWSER_TOOL_REGISTRY.update(browser_snapshot=browser_snapshot,browser_press=browser_press)
-BROWSER_TOOL_READ_ONLY.update(browser_snapshot=False,browser_press=False)
+def browser_eval(expression: str, ctx=None) -> str:
+    mgr, err = _ctx_browser(ctx)
+    return err if err else mgr.tool_call("eval_js", ctx, expression)
+
+
+def browser_network(url_filter: str = "", limit: int = 20, ctx=None) -> str:
+    mgr, err = _ctx_browser(ctx)
+    return err if err else mgr.tool_call("network", ctx, url_filter, limit)
+
+
+def browser_console(limit: int = 30, ctx=None) -> str:
+    mgr, err = _ctx_browser(ctx)
+    return err if err else mgr.tool_call("console", ctx, limit)
+
+
+def browser_wait(selector: str = "", text: str = "", timeout_ms: int = 8000, ctx=None) -> str:
+    mgr, err = _ctx_browser(ctx)
+    return err if err else mgr.tool_call("wait_for", ctx, selector, text, timeout_ms)
+
+
+def browser_scroll(direction: str = "down", amount: int = 600, ctx=None) -> str:
+    mgr, err = _ctx_browser(ctx)
+    return err if err else mgr.tool_call("scroll", ctx, direction, amount)
+
+
+def browser_drag(from_selector: str, to_selector: str = "", dx: int = 0, dy: int = 0, ctx=None) -> str:
+    mgr, err = _ctx_browser(ctx)
+    return err if err else mgr.tool_call("drag", ctx, from_selector, to_selector, dx, dy)
+
+
+def browser_request_takeover(reason: str = "请完成登录或验证码后点击交回 Agent", timeout_s: int = 300, ctx=None) -> str:
+    mgr, err = _ctx_browser(ctx)
+    return err if err else mgr.request_takeover(reason=reason, timeout_s=timeout_s, ctx=ctx)
+
+
+BROWSER_TOOL_REGISTRY.update(
+    browser_snapshot=browser_snapshot,
+    browser_press=browser_press,
+    browser_eval=browser_eval,
+    browser_network=browser_network,
+    browser_console=browser_console,
+    browser_wait=browser_wait,
+    browser_scroll=browser_scroll,
+    browser_drag=browser_drag,
+    browser_request_takeover=browser_request_takeover,
+)
+BROWSER_TOOL_READ_ONLY.update(
+    browser_snapshot=False,
+    browser_press=False,
+    browser_eval=False,
+    browser_network=False,
+    browser_console=False,
+    browser_wait=False,
+    browser_scroll=False,
+    browser_drag=False,
+    browser_request_takeover=False,
+)
 BROWSER_TOOL_SCHEMAS.extend([
-    {"type":"function","function":{"name":"browser_snapshot","description":"读取当前浏览器页面标题、按钮和输入框摘要，无需截图。优先用此工具观察页面变化。","parameters":{"type":"object","properties":{}}}},
-    {"type":"function","function":{"name":"browser_press","description":"在当前页面按键，如 Enter 提交、Tab 切换、PageDown 滚动。","parameters":{"type":"object","properties":{"key":{"type":"string","enum":["Enter","Tab","Escape","ArrowDown","ArrowUp","PageDown","PageUp","Space"]}},"required":["key"]}}}
+    {"type":"function","function":{"name":"browser_snapshot","description":"读取当前浏览器页面标题、可交互元素引用（@e1, @e2...）、按钮和输入框摘要，无需截图。点击/输入时优先直接传 @eN 引用，最稳最省 token。","parameters":{"type":"object","properties":{}}}},
+    {"type":"function","function":{"name":"browser_press","description":"在当前页面按键，如 Enter 提交、Tab 切换、PageDown 滚动。","parameters":{"type":"object","properties":{"key":{"type":"string","enum":["Enter","Tab","Escape","ArrowDown","ArrowUp","PageDown","PageUp","Space"]}},"required":["key"]}}},
+    {"type":"function","function":{"name":"browser_eval","description":"在当前沙箱浏览器页面执行 JavaScript 表达式或箭头函数，用于读取 SPA 状态、检查 DOM、或读写 localStorage/sessionStorage（如测试环境注入 token）。","parameters":{"type":"object","properties":{"expression":{"type":"string","description":"合法 JS 表达式或函数，如 `() => localStorage.getItem('token')`"}},"required":["expression"]}}},
+    {"type":"function","function":{"name":"browser_network","description":"查看内置浏览器最近捕获的 XHR/Fetch/API 网络请求与响应状态码、JSON 预览，排查接口问题无需另写脚本。","parameters":{"type":"object","properties":{"url_filter":{"type":"string","description":"可选：按 URL 子串过滤，如 `/api/report`"},"limit":{"type":"integer","description":"最多返回条数，默认 20"}}}}},
+    {"type":"function","function":{"name":"browser_console","description":"查看内置浏览器最近的控制台日志（console.error/warn/info、PageError、HTTP 4xx/5xx）。","parameters":{"type":"object","properties":{"limit":{"type":"integer","description":"最多返回条数，默认 30"}}}}},
+    {"type":"function","function":{"name":"browser_wait","description":"等待页面指定元素、文案出现，或留空等待网络空闲（networkidle）。","parameters":{"type":"object","properties":{"selector":{"type":"string","description":"可选：元素 @eN 引用或选择器"},"text":{"type":"string","description":"可选：等待出现的可见文案"},"timeout_ms":{"type":"integer","description":"超时毫秒，默认 8000"}}}}},
+    {"type":"function","function":{"name":"browser_scroll","description":"滚动当前浏览器页面（down/up/top/bottom）并返回最新页面摘要。","parameters":{"type":"object","properties":{"direction":{"type":"string","enum":["down","up","top","bottom"]},"amount":{"type":"integer","description":"像素步长，默认 600"}}}}},
+    {"type":"function","function":{"name":"browser_drag","description":"拖拽页面元素到目标元素或按 (dx, dy) 像素偏移拖动。","parameters":{"type":"object","properties":{"from_selector":{"type":"string","description":"起点元素（支持 @eN 或选择器）"},"to_selector":{"type":"string","description":"可选：目标元素"},"dx":{"type":"integer","description":"可选：水平偏移像素"},"dy":{"type":"integer","description":"可选：垂直偏移像素"}},"required":["from_selector"]}}},
+    {"type":"function","function":{"name":"browser_request_takeover","description":"当遇到需要人工登录、双因素认证或验证码/安全滑块时调用：暂停等待用户在右侧沙箱浏览器里完成操作并点击「交回 Agent」，完成后自动复用登录态继续执行。","parameters":{"type":"object","properties":{"reason":{"type":"string","description":"告诉用户需要完成什么操作，如「请完成登录页安全滑块验证后点击交回 Agent」"},"timeout_s":{"type":"integer","description":"等待超时秒数，默认 300"}}}}},
 ])

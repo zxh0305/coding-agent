@@ -7570,11 +7570,20 @@ function onDocCreated(name) {
 
 function browserPanelEl() { return $("browser-panel"); }
 
+let _lastBrowserWasOpen = false;
 function onBrowserState(state) {
-  // 面板**不再自动弹出**（用户明确要求：自动弹出会遮挡主对话区、打断正常工作）。
-  // 以前只要 agent 一开浏览器就 state.open=true → 自动展开右侧栏，用户没有选择权。
-  // 现在这里只更新状态数据；是否展开完全由用户点入口决定（见 toggleBrowserPanel）。
+  const wasOpen = _lastBrowserWasOpen;
+  _lastBrowserWasOpen = !!(state && state.open);
   renderBrowserState(state);
+  // Agent 请求人工接管（登录/滑块）或首次启动沙箱浏览器时，自动打开右侧浏览器标签方便实时观看与协同
+  if (state && state.open && (state.takeover_reason || !wasOpen)) {
+    if (window.SidePane?.hasTab("browser")) window.SidePane.open("browser");
+    else if (window.SidePane?.toggleHosted) {
+      const p = browserPanelEl();
+      if (!p || p.classList.contains("hidden")) window.SidePane.toggleHosted("browser");
+    }
+    if (state.takeover_reason) toast("浏览器等待人工接管：" + state.takeover_reason);
+  }
 }
 
 // 用户主动开关浏览器面板（唯一入口）。打开时与文档栏互斥，沿用原有约定。

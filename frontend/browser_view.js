@@ -30,6 +30,12 @@
   var menuEl = null;
   var consoleEl = null;
   var consoleLinesEl = null;
+  var somBtnEl = null;
+  var somLayerEl = null;
+  var inspectorBtnEl = null;
+  var cursorEl = null;
+  var cursorLabelEl = null;
+  var sidebarDotEl = null;
 
   var ws = null;
   var wsSid = null;
@@ -42,10 +48,20 @@
   var currentTitle = "";
   var currentScope = "session";
   var currentWsName = "";
+  var takeoverReason = "";
+  var transportMode = "";
   var isOpen = false;
   var isManual = false;
   var mobileMode = false;
   var inspectMode = false;
+  var showSom = false;
+  var insTab = "timeline";
+  var lastTimeline = [];
+  var lastNetwork = [];
+  var lastLogs = [];
+  var lastRefs = [];
+  var lastActionTs = 0;
+  var cursorHideTimer = null;
   var lastHoverSent = 0;
   var pendingImg = new Image();
 
@@ -275,6 +291,8 @@
   function handleState(st) {
     isOpen = !!st.open;
     isManual = !!st.manual;
+    takeoverReason = typeof st.takeover_reason === "string" ? st.takeover_reason : "";
+    if (st.transport) transportMode = String(st.transport);
     if (st.scope) currentScope = st.scope;
     if (typeof st.workspace_name === "string") currentWsName = st.workspace_name;
     if (st.url) {
@@ -286,8 +304,17 @@
       recordVisit(st.url, st.title);
     }
     if (!isOpen) hideLoading();
+    if (Array.isArray(st.timeline)) lastTimeline = st.timeline;
+    if (Array.isArray(st.network)) lastNetwork = st.network;
+    if (Array.isArray(st.logs)) lastLogs = st.logs;
+    if (Array.isArray(st.refs)) lastRefs = st.refs;
+    if (st.action_event && st.action_event.ts && st.action_event.ts !== lastActionTs) {
+      lastActionTs = st.action_event.ts;
+      renderAgentCursor(st.action_event);
+    }
     syncViews();
-    if (Array.isArray(st.logs)) renderLogs(st.logs);
+    renderSomBadges();
+    renderInspector();
   }
 
   function handleFrame(msg, connSid) {
@@ -303,8 +330,57 @@
       }
       ctx2d.drawImage(pendingImg, 0, 0, frameW, frameH);
       hideLoading();
+      renderSomBadges();
     };
     pendingImg.src = "data:image/jpeg;base64," + msg.b64;
+  }
+
+  function renderAgentCursor(ev) {
+    if (!cursorEl || !canvasEl || !isOpen) return;
+    var r = canvasEl.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    var sx = r.width / frameW;
+    var sy = r.height / frameH;
+    var cx = r.width * 0.5;
+    var cy = 44;
+    if (ev.rect && typeof ev.rect.x === "number") {
+      cx = Math.max(12, Math.min(r.width - 12, (ev.rect.x + (ev.rect.w || 0) / 2) * sx));
+      cy = Math.max(12, Math.min(r.height - 12, (ev.rect.y + (ev.rect.h || 0) / 2) * sy));
+    }
+    cursorEl.style.left = Math.round(cx) + "px";
+    cursorEl.style.top = Math.round(cy) + "px";
+    if (cursorLabelEl) cursorLabelEl.textContent = ev.label || ev.action || "";
+    cursorEl.classList.remove("hidden", "clicking");
+    void cursorEl.offsetWidth;
+    cursorEl.classList.add("clicking");
+    clearTimeout(cursorHideTimer);
+    cursorHideTimer = setTimeout(function () {
+      cursorEl?.classList.add("hidden");
+    }, 3200);
+  }
+
+  function renderSomBadges() {
+    if (!somLayerEl || !canvasEl) return;
+    if (!showSom || !isOpen || !lastRefs.length) {
+      somLayerEl.classList.add("hidden");
+      somLayerEl.replaceChildren();
+      return;
+    }
+    var r = canvasEl.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    var sx = r.width / frameW;
+    var sy = r.height / frameH;
+    somLayerEl.classList.remove("hidden");
+    somLayerEl.replaceChildren();
+    lastRefs.forEach(function (item) {
+      if (!item || !item.rect || !item.ref) return;
+      var tag = document.createElement("span");
+      tag.className = "bv-som-tag";
+      tag.textContent = item.ref;
+      tag.style.left = Math.max(2, Math.round(item.rect.x * sx)) + "px";
+      tag.style.top = Math.max(2, Math.round(item.rect.y * sy)) + "px";
+      somLayerEl.appendChild(tag);
+    });
   }
 
   function syncViews() {
@@ -312,16 +388,28 @@
     homeEl.classList.toggle("hidden", isOpen);
     liveEl.classList.toggle("hidden", !isOpen);
     ctrlBarEl.classList.toggle("hidden", !isOpen);
+    if (sidebarDotEl) {
+      sidebarDotEl.classList.toggle("hidden", !isOpen);
+      sidebarDotEl.classList.toggle("warn", isOpen && isManual && !!takeoverReason);
+    }
     if (isOpen) {
+      var waitingTakeover = isManual && !!takeoverReason;
       ctrlBarEl.classList.toggle("is-manual", isManual);
-      ctrlDotEl.className = "bv-ctrl-dot" + (isManual ? " manual" : "");
+      ctrlBarEl.classList.toggle("is-takeover", waitingTakeover);
+      ctrlDotEl.className = "bv-ctrl-dot" + (waitingTakeover ? " takeover" : (isManual ? " manual" : ""));
       var scopePrefix = currentScope === "workspace"
         ? ("工作区" + (currentWsName ? "「" + currentWsName + "」" : "") + "共享登录态")
         : "当前会话独立沙箱";
-      ctrlTextEl.textContent = isManual
-        ? "你正在接管浏览器（Agent 浏览器操作暂停等待）"
-        : (scopePrefix + " · 点击画面可直接操作");
-      ctrlBtnEl.textContent = isManual ? "交回 Agent" : "接管操作";
+      if (waitingTakeover) {
+        ctrlTextEl.textContent = "等待人工接管：" + takeoverReason;
+        ctrlBtnEl.textContent = "已完成，交回 Agent";
+      } else if (isManual) {
+        ctrlTextEl.textContent = "你正在手动操作浏览器（Agent 暂停等待）";
+        ctrlBtnEl.textContent = "交回 Agent";
+      } else {
+        ctrlTextEl.textContent = scopePrefix + (transportMode === "cdp" ? " · CDP 实时流" : "") + " · 点击画面可直接操作";
+        ctrlBtnEl.textContent = "接管操作";
+      }
     }
     var hintEl = panelEl ? panelEl.querySelector(".bv-home-hint") : null;
     if (hintEl) {
@@ -334,20 +422,62 @@
     if (chip) { chip.hidden = !isOpen; chip.disabled = !isOpen; }
   }
 
-  function renderLogs(logs) {
+  function renderInspector() {
+    var tlCnt = $("bv-cnt-tl"); if (tlCnt) tlCnt.textContent = String(lastTimeline.length);
+    var netCnt = $("bv-cnt-net"); if (netCnt) netCnt.textContent = String(lastNetwork.length);
+    var conCnt = $("bv-cnt-con"); if (conCnt) conCnt.textContent = String(lastLogs.length);
     if (!consoleLinesEl) return;
-    if (!logs || !logs.length) {
-      consoleLinesEl.innerHTML = '<div class="bv-log-empty">（暂无控制台或网络异常日志）</div>';
-      return;
-    }
     consoleLinesEl.replaceChildren();
-    logs.forEach(function (l) {
-      var row = document.createElement("div");
-      row.className = "bv-log-row lvl-" + (l.level || "info");
-      row.textContent = "[" + (l.level || "info").toUpperCase() + "] " + (l.text || "");
-      consoleLinesEl.appendChild(row);
-    });
+    if (insTab === "timeline") {
+      if (!lastTimeline.length) {
+        consoleLinesEl.innerHTML = '<div class="bv-log-empty">（Agent 开始操作浏览器后，这里会实时展示每一步轨迹）</div>';
+        return;
+      }
+      lastTimeline.forEach(function (ev) {
+        var row = document.createElement("div");
+        row.className = "bv-log-row";
+        var badge = document.createElement("span");
+        badge.className = "bv-ins-badge";
+        badge.textContent = ev.action || "step";
+        var txt = document.createElement("span");
+        txt.textContent = ev.label || "";
+        row.append(badge, txt);
+        consoleLinesEl.appendChild(row);
+      });
+    } else if (insTab === "network") {
+      if (!lastNetwork.length) {
+        consoleLinesEl.innerHTML = '<div class="bv-log-empty">（暂无 XHR / Fetch / API 请求记录）</div>';
+        return;
+      }
+      lastNetwork.forEach(function (n) {
+        var row = document.createElement("div");
+        row.className = "bv-log-row" + (n.status >= 400 ? " lvl-error" : "");
+        var st = document.createElement("span");
+        st.className = "bv-ins-status " + (n.status >= 400 ? "err" : "ok");
+        st.textContent = String(n.status || "");
+        var txt = document.createElement("span");
+        txt.textContent = (n.method || "GET") + " " + (n.url || "");
+        row.append(st, txt);
+        consoleLinesEl.appendChild(row);
+      });
+    } else {
+      if (!lastLogs.length) {
+        consoleLinesEl.innerHTML = '<div class="bv-log-empty">（暂无控制台或网络异常日志）</div>';
+        return;
+      }
+      lastLogs.forEach(function (l) {
+        var row = document.createElement("div");
+        row.className = "bv-log-row lvl-" + (l.level || "info");
+        row.textContent = "[" + (l.level || "info").toUpperCase() + "] " + (l.text || "");
+        consoleLinesEl.appendChild(row);
+      });
+    }
     consoleLinesEl.scrollTop = consoleLinesEl.scrollHeight;
+  }
+
+  function renderLogs(logs) {
+    lastLogs = Array.isArray(logs) ? logs : [];
+    renderInspector();
   }
 
   function navigateTo(rawUrl) {
@@ -413,6 +543,10 @@
   }
 
   function bindEvents() {
+    $("sidebar-browser-open")?.addEventListener("click", function () {
+      if (typeof toggleBrowserPanel === "function") toggleBrowserPanel();
+      else window.SidePane?.toggleHosted("browser");
+    });
     var navForm = $("browser-navigate");
     if (navForm) {
       navForm.addEventListener("submit", function (e) {
@@ -479,10 +613,37 @@
       });
     });
 
-    $("bv-console-close")?.addEventListener("click", function () { consoleEl?.classList.add("hidden"); });
+    $("bv-console-close")?.addEventListener("click", function () {
+      consoleEl?.classList.add("hidden");
+      inspectorBtnEl?.classList.remove("active");
+    });
     $("bv-console-clear")?.addEventListener("click", function () {
       sendWs({ type: "clear_logs" });
-      renderLogs([]);
+      lastTimeline = [];
+      lastNetwork = [];
+      lastLogs = [];
+      renderInspector();
+    });
+    somBtnEl?.addEventListener("click", function () {
+      showSom = !showSom;
+      somBtnEl.classList.toggle("active", showSom);
+      renderSomBadges();
+    });
+    inspectorBtnEl?.addEventListener("click", function () {
+      if (!consoleEl) return;
+      var willShow = consoleEl.classList.contains("hidden");
+      consoleEl.classList.toggle("hidden", !willShow);
+      inspectorBtnEl.classList.toggle("active", willShow);
+      if (willShow) renderInspector();
+    });
+    panelEl?.querySelectorAll("[data-bv-ins]").forEach(function (tab) {
+      tab.addEventListener("click", function () {
+        insTab = tab.dataset.bvIns || "timeline";
+        panelEl.querySelectorAll("[data-bv-ins]").forEach(function (t) {
+          t.classList.toggle("active", t === tab);
+        });
+        renderInspector();
+      });
     });
 
     if (canvasEl) {
@@ -572,8 +733,15 @@
     menuEl = $("bv-menu");
     consoleEl = $("bv-console");
     consoleLinesEl = $("bv-console-lines");
+    somBtnEl = $("bv-som-btn");
+    somLayerEl = $("bv-som-layer");
+    inspectorBtnEl = $("bv-inspector-btn");
+    cursorEl = $("bv-agent-cursor");
+    cursorLabelEl = $("bv-agent-cursor-label");
+    sidebarDotEl = $("sidebar-browser-dot");
 
     renderRecent();
+    renderInspector();
     bindEvents();
   }
 

@@ -66,6 +66,9 @@ function createLiveTrace(deps) {
     run_bash: "terminal",
     spawn_subagent: "bot", read_tool_result: "scroll-text",
     browser_open: "globe", browser_click: "mouse-pointer-click", browser_type: "type", browser_screenshot: "image",
+    browser_snapshot: "eye", browser_press: "keyboard", browser_eval: "code", browser_network: "network",
+    browser_console: "terminal", browser_wait: "clock", browser_scroll: "arrow-down", browser_drag: "move",
+    browser_request_takeover: "hand",
   };
 
   // 折叠条用户手动开合监听：只挂 summary 上的原生 click/keydown，程序置 .open
@@ -472,6 +475,9 @@ function createLiveTrace(deps) {
     run_bash: "命令",
     spawn_subagent: "侦察", read_tool_result: "读结果",
     browser_open: "打开", browser_click: "点击", browser_type: "输入", browser_screenshot: "截图",
+    browser_snapshot: "读页", browser_press: "按键", browser_eval: "脚本", browser_network: "抓包",
+    browser_console: "日志", browser_wait: "等待", browser_scroll: "滚动", browser_drag: "拖拽",
+    browser_request_takeover: "人工接管",
   };
 
   // 图标（icons.js 的 Lucide 子集）：拿不到时返回空串，行里就只剩文字，不影响可读。
