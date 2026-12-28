@@ -8183,4 +8183,24 @@ window.addEventListener("DOMContentLoaded", () => {
       send();
     }
   });
+
+  // 助手回答与文档内嵌图片：点击直接全屏放大预览
+  document.addEventListener("click", (e) => {
+    const img = e.target && e.target.closest
+      ? e.target.closest(".bubble.md img, .bubble.assistant img, .docs-view img")
+      : null;
+    if (!img || !img.src || document.body.classList.contains("evo-picking-el")) return;
+    let lb = document.getElementById("evo-lightbox");
+    if (!lb) {
+      lb = document.createElement("div");
+      lb.id = "evo-lightbox";
+      lb.className = "evo-lightbox hidden";
+      lb.innerHTML = '<img alt="图片预览" />';
+      lb.addEventListener("click", () => lb.classList.add("hidden"));
+      document.body.appendChild(lb);
+    }
+    const lbImg = lb.querySelector("img");
+    if (lbImg) lbImg.src = img.currentSrc || img.src;
+    lb.classList.remove("hidden");
+  });
 });
