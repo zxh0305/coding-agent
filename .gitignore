@@ -30,8 +30,8 @@ backend/experiments/cases/*/experiment.local.json
 # Portable local runtime
 .venv/
 
-# 架构设计审查文档（本地参考稿，非代码，不进版本库）
-docs/agent-architecture-review-2026-12.md
+# 设计/规划等文档（本地参考稿，非代码，不进版本库）
+docs/
 
 # 品牌图标资源（本地生成，非代码，不进版本库）
 frontend/assets/*
