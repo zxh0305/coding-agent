@@ -109,10 +109,17 @@ class DispatchMixin:
             self._json({"models": models, "active": active_model,
                         "active_provider": prov["id"]})
         elif path == "/api/usage/summary":
-            # 模型用量汇总（管理模型弹窗的"用量"页）。days 支持 today / 正整数 / 0(全部)。
-            raw_d = self._query().get("days", ["7"])[0]
+            # 模型用量汇总（管理模型弹窗的"用量"页）。days 支持 today / 正整数 / 0(全部)，支持 bucket 过滤单时段。
+            q = self._query()
+            raw_d = q.get("days", ["7"])[0]
             days = "today" if raw_d == "today" else (int(raw_d) if str(raw_d).isdigit() and int(raw_d) > 0 else None)
-            self._json(db.usage_summary(days))
+            self._json(db.usage_summary(days, q.get("bucket", [""])[0]))
+        elif path == "/api/usage/kinds":
+            # 模型用量按来源（kind）拆解：主对话 / 子代理 / 自进化 / 意图守卫 / 数据库AI / 中断回合等。
+            q = self._query()
+            raw_d = q.get("days", ["7"])[0]
+            days = "today" if raw_d == "today" else (int(raw_d) if str(raw_d).isdigit() and int(raw_d) > 0 else None)
+            self._json(db.usage_by_kind(days, q.get("provider_id", [""])[0], q.get("bucket", [""])[0]))
         elif path == "/api/usage/timeseries":
             # 模型用量趋势分桶（按小时/按天/按月）。
             q = self._query()

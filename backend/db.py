@@ -2513,14 +2513,22 @@ def _usage_since_ts(days: int | str | None) -> float | None:
     return None
 
 
-def usage_summary(days: int | str | None = None) -> list[dict]:
+def _usage_bucket_fmt(days: int | str | None) -> str:
+    if days in (1, "today"):
+        return "%H:00"
+    if isinstance(days, int) and days <= 31:
+        return "%m-%d"
+    return "%Y-%m"
+
+
+def usage_summary(days: int | str | None = None, bucket: str = "") -> list[dict]:
     """模型用量汇总：按 (provider_id, model) 聚合 message_usage。
 
     days：'today'（本地今天0点起）/ 最近 N 天 / None（全部）。
-    老数据（迁移 23 之前落库的）created 为 NULL，只出现在"全部"口径里。
-    供应商被删除的用量归进 provider_name="（已删除）"——数据不能凭空消失。
+    bucket：可选时段分桶（如 '12-28' 或 '14:00'），点击趋势柱子时精准过滤该时段。
     """
-    ck = ("summary", days)
+    b = (bucket or "").strip()
+    ck = ("summary", days, b)
     cached = _usage_cache_get(ck)
     if cached is not None:
         return cached
@@ -2528,11 +2536,16 @@ def usage_summary(days: int | str | None = None) -> list[dict]:
         cached = _usage_cache_get(ck)  # 等锁期间可能已被前一个填好
         if cached is not None:
             return cached
-        where, args = "", []
+        conds, args = [], []
         since = _usage_since_ts(days)
         if since is not None:
-            where = "WHERE u.created >= ?"
-            args = [since]
+            conds.append("u.created >= ?")
+            args.append(since)
+        if b:
+            fmt = _usage_bucket_fmt(days)
+            conds.append(f"strftime('{fmt}', u.created, 'unixepoch', 'localtime') = ?")
+            args.append(b)
+        where = ("WHERE " + " AND ".join(conds)) if conds else ""
         with _conn() as conn:
             rows = conn.execute(
                 "SELECT u.provider_id, u.model, "
@@ -2664,6 +2677,52 @@ def usage_timeseries(days: int | str | None = None, provider_id: str = "") -> li
             mkey = f"{r['provider_id'] or ''}|{r['model']}"
             cur["by_model"][mkey] = cur["by_model"].get(mkey, 0) + tot_in + ct
         out = list(buckets.values())
+        _usage_cache_put(ck, out)
+        return out
+
+
+def usage_by_kind(days: int | str | None = None, provider_id: str = "",
+                  bucket: str = "") -> list[dict]:
+    """按调用来源（kind）聚合 Token 消耗：一眼看清对话 / 子代理 / 自进化 / 意图守卫 / 数据库AI 各花多少。"""
+    b = (bucket or "").strip()
+    ck = ("by_kind", days, provider_id, b)
+    cached = _usage_cache_get(ck)
+    if cached is not None:
+        return cached
+    with _usage_key_lock(ck):
+        cached = _usage_cache_get(ck)
+        if cached is not None:
+            return cached
+        conds, args = [], []
+        since = _usage_since_ts(days)
+        if since is not None:
+            conds.append("u.created >= ?")
+            args.append(since)
+        if provider_id:
+            conds.append("u.provider_id = ?")
+            args.append(provider_id)
+        if b:
+            fmt = _usage_bucket_fmt(days)
+            conds.append(f"strftime('{fmt}', u.created, 'unixepoch', 'localtime') = ?")
+            args.append(b)
+        where = ("WHERE " + " AND ".join(conds)) if conds else ""
+        with _conn() as conn:
+            rows = conn.execute(
+                "SELECT COALESCE(u.kind, 'turn') AS kind, COUNT(*) AS calls, "
+                "SUM(COALESCE(u.prompt_tokens, 0)) AS prompt_tokens, "
+                "SUM(COALESCE(u.completion_tokens, 0)) AS completion_tokens, "
+                "SUM(COALESCE(u.cached_tokens, 0)) AS cached_tokens "
+                f"FROM message_usage u {where} GROUP BY COALESCE(u.kind, 'turn')",
+                args,
+            ).fetchall()
+        out = [{
+            "kind": r["kind"] or "turn",
+            "calls": int(r["calls"] or 0),
+            "prompt_tokens": int(r["prompt_tokens"] or 0),
+            "completion_tokens": int(r["completion_tokens"] or 0),
+            "cached_tokens": int(r["cached_tokens"] or 0),
+        } for r in rows]
+        out.sort(key=lambda x: ((x["prompt_tokens"] + x["cached_tokens"]) if x["cached_tokens"] > x["prompt_tokens"] else x["prompt_tokens"]) + x["completion_tokens"], reverse=True)
         _usage_cache_put(ck, out)
         return out
 

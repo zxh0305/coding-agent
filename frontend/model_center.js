@@ -14,6 +14,20 @@
     "#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899", "#06b6d4", "#f97316", "#6366f1",
   ];
 
+  var KIND_META = {
+    turn:         { label: "主对话",     color: "#3b82f6" },
+    subagent:     { label: "子代理",     color: "#8b5cf6" },
+    evolution:    { label: "自进化",     color: "#10b981" },
+    intent_guard: { label: "意图守卫",   color: "#f59e0b" },
+    database_ai:  { label: "数据库 AI",  color: "#06b6d4" },
+    compact:      { label: "上下文压缩", color: "#6366f1" },
+    aborted:      { label: "中断回合",   color: "#ef4444" },
+    vision:       { label: "视觉识图",   color: "#ec4899" },
+    title:        { label: "标题生成",   color: "#64748b" },
+    memory:       { label: "记忆提炼",   color: "#14b8a6" },
+    probe:        { label: "连通测速",   color: "#94a3b8" },
+  };
+
   function calcCacheStats(promptTokens, cachedTokens) {
     var p = Math.max(0, Number(promptTokens) || 0);
     var c = Math.max(0, Number(cachedTokens) || 0);
@@ -57,6 +71,7 @@
     expandedRowKey: null,
     summaryRows: [],
     tsRows: [],
+    kindRows: [],
     sessionCache: new Map(), // key -> rows[]
     calls7dMap: new Map(),   // "pid|model" -> turns
     providers: [],
@@ -189,6 +204,7 @@
                 '<div class="mc-seg">' +
                   '<button type="button" class="mc-pie-btn" data-dim="model">按模型</button>' +
                   '<button type="button" class="mc-pie-btn" data-dim="prov">按供应商</button>' +
+                  '<button type="button" class="mc-pie-btn" data-dim="kind">按来源</button>' +
                 '</div>' +
               '</div>' +
               '<div class="mc-donut-body">' +
@@ -199,6 +215,14 @@
                 '<div id="mc-donut-legend" class="mc-donut-legend"></div>' +
               '</div>' +
             '</div>' +
+          '</section>' +
+
+          '<section class="mc-panel mc-kinds-panel">' +
+            '<div class="mc-kinds-head">' +
+              '<span class="mc-panel-title">消耗来源拆解</span>' +
+              '<span class="mc-panel-sub">主对话 / 子代理 / 自进化 / 意图守卫 / 数据库 AI / 中断回合全链路归账</span>' +
+            '</div>' +
+            '<div id="mc-kinds-bar" class="mc-kinds-bar"></div>' +
           '</section>' +
 
           '<section class="mc-panel mc-table-panel">' +
@@ -371,9 +395,11 @@
     });
 
     modalEl.querySelector("#mc-clear-filter").addEventListener("click", function () {
+      var hadBucket = Boolean(state.selectedBucket);
       state.filterKey = null;
       state.selectedBucket = null;
-      renderUsage();
+      if (hadBucket) loadSummaryAndKinds();
+      else renderUsage();
     });
 
     modalEl.querySelector("#mc-export-csv").addEventListener("click", exportCsv);
@@ -468,15 +494,18 @@
   // ---- 数据加载 ----
   async function loadUsageData() {
     var q = "?days=" + encodeURIComponent(state.days);
-    var tsQ = q + (state.provFilter !== "all" ? "&provider_id=" + encodeURIComponent(state.provFilter) : "");
+    var bq = state.selectedBucket ? "&bucket=" + encodeURIComponent(state.selectedBucket) : "";
+    var pq = state.provFilter !== "all" ? "&provider_id=" + encodeURIComponent(state.provFilter) : "";
     try {
       var results = await Promise.all([
-        reqApi("/api/usage/summary" + q),
-        reqApi("/api/usage/timeseries" + tsQ),
+        reqApi("/api/usage/summary" + q + bq),
+        reqApi("/api/usage/timeseries" + q + pq),
+        reqApi("/api/usage/kinds" + q + pq + bq),
       ]);
       state.summaryRows = Array.isArray(results[0]) ? results[0] : [];
       state.tsRows = Array.isArray(results[1]) ? results[1] : [];
-      if (state.days === "7") {
+      state.kindRows = Array.isArray(results[2]) ? results[2] : [];
+      if (state.days === "7" && !state.selectedBucket) {
         state.calls7dMap.clear();
         state.summaryRows.forEach(function (r) {
           state.calls7dMap.set((r.provider_id || "") + "|" + (r.model || ""), Number(r.turns) || 0);
@@ -488,12 +517,34 @@
     }
   }
 
-  async function loadTimeseriesOnly() {
-    var tsQ = "?days=" + encodeURIComponent(state.days) +
-      (state.provFilter !== "all" ? "&provider_id=" + encodeURIComponent(state.provFilter) : "");
+  async function loadSummaryAndKinds() {
+    var q = "?days=" + encodeURIComponent(state.days);
+    var bq = state.selectedBucket ? "&bucket=" + encodeURIComponent(state.selectedBucket) : "";
+    var pq = state.provFilter !== "all" ? "&provider_id=" + encodeURIComponent(state.provFilter) : "";
     try {
-      var res = await reqApi("/api/usage/timeseries" + tsQ);
-      state.tsRows = Array.isArray(res) ? res : [];
+      var results = await Promise.all([
+        reqApi("/api/usage/summary" + q + bq),
+        reqApi("/api/usage/kinds" + q + pq + bq),
+      ]);
+      state.summaryRows = Array.isArray(results[0]) ? results[0] : [];
+      state.kindRows = Array.isArray(results[1]) ? results[1] : [];
+      renderUsage();
+    } catch (_) {
+      renderUsage();
+    }
+  }
+
+  async function loadTimeseriesOnly() {
+    var q = "?days=" + encodeURIComponent(state.days);
+    var pq = state.provFilter !== "all" ? "&provider_id=" + encodeURIComponent(state.provFilter) : "";
+    var bq = state.selectedBucket ? "&bucket=" + encodeURIComponent(state.selectedBucket) : "";
+    try {
+      var results = await Promise.all([
+        reqApi("/api/usage/timeseries" + q + pq),
+        reqApi("/api/usage/kinds" + q + pq + bq),
+      ]);
+      state.tsRows = Array.isArray(results[0]) ? results[0] : [];
+      state.kindRows = Array.isArray(results[1]) ? results[1] : [];
       renderUsage();
     } catch (_) {
       renderUsage();
@@ -589,6 +640,7 @@
 
     renderBarChart(normalized, colorByKey);
     renderDonutChart(normalized, grandTotal);
+    renderKindsBar(grandTotal);
     renderUsageTable(normalized, grandTotal);
   }
 
@@ -693,7 +745,7 @@
       g.addEventListener("mouseleave", hideTip);
       g.addEventListener("click", function () {
         state.selectedBucket = state.selectedBucket === pt.bucket ? null : pt.bucket;
-        renderUsage();
+        loadSummaryAndKinds();
       });
     });
   }
@@ -708,7 +760,14 @@
     }
 
     var items = [];
-    if (state.pieDim === "model") {
+    if (state.pieDim === "kind") {
+      items = (state.kindRows || []).map(function (r, idx) {
+        var meta = KIND_META[r.kind] || { label: r.kind || "其他", color: CHART_COLORS[idx % CHART_COLORS.length] };
+        var cs = calcCacheStats(r.prompt_tokens, r.cached_tokens);
+        var val = cs.totalInput + (Number(r.completion_tokens) || 0);
+        return { key: r.kind, title: meta.label, sub: (r.calls || 0) + " 次记账", value: val, color: meta.color };
+      }).filter(function (x) { return x.value > 0; });
+    } else if (state.pieDim === "model") {
       items = normalized.slice().sort(function (a, b) { return b.total - a.total; }).slice(0, 6).map(function (r) {
         return { key: r.key, title: r.model, sub: r.provider_name, value: r.total, color: r.color };
       });
@@ -760,9 +819,35 @@
     });
   }
 
+  function renderKindsBar(grandTotal) {
+    var box = modalEl.querySelector("#mc-kinds-bar");
+    if (!box) return;
+    var rows = (state.kindRows || []).map(function (r, idx) {
+      var meta = KIND_META[r.kind] || { label: r.kind || "其他", color: CHART_COLORS[idx % CHART_COLORS.length] };
+      var cs = calcCacheStats(r.prompt_tokens, r.cached_tokens);
+      var total = cs.totalInput + (Number(r.completion_tokens) || 0);
+      return { kind: r.kind, label: meta.label, color: meta.color, calls: r.calls || 0, total: total };
+    }).filter(function (x) { return x.total > 0 || x.calls > 0; });
+
+    if (!rows.length) {
+      box.innerHTML = '<div class="mc-empty-sm" style="padding:6px 0">当前范围暂无来源拆解数据</div>';
+      return;
+    }
+    var sum = Math.max(1, rows.reduce(function (a, r) { return a + r.total; }, 0));
+    box.innerHTML = rows.map(function (r) {
+      var pct = ((r.total / sum) * 100).toFixed(1);
+      return '<div class="mc-kind-chip">' +
+        '<i style="background:' + r.color + '"></i>' +
+        '<span class="mc-kind-name">' + esc(r.label) + '</span>' +
+        '<b class="mono">' + esc(formatCompactTokens(r.total)) + '</b>' +
+        '<span class="mc-kind-meta mono">' + pct + '% · ' + r.calls + '次</span>' +
+      '</div>';
+    }).join("");
+  }
+
   function renderUsageTable(normalized, grandTotal) {
     var rows = normalized.slice();
-    if (state.filterKey) {
+    if (state.filterKey && state.pieDim !== "kind") {
       rows = rows.filter(function (r) {
         return state.pieDim === "model" ? r.key === state.filterKey : r.provider_id === state.filterKey;
       });
