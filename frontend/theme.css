@@ -626,6 +626,26 @@ html[data-theme="dark"] .task.active {
 }
 .msg-group:hover ~ .meta, .bubble.assistant:hover ~ .meta, .meta:hover { opacity: 1; color: var(--fg-3); }
 
+/* 回答尾部：动作条与统计行并成一行（此前动作条独占一行 → 下面留一大块空白、
+   两行左缘还不对齐，看着松散）。做法：
+   1) 助手回答的 📋 常驻淡显（悬停/聚焦才提亮）——否则未悬停时统计行左侧会空出
+      一个按钮宽度的空洞，比原来更难看；
+   2) .meta 用负 margin 提到动作条那一行，行高与按钮同高（26px）做垂直居中，
+      左侧留出按钮宽度（padding-left: 34px）。
+   数字口径：动作条占 4(margin)+26(按钮)=30px，.chat 纵向 gap 12px，
+   要让 meta 行盒顶对齐按钮顶：margin-top = 4 - 30 - 12 = -38px。
+   只有「动作条组紧跟统计行」这种结构才生效，流式中的 meta（直接跟在气泡后）
+   与错误气泡后的 meta 都不受影响。 */
+.msg-group:not(.is-user) .msg-actions {
+  opacity: .55; visibility: visible; transform: none;
+}
+.msg-group:not(.is-user):hover .msg-actions,
+.msg-group:not(.is-user) .msg-actions:focus-within { opacity: 1; }
+.msg-group:not(.is-user) + .meta {
+  margin-top: -38px; line-height: 26px;
+  padding-left: 34px; padding-right: 2px;
+}
+
 /* 空状态 */
 .empty-hint { margin: auto 0; padding: 32px 0; width: min(100%, 440px); color: var(--fg-3); gap: 0; }
 .empty-mark {
