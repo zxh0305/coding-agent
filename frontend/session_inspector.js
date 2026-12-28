@@ -637,7 +637,9 @@
 
     var isTwoCol = showIntentSec && showEvoSec && state.w >= TWO_COL_THRESHOLD;
     popBodyEl.classList.toggle("is-two-col", isTwoCol);
-    popEl.querySelector(".si-layout-hint").textContent =
+    var hintEl = popEl.querySelector(".si-layout-hint");
+    hintEl.classList.toggle("hidden", state.w < 410);
+    hintEl.textContent =
       state.w + "px · " + (isTwoCol ? "双列并排" : (showIntentSec && showEvoSec ? "上下同屏" : "单栏"));
 
     var intentCol = !isTwoCol && state.mode === "split" && state.intentCollapsed;

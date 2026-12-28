@@ -3459,6 +3459,8 @@ html[data-theme="dark"] .si-pill-badge.is-ready { color: #34d399; }
   padding: 3px 9px;
   border-radius: 6px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background var(--dur-fast), color var(--dur-fast), box-shadow var(--dur-fast);
 }
 .si-seg-btn:hover { color: var(--fg); }

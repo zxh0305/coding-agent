@@ -4,7 +4,7 @@
 1. 零阻塞旁路：规则快检 <1ms 同步触发，LLM 语义校准完全跑在后台 daemon 线程，
    复用当前会话选中的模型（agent.llm.chat），绝不阻塞或拖慢主 Agent 回合；
 2. 混合判定：
-   - 硬规则即时拦截：只读约束下调用写文件工具、连续 3 次重复相同操作、只读分析超过 10 步未收口；
+   - 硬规则即时拦截：只读约束下调用写文件工具、连续 3 次重复相同操作、最近 8 步反复在同一批目标间打转；
    - 轻量 LLM 语义校准：提炼一句话 goal + constraints[] + current_action，判断 aligned / drift
      并生成可直接作为 Steer 发送的 suggested_steer；
 3. 复用既有 SSE 事件总线（type="intent_status"）与 db.set_setting 持久化快照。
@@ -149,12 +149,19 @@ def check_drift_rules(
                 "suggested_steer": "不要再重复执行相同操作，请基于已有信息直接总结结果或换一种排查路径。",
             }
 
-    # 规则 3：只读分析超过 10 步仍未收敛
-    if readonly and len(tool_events) >= 10:
-        return {
-            "drift_reason": f"只读查询/分析已执行 {len(tool_events)} 步仍未收口，可能调研范围过宽。",
-            "suggested_steer": "已有信息应该足够，请停止继续翻阅更多文件，直接汇总当前结论回复我。",
-        }
+    # 规则 3：最近 8 步内反复在极少数目标间打转（如 A→B→A→B 兜圈子），而非正常多步调研
+    # 注：正常的复杂只读排查（每次查不同文件/日志/表）哪怕超过 10~20 步也不应误报，
+    #     是否调研过宽交由后台 LLM 语义校准结合上下文判断。
+    if len(tool_events) >= 8:
+        recent_sigs = [
+            _normalize_tool_sig(str(e.get("name") or ""), str(e.get("arguments") or ""))
+            for e in tool_events[-8:]
+        ]
+        if len(set(recent_sigs)) <= 3:
+            return {
+                "drift_reason": "智能体最近 8 步反复在相同目标间来回查询，疑似原地打转。",
+                "suggested_steer": "不要再重复查询同一批位置，请基于已有信息直接汇总结论或换一条排查路径。",
+            }
 
     return None
 

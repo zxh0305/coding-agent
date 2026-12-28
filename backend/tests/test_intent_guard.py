@@ -35,12 +35,21 @@ def test_repeat_loop_triggers_drift():
     assert "连续 3 次" in hit["drift_reason"]
 
 
-def test_readonly_over_10_steps_triggers_drift():
+def test_readonly_diverse_multi_step_does_not_false_positive():
     prompts = ["分析下这个项目的最新优化"]
-    events = [{"name": "read_file", "arguments": f'{{"path": "f{i}.py"}}'} for i in range(10)]
+    events = [{"name": "read_file", "arguments": f'{{"path": "f{i}.py"}}'} for i in range(16)]
+    assert check_drift_rules(prompts, events) is None
+
+
+def test_oscillating_loop_triggers_drift():
+    prompts = ["排查日志原因"]
+    events = [
+        {"name": "read_file", "arguments": '{"path": "a.py"}'},
+        {"name": "read_file", "arguments": '{"path": "b.py"}'},
+    ] * 4
     hit = check_drift_rules(prompts, events)
     assert hit is not None
-    assert "10 步" in hit["drift_reason"]
+    assert "原地打转" in hit["drift_reason"]
 
 
 def test_parse_intent_json_strips_fences():
