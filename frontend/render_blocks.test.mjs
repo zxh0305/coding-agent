@@ -145,7 +145,12 @@ test("渲染：过程块 details.trace，定稿折叠、进行中（running）�
   assert.equal(d.tagName, "DETAILS");
   assert.ok(d.classList.contains("trace"));
   assert.equal(d.open, false); // 已定稿：默认折叠
-  assert.equal(d.querySelector("summary").textContent, "已工作 3.5s · 2 步");
+  // 摘要行统一写进 .trace-meta（tabular-nums 等宽数字：跳秒时宽度不变不抖；
+  // 与 live_trace 的 traceTick 同一结构，接管时不会两方来回覆盖）
+  const sumEl = d.querySelector("summary");
+  assert.equal(sumEl.children.length, 1);
+  assert.equal(sumEl.children[0].className, "trace-meta");
+  assert.equal(sumEl.children[0].textContent, "已工作 3.5s · 2 步");
 
   // 进行中回合（切会话/刷新回来的 running 快照）：默认展开，用户可手动收起
   const live = r.renderBlocks([
@@ -153,6 +158,7 @@ test("渲染：过程块 details.trace，定稿折叠、进行中（running）�
       steps: 1, elapsed: null, items: [] },
   ]).children[0];
   assert.equal(live.open, true);
+  assert.equal(live.querySelector("summary").children[0].className, "trace-meta");
 });
 
 test("渲染：工具调用与结果配对成两行，写入卡回填徽章", () => {

@@ -97,6 +97,9 @@ function createLiveTrace(deps) {
     const existing = chatEl.querySelector("[data-livetrace]");
     if (existing) {
       existing.removeAttribute("data-livetrace");
+      // 接管标记：快照卡的秒数计时器（render_blocks）见此即停——摘要行从此
+      // 归 traceTick 独占写入，两个计时器同时写会互相覆盖（秒数/步数抖动）。
+      if (existing.dataset) existing.dataset.liveOwned = "1";
       traceEl = existing;
       // 快照卡里可能有回放已画出的过程窗/说明卡：原地认领，后续实时流接着写，
       // 否则接管后会在卡里再建一个窗，出现双窗/双卡叠着。
@@ -116,6 +119,7 @@ function createLiveTrace(deps) {
       : null) || chatEl.querySelector("details.trace.running");
     if (ph) {
       ph.removeAttribute("data-livetrace");
+      if (ph.dataset) ph.dataset.liveOwned = "1";
       traceEl = ph;
       thinkBox = ph.querySelector(".proc-line, .think-line");
       procBox = thinkBox;
@@ -159,7 +163,10 @@ function createLiveTrace(deps) {
   // 时秒数接着数，而不是从 0 重新爬。
   function traceStart() {
     const st = liveTracker.state();
-    return g('TraceStatus').startOf({ qStart, trackerStartedAt: st && st.startedAt });
+    // st.startedAt 是【秒】（turn_start.started_at），startOf 要【毫秒】——不换算
+    // 会把十几亿秒当成毫秒差，秒数基准彻底跑飞（qStart 为 0 时就走这条回退）。
+    const trackerStartedAt = st && st.startedAt ? st.startedAt * 1000 : 0;
+    return g('TraceStatus').startOf({ qStart, trackerStartedAt });
   }
 
   // 从 turn_start 事件取回合起点（毫秒）。服务端 started_at 是秒（浮点）。
@@ -237,9 +244,12 @@ function createLiveTrace(deps) {
       metaEl.className = "trace-meta";
       sum.replaceChildren(metaEl);
     }
+    const start = traceStart();
     const metaText = g('TraceStatus').summaryLine({
       doing: "",
-      elapsedSec: (Date.now() - traceStart()) / 1000,
+      // 起点未知（qStart 与 tracker 起点都缺）时按 0 秒算，不能拿 0 当起点
+      // 去减 Date.now()——那会显示十几亿秒。
+      elapsedSec: start > 0 ? (Date.now() - start) / 1000 : 0,
       steps,
     });
     if (metaEl.textContent !== metaText) metaEl.textContent = metaText;

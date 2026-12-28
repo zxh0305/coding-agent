@@ -375,15 +375,27 @@
           ? Math.max(0, Date.now() / 1000 - block.startedAt) : null;
         const secs = live != null ? live : block.elapsed;
         const t = secs != null ? ` ${deps.fmtElapsed ? deps.fmtElapsed(secs) : secs + "s"}` : "";
-        d.querySelector("summary").textContent = `${label}${t} · ${block.steps} 步`;
+        // 摘要行统一写进 .trace-meta 子元素（与 live_trace 的 traceTick 同一结构、
+        // 同一套 tabular-nums 等宽数字样式）。直接写 summary.textContent 有两个
+        // 后果：数字是比例字形、每次跳秒整行宽度变（视觉上「秒数在抖」）；且实时
+        // 卡接管后 traceTick 把内容换成 .trace-meta，两个写入方来回覆盖 DOM。
+        const sum = d.querySelector("summary");
+        const meta = doc.createElement("span");
+        meta.className = "trace-meta";
+        meta.textContent = `${label}${t} · ${block.steps} 步`;
+        if (sum.replaceChildren) sum.replaceChildren(meta); else sum.appendChild(meta);
         if (live != null) {
           // 生成期间让秒数自己跳动（数据到齐，行为与实时折叠条一致）。
           // 停止条件除了节点被移除，还要看 running 类：回合定稿/出错时 app.js 只
           // 摘 running 不移除节点（用户还要点开回看过程），本计时器必须跟着停，
           // 否则已结束的回合秒数永远在涨（步数还是渲染时的冻结快照，越走越假）。
+          // 被实时过程卡接管（live_trace.ensureTrace 打的 liveOwned）后也必须停：
+          // 摘要行从此归 traceTick 独占写入，这里再写就是两个计时器互相覆盖
+          // （冻结步数 / 另一套起点），表现就是秒数与步数来回跳。
           const timer = setInterval(() => {
-            if (!d.isConnected || !d.classList.contains("running")) { clearInterval(timer); return; }
-            d.querySelector("summary").textContent =
+            if (!d.isConnected || !d.classList.contains("running") ||
+                (d.dataset && d.dataset.liveOwned)) { clearInterval(timer); return; }
+            meta.textContent =
               `${label} ${deps.fmtElapsed ? deps.fmtElapsed(Math.max(0, Date.now() / 1000 - block.startedAt)) : Math.round(Date.now() / 1000 - block.startedAt) + "s"} · ${block.steps} 步`;
           }, 200);
         }
