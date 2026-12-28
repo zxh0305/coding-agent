@@ -125,6 +125,19 @@ def merge_ready_items(
     for it in ready:
         db.update_evolution_item(it["id"], status="merged")
 
+    # 若 evolve/next 上已无其他待合并项，立即将隔离 worktree 对齐到最新 main，
+    # 防止旧的已 cherry-pick 提交留在 evolve/next 上引发后续虚假 rebase 冲突。
+    try:
+        from services import evolution_worker
+        remaining_ready = [
+            x for x in db.list_evolution_items(include_closed=False)
+            if x["status"] == "ready"
+        ]
+        if not remaining_ready and evolution_worker.WORKTREE_DIR.is_dir():
+            _git(["reset", "--hard", evolution_worker.MAIN_BRANCH], cwd=evolution_worker.WORKTREE_DIR)
+    except Exception:
+        log.exception("同步隔离 worktree 到 main 失败（忽略）")
+
     if restart:
         schedule_service_restart(0.8)
 

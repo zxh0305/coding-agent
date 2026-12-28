@@ -394,28 +394,52 @@ def enqueue_fix(item_ids: list[str]) -> list[str]:
 
 
 def rebase_item(item_id: str) -> dict[str, Any]:
-    """在隔离 worktree 上将 evolve/next rebase 到 main，并重跑单测门禁。"""
+    """在隔离 worktree 上将该条目（及剩余未合并提交） cleanly 重放到最新 main，并重跑单测门禁。"""
     ok, msg = ensure_worktree()
     if not ok:
         raise RuntimeError(msg)
-    res = _git(["rebase", MAIN_BRANCH], cwd=WORKTREE_DIR)
-    if res.returncode != 0:
-        _git(["rebase", "--abort"], cwd=WORKTREE_DIR)
-        updated = db.update_evolution_item(
-            item_id,
-            status="conflict",
-            metric="自动 Rebase 仍有冲突，请手动处理",
-            gate={"files": 0, "py": "未运行", "js": "未运行", "ok": False, "log": (res.stderr or res.stdout).strip()},
-        )
-        return {"ok": False, "item": updated}
+    item = db.get_evolution_item(item_id)
+    target_commit = (item.get("commit_hash") or "").strip() if item else ""
+
+    if target_commit:
+        # 只重放目标提交（跳过历史上已被 cherry-pick 到 main 的旧提交），大幅减少虚假冲突
+        _git(["reset", "--hard", MAIN_BRANCH], cwd=WORKTREE_DIR)
+        res = _git(["cherry-pick", target_commit], cwd=WORKTREE_DIR)
+        if res.returncode != 0:
+            _git(["cherry-pick", "--abort"], cwd=WORKTREE_DIR)
+            # 对 index.html ?v= 等轻微冲突尝试 theirs 策略
+            res = _git(["cherry-pick", "-X", "theirs", target_commit], cwd=WORKTREE_DIR)
+            if res.returncode != 0:
+                _git(["cherry-pick", "--abort"], cwd=WORKTREE_DIR)
+                updated = db.update_evolution_item(
+                    item_id,
+                    status="conflict",
+                    metric="自动 Rebase 仍有冲突，请点重试修复重新生成补丁",
+                    gate={"files": 0, "py": "未运行", "js": "未运行", "ok": False, "log": (res.stderr or res.stdout).strip()},
+                )
+                return {"ok": False, "item": updated}
+    else:
+        res = _git(["rebase", MAIN_BRANCH], cwd=WORKTREE_DIR)
+        if res.returncode != 0:
+            _git(["rebase", "--abort"], cwd=WORKTREE_DIR)
+            updated = db.update_evolution_item(
+                item_id,
+                status="conflict",
+                metric="自动 Rebase 仍有冲突，请手动处理",
+                gate={"files": 0, "py": "未运行", "js": "未运行", "ok": False, "log": (res.stderr or res.stdout).strip()},
+            )
+            return {"ok": False, "item": updated}
+
     gate = run_verification_gate(WORKTREE_DIR)
     rev = _git(["rev-parse", "--short", "HEAD"], cwd=WORKTREE_DIR)
     commit_hash = (rev.stdout or "").strip()
+    diff_res = _git(["show", "--format=", "--", "backend/", "frontend/", commit_hash], cwd=WORKTREE_DIR)
     updated = db.update_evolution_item(
         item_id,
         status="ready" if gate["ok"] else "failed",
         commit_hash=commit_hash,
-        metric="Rebase 完成并通过全量单测" if gate["ok"] else "Rebase 后单测未通过",
+        diff_text=(diff_res.stdout or "")[:8000] if diff_res.returncode == 0 else (item.get("diff_text") if item else ""),
+        metric=f"Rebase 完成 ({commit_hash}) 并通过全量单测" if gate["ok"] else "Rebase 后单测未通过",
         gate=gate,
     )
     return {"ok": gate["ok"], "item": updated}
