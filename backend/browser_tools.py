@@ -422,13 +422,14 @@ class BrowserManager:
                 data = params.get("data") or ""
                 meta = params.get("metadata") or {}
                 if data:
+                    vp_cur = page.viewport_size or VIEWPORT
                     with self._screencast_lock:
                         self._screencast_seq += 1
                         self._screencast_latest = {
                             "seq": self._screencast_seq,
                             "b64": data,
-                            "width": int(meta.get("deviceWidth") or VIEWPORT["width"]),
-                            "height": int(meta.get("deviceHeight") or VIEWPORT["height"]),
+                            "width": int(vp_cur.get("width") or VIEWPORT["width"]),
+                            "height": int(vp_cur.get("height") or VIEWPORT["height"]),
                         }
                 if sid is not None:
                     try:
@@ -439,9 +440,9 @@ class BrowserManager:
             vp = page.viewport_size or VIEWPORT
             cdp.send("Page.startScreencast", {
                 "format": "jpeg",
-                "quality": max(35, min(90, int(quality))),
-                "maxWidth": int(vp.get("width", VIEWPORT["width"])),
-                "maxHeight": int(vp.get("height", VIEWPORT["height"])),
+                "quality": max(60, min(95, int(quality))),
+                "maxWidth": int(vp.get("width", VIEWPORT["width"])) * 2,
+                "maxHeight": int(vp.get("height", VIEWPORT["height"])) * 2,
                 "everyNthFrame": 1,
             })
             self._cdp = cdp
@@ -588,6 +589,9 @@ class BrowserManager:
         w = max(320, min(1920, width))
         h = max(400, min(1400, height))
         page.set_viewport_size({"width": w, "height": h})
+        if self._screencast_active:
+            self._stop_screencast()
+            self._ensure_screencast(88)
         return self._state()
 
     def inspect_at(self, x: float, y: float) -> dict:
@@ -705,6 +709,7 @@ class BrowserManager:
                     str(self._profile_dir()),
                     headless=True,   # 严格沙箱：永远无头运行，不弹宿主机桌面窗口、不碰用户日常 Chrome
                     viewport=VIEWPORT,
+                    device_scale_factor=2,
                     accept_downloads=True,
                     downloads_path=str(self._downloads_dir()),
                     args=["--no-sandbox", "--disable-dev-shm-usage"],

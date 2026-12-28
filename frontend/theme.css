@@ -442,18 +442,15 @@ html[data-theme="dark"] .task.active {
 .t-yes { background: var(--danger); color: #fff; border-color: var(--danger); }
 .list-tail.drop-into { border-radius: var(--r-md); }
 
-/* 侧栏底部功能入口（内置浏览器 / 数据库工作台 / 实验与运行记录）：安静的列表行 */
-#exp-open,
-#sidebar-browser-open {
+/* 实验入口：安静的列表行 */
+#exp-open {
   margin: 2px 10px 0; height: 32px; padding: 0 10px; text-align: left;
   display: flex; align-items: center; gap: 8px;
   background: transparent; border: 1px solid transparent; border-radius: var(--r-md);
   font-size: var(--fs-13); font-weight: 450; color: var(--fg-3); box-shadow: none;
 }
-#exp-open:hover,
-#sidebar-browser-open:hover { background: var(--fill-hover); color: var(--fg); border-color: transparent; }
-#exp-open .ico,
-#sidebar-browser-open .ico { width: 15px; height: 15px; }
+#exp-open:hover { background: var(--fill-hover); color: var(--fg); border-color: transparent; }
+#exp-open .ico { width: 15px; height: 15px; }
 
 /* 左下角用户 */
 .user-btn { margin: 8px; padding: 8px; gap: 10px; border-radius: var(--r-md); }
@@ -4570,4 +4567,87 @@ html[data-theme="dark"] .mc-cap-chip.is-vision { color: #34d399; }
   .mc-charts-grid, .mc-form-grid, .mc-model-grid { grid-template-columns: 1fr; }
   .mc-prov-body { flex-direction: column; }
   .mc-prov-side { width: 100%; max-height: 150px; border-right: 0; border-bottom: 1px solid var(--line); }
+}
+
+/* ---------- PWA 原生桌面窗口（Window Controls Overlay） ----------
+   Chrome / Edge 安装为桌面应用并开启标题栏覆盖层时，把系统窗口控件（macOS 红黄绿灯
+   或 Windows 最小化/最大化/关闭）直接融进侧栏与顶栏，消除割裂的网页标题条。
+   theme.js 会在 WCO 生效时写入 html[data-wco="1"] 与 --wco-left / --wco-right / --wco-height。 */
+html[data-wco="1"]:not([data-mode="mobile"]) .side-head {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+html[data-wco="1"][data-wco-left="1"]:not([data-mode="mobile"]) .side-head {
+  /* macOS：红黄绿灯在左上角，把侧栏头部下移一个标题栏高度，让灯安静落在侧栏底色里 */
+  padding-top: calc(var(--wco-height, env(titlebar-area-height, 38px)) + 6px);
+}
+html[data-wco="1"]:not([data-mode="mobile"]) .side-head button,
+html[data-wco="1"]:not([data-mode="mobile"]) .side-head a,
+html[data-wco="1"]:not([data-mode="mobile"]) .side-head input {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* 主区顶栏：空白处可拖拽移动窗口，内部按钮保持可点；右侧未开 side-pane 时避让右上角窗口控件 */
+html[data-wco="1"]:not([data-mode="mobile"]) .top-bar {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+html[data-wco="1"]:not([data-mode="mobile"]) .top-bar button,
+html[data-wco="1"]:not([data-mode="mobile"]) .top-bar a,
+html[data-wco="1"]:not([data-mode="mobile"]) .top-bar input,
+html[data-wco="1"]:not([data-mode="mobile"]) .top-bar select,
+html[data-wco="1"]:not([data-mode="mobile"]) .top-bar .git-chip,
+html[data-wco="1"]:not([data-mode="mobile"]) .top-bar .chip {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+html[data-wco="1"]:not([data-mode="mobile"]) #layout:not(:has(> .side-pane:not(.hidden))) .top-bar {
+  padding-right: calc(var(--wco-right, 0px) + 16px);
+}
+/* 侧栏收起时主区贴到窗口左缘，macOS 下给顶栏左侧留出红黄绿灯宽度 */
+html[data-wco="1"][data-wco-left="1"]:not([data-mode="mobile"]) #layout:has(> .sidebar.collapsed) .top-bar {
+  padding-left: calc(var(--wco-left, env(titlebar-area-x, 78px)) + 16px);
+}
+
+/* 右侧栏（打开时贴窗口右缘）：标签栏可拖拽并避让右上角窗口控件 */
+html[data-wco="1"]:not([data-mode="mobile"]) .spane-tabs {
+  -webkit-app-region: drag;
+  app-region: drag;
+  padding-right: calc(var(--wco-right, 0px) + 16px);
+}
+html[data-wco="1"]:not([data-mode="mobile"]) .spane-tabs button,
+html[data-wco="1"]:not([data-mode="mobile"]) .spane-tabs a,
+html[data-wco="1"]:not([data-mode="mobile"]) .spane-tabs input {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+html[data-wco="1"][data-wco-left="1"]:not([data-mode="mobile"]) #layout.spane-fullscreen:has(> .sidebar.collapsed) .spane-tabs {
+  padding-left: calc(var(--wco-left, env(titlebar-area-x, 78px)) + 12px);
+}
+
+/* 登录页与实验页：顶部可拖拽并避让原生控件 */
+html[data-wco="1"]:not([data-mode="mobile"]) .login-page::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--wco-height, env(titlebar-area-height, 38px));
+  -webkit-app-region: drag;
+  app-region: drag;
+  z-index: 10;
+}
+html[data-wco="1"]:not([data-mode="mobile"]) .exp-header {
+  -webkit-app-region: drag;
+  app-region: drag;
+  padding-right: calc(var(--wco-right, 0px) + 16px);
+}
+html[data-wco="1"][data-wco-left="1"]:not([data-mode="mobile"]) .exp-header {
+  padding-left: calc(var(--wco-left, env(titlebar-area-x, 78px)) + 16px);
+}
+html[data-wco="1"]:not([data-mode="mobile"]) .exp-header button,
+html[data-wco="1"]:not([data-mode="mobile"]) .exp-header a {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }

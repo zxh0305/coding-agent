@@ -324,11 +324,15 @@
     frameH = msg.height || 800;
     pendingImg.onload = function () {
       if (connSid && connSid !== activeSid()) return;
-      if (canvasEl.width !== frameW || canvasEl.height !== frameH) {
-        canvasEl.width = frameW;
-        canvasEl.height = frameH;
+      // 使用 JPEG 实际物理像素（Retina 2x 下为 2560×1600）绘制 canvas，避免模糊；
+      // 逻辑坐标换算仍用 frameW × frameH（1280×800）保证点击 1:1 精准命中。
+      var drawW = pendingImg.naturalWidth || frameW;
+      var drawH = pendingImg.naturalHeight || frameH;
+      if (canvasEl.width !== drawW || canvasEl.height !== drawH) {
+        canvasEl.width = drawW;
+        canvasEl.height = drawH;
       }
-      ctx2d.drawImage(pendingImg, 0, 0, frameW, frameH);
+      ctx2d.drawImage(pendingImg, 0, 0, drawW, drawH);
       hideLoading();
       renderSomBadges();
     };
@@ -543,10 +547,6 @@
   }
 
   function bindEvents() {
-    $("sidebar-browser-open")?.addEventListener("click", function () {
-      if (typeof toggleBrowserPanel === "function") toggleBrowserPanel();
-      else window.SidePane?.toggleHosted("browser");
-    });
     var navForm = $("browser-navigate");
     if (navForm) {
       navForm.addEventListener("submit", function (e) {

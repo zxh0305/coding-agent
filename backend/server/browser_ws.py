@@ -71,7 +71,7 @@ async def handle_browser_websocket(websocket: WebSocket, sid: str, token: str = 
                         await _send_json({"type": "state", **st})
                     continue
                 if not sc_started:
-                    sc_started = await anyio.to_thread.run_sync(manager.ensure_screencast, 72)
+                    sc_started = await anyio.to_thread.run_sync(manager.ensure_screencast, 88)
                 # 优先消费 CDP Page.startScreencast 推送帧（零阻塞、最高 ~20fps）
                 sc_frame = manager.latest_screencast_frame(last_seq) if sc_started else None
                 if sc_frame:
@@ -93,7 +93,7 @@ async def handle_browser_websocket(websocket: WebSocket, sid: str, token: str = 
                 idle_ticks += 1
                 if forced or last_open is not True or (not sc_started and idle_ticks >= 2) or (sc_started and idle_ticks >= 25):
                     idle_ticks = 0
-                    frame = await anyio.to_thread.run_sync(manager.capture_frame, 72)
+                    frame = await anyio.to_thread.run_sync(manager.capture_frame, 88)
                     if not frame.get("open"):
                         if last_open is not False:
                             last_open = False
