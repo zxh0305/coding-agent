@@ -89,7 +89,7 @@ def resolve_screenshot_file(filename: str) -> Path | None:
     return target
 
 
-def tail_backend_log(max_lines: int = 40) -> str:
+def tail_backend_log(max_lines: int = 40, max_chars: int = 2500) -> str:
     if not BACKEND_LOG_PATH.is_file():
         return ""
     try:
@@ -97,9 +97,10 @@ def tail_backend_log(max_lines: int = 40) -> str:
         with BACKEND_LOG_PATH.open("rb") as f:
             if size > 65536:
                 f.seek(size - 65536)
-            chunk = f.read().decode("utf-8", errors="replace")
-        lines = chunk.splitlines()[-max_lines:]
-        return "\n".join(lines)
+            chunk = f.read().decode("utf-8", errors="replace").replace("\x00", "")
+        lines = [ln for ln in chunk.splitlines() if ln.strip()][-max_lines:]
+        out = "\n".join(lines)
+        return out[-max_chars:] if len(out) > max_chars else out
     except Exception:
         return ""
 

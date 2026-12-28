@@ -21,6 +21,7 @@ def isolated_db(tmp_path, monkeypatch):
     db_file = tmp_path / "evo_test.db"
     monkeypatch.setattr(db, "DB_PATH", db_file)
     monkeypatch.setattr(evolution_probe, "SCREENSHOT_DIR", tmp_path / "screenshots")
+    monkeypatch.setattr(evolution_probe, "BACKEND_LOG_PATH", tmp_path / "agent_web.log")
     db.init_db()
     return db_file
 
@@ -212,3 +213,17 @@ def test_multimodal_image_blocks_and_rules_lifecycle(isolated_db, monkeypatch):
     assert comp["ok"] is True
     assert comp["before_count"] == 2 and comp["after_count"] == 1
     assert db.delete_evolution_rule(comp["rules"][0]["id"]) is True
+
+
+def test_tail_backend_log_strips_nul_bytes_and_preserves_breadcrumbs(isolated_db, tmp_path):
+    log_file = tmp_path / "agent_web.log"
+    log_file.write_bytes(b"\x00" * 30000 + b"INFO: server ok\n")
+    tail = evolution_probe.tail_backend_log(20)
+    assert "\x00" not in tail
+    assert "INFO: server ok" in tail
+    item = evolution_probe.create_manual_report(
+        session_id="s_nul",
+        title="验证日志含 NUL 不冲掉面包屑",
+        breadcrumbs=["10:00:00 click #btn-attach"],
+    )
+    assert "click #btn-attach" in item["evidence"]
