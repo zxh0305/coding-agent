@@ -93,3 +93,185 @@ class DatabaseApiTests(ApiTestBase):
         status,data=self.call('GET','/api/databases?global=1')
         self.assertEqual(status,200);self.assertIn('connections',data)
         self.assertEqual(self.call('GET','/api/databases?global=1',token=False)[0],401)
+
+
+class AgentCacheTests(unittest.TestCase):
+    """Agent 数据库工具层的只读结果短时缓存：命中省重复连接，写后立即失效。"""
+
+    def setUp(self):
+        import database_tools
+        from types import SimpleNamespace
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self._patch = patch.object(db, 'DB_PATH', self.root / 'app.db')
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.addCleanup(self._tmp.cleanup)
+        db.init_db()
+        self.uid = db.create_user('cacheuser', 'pw-123456')['id']
+        db.create_session('s-cache', self.uid, '缓存测试', workspace=str(self.root))
+        sample = self.root / 'sample.db'
+        c = sqlite3.connect(sample)
+        c.execute('CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)')
+        c.execute("INSERT INTO items(name) VALUES('a')")
+        c.commit()
+        c.close()
+        self.cid = service.save(self.uid, str(self.root.resolve()), dict(name='缓存库', kind='sqlite', path=str(sample)))
+        self.ctx = SimpleNamespace(session_id='s-cache', workspace=self.root)
+        self.database_tools = database_tools
+
+    def test_query_cache_hits_and_invalidates_on_write(self):
+        import json
+        calls = []
+        real_query = service.query
+        def counted(*a, **kw):
+            calls.append(a[3])
+            return real_query(*a, **kw)
+        with patch.object(service, 'query', counted):
+            first = json.loads(self.database_tools.database_query(self.cid, 'SELECT name FROM items', self.ctx))
+            second = json.loads(self.database_tools.database_query(self.cid, 'SELECT name FROM items', self.ctx))
+            self.assertTrue(first['ok'] and second['ok'])
+            self.assertEqual(first['result']['rows'], [['a']])
+            self.assertEqual(second['result']['rows'], [['a']])
+            self.assertEqual(calls.count('SELECT name FROM items'), 1)  # 第二次命中缓存，不再新建连接查库
+            ins = json.loads(self.database_tools.database_execute(self.cid, "INSERT INTO items(name) VALUES('b')", self.ctx))
+            self.assertTrue(ins['ok'])
+            third = json.loads(self.database_tools.database_query(self.cid, 'SELECT name FROM items', self.ctx))
+            self.assertEqual(third['result']['rows'], [['a'], ['b']])  # 写成功后缓存已作废，读到新值
+            self.assertEqual(calls.count('SELECT name FROM items'), 2)
+
+    def test_schema_cache_avoids_repeat_queries(self):
+        import json
+        schema_calls = []
+        real_schema = service.table_schema
+        def counted_schema(*a, **kw):
+            schema_calls.append(a[3])
+            return real_schema(*a, **kw)
+        q_calls = []
+        real_query = service.query
+        def counted_query(*a, **kw):
+            q_calls.append(a[3])
+            return real_query(*a, **kw)
+        with patch.object(service, 'table_schema', counted_schema), patch.object(service, 'query', counted_query):
+            first = json.loads(self.database_tools.database_schema(self.cid, table='items', ctx=self.ctx))
+            second = json.loads(self.database_tools.database_schema(self.cid, table='items', ctx=self.ctx))
+            self.assertTrue(first['ok'])
+            self.assertIn('CREATE TABLE items', first['result']['ddl'])
+            self.assertEqual(second, first)
+            self.assertEqual(len(schema_calls), 1)  # 第二次同表结构命中缓存
+            self.assertEqual(len(q_calls), 4)  # 仅首查的 4 条元数据查询，没有重复的 table_schema 二次查询
+            upd = json.loads(self.database_tools.database_execute(self.cid, 'ALTER TABLE items ADD COLUMN note TEXT', self.ctx))
+            self.assertTrue(upd['ok'])
+            third = json.loads(self.database_tools.database_schema(self.cid, table='items', ctx=self.ctx))
+            self.assertEqual(len(schema_calls), 2)  # 写操作后表结构缓存也失效，能重新取到最新 DDL
+            self.assertTrue(any(r[0] == 'note' for r in third['result']['rows']))
+
+    def test_query_cache_key_ignores_trailing_whitespace_and_semicolon(self):
+        """同一语句只是尾部多了换行/分号时同样命中缓存（缓存键与 query 执行前的归一化一致）。"""
+        import json
+        calls = []
+        real_query = service.query
+        def counted(*a, **kw):
+            calls.append(a[3])
+            return real_query(*a, **kw)
+        with patch.object(service, 'query', counted):
+            first = json.loads(self.database_tools.database_query(self.cid, 'SELECT name FROM items', self.ctx))
+            second = json.loads(self.database_tools.database_query(self.cid, '  SELECT name FROM items;\n', self.ctx))
+            self.assertTrue(first['ok'] and second['ok'])
+            self.assertEqual(second['result']['rows'], [['a']])
+            self.assertEqual(len(calls), 1)  # 归一化后命中缓存，不再新建连接查库
+
+
+class _FakeTransport:
+    def __init__(self):
+        self.active = True
+    def is_active(self):
+        return self.active
+
+
+class _FakeClient:
+    def __init__(self, transport):
+        self._transport = transport
+    def get_transport(self):
+        return self._transport
+    def close(self):
+        pass
+
+
+class _FakeSSHTunnel:
+    """替身：记录建了几条 SSH 会话（start 次数），不真的连网。"""
+    created = []
+    def __init__(self, ssh_host, ssh_port, ssh_user, **kwargs):
+        self.ssh_host, self.ssh_port, self.ssh_user = ssh_host, ssh_port, ssh_user
+        self.kwargs = kwargs
+        self.local_host = '127.0.0.1'
+        self.local_port = 0
+        self._client = None
+        self._server = None
+        self.stopped = False
+        self.transport = _FakeTransport()
+        _FakeSSHTunnel.created.append(self)
+    def start(self):
+        self.local_port = 20000 + len(_FakeSSHTunnel.created)
+        self._client = _FakeClient(self.transport)
+        self._server = object()
+        return self.local_host, self.local_port
+    def stop(self):
+        self.stopped = True
+        self._client = None
+        self._server = None
+
+
+class SharedTunnelTests(unittest.TestCase):
+    """SSH 隧道共享：同一跳板机+目标库的多次查询复用一条 SSH 会话，连接关闭只归还引用。"""
+
+    def setUp(self):
+        from services import database_ssh
+        self.ssh = database_ssh
+        _FakeSSHTunnel.created = []
+        self._patch = patch.object(database_ssh, 'SSHTunnel', _FakeSSHTunnel)
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        database_ssh.close_shared_tunnels()
+        self.addCleanup(database_ssh.close_shared_tunnels)
+        self.kw = dict(ssh_password='pw', remote_host='10.0.0.1', remote_port=3306)
+
+    def test_acquire_reuses_single_ssh_session_and_releases(self):
+        a = self.ssh.acquire_tunnel('jump.example', 22, 'ops', **self.kw)
+        b = self.ssh.acquire_tunnel('jump.example', 22, 'ops', **self.kw)
+        self.assertEqual(a.address, b.address)
+        self.assertEqual(len(_FakeSSHTunnel.created), 1)  # 第二条查询复用同一条 SSH 会话
+        tunnel = _FakeSSHTunnel.created[0]
+        a.release(); a.release()  # 幂等
+        b.release()
+        self.assertFalse(tunnel.stopped)  # 空闲不立即掐断，留给后续查询复用
+        c = self.ssh.acquire_tunnel('jump.example', 22, 'ops', **self.kw)
+        self.assertEqual(c.address, a.address)
+        self.assertEqual(len(_FakeSSHTunnel.created), 1)
+        c.release()
+
+    def test_dead_tunnel_is_replaced_and_credentials_change_isolated(self):
+        a = self.ssh.acquire_tunnel('jump.example', 22, 'ops', **self.kw)
+        a.release()
+        _FakeSSHTunnel.created[0].transport.active = False  # 模拟 SSH 会话断开
+        b = self.ssh.acquire_tunnel('jump.example', 22, 'ops', **self.kw)
+        self.assertEqual(len(_FakeSSHTunnel.created), 2)
+        self.assertTrue(_FakeSSHTunnel.created[0].stopped)
+        b.release()
+        other = self.ssh.acquire_tunnel('jump.example', 22, 'ops', ssh_password='new-pw',
+                                        remote_host='10.0.0.1', remote_port=3306)
+        self.assertEqual(len(_FakeSSHTunnel.created), 3)  # 凭据变化不复用旧隧道
+        other.release()
+
+    def test_connection_close_releases_lease_instead_of_stopping_tunnel(self):
+        lease = self.ssh.acquire_tunnel('jump.example', 22, 'ops', **self.kw)
+        tunnel = _FakeSSHTunnel.created[0]
+        class _Conn:
+            closed = False
+            def close(self):
+                self.closed = True
+        wrapped = self.ssh.wrap_connection(_Conn(), lease)
+        wrapped.close()
+        self.assertTrue(wrapped._conn.closed)
+        self.assertFalse(tunnel.stopped)  # 只是归还引用，SSH 会话留给下一条查询复用
+        self.assertEqual(self.ssh._SHARED[lease._key]['refs'], 0)

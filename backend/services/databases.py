@@ -163,8 +163,10 @@ def _connect(item,metadata=False,writable=False):
     target_host=item['host']
     target_port=int(item['port'])
     if item.get('ssh_enabled'):
-        from services.database_ssh import SSHTunnel, wrap_connection
-        tunnel=SSHTunnel(
+        from services.database_ssh import acquire_tunnel, wrap_connection
+        # 共享隧道租约：同一跳板机+目标库的多次查询复用同一条 SSH 会话，不再每次
+        # 查询都重做一遍 SSH 握手（connection.close() 时只归还引用，见 database_ssh）
+        tunnel=acquire_tunnel(
             item.get('ssh_host',''),
             int(item.get('ssh_port') or 22),
             item.get('ssh_user',''),
@@ -173,7 +175,7 @@ def _connect(item,metadata=False,writable=False):
             remote_host=target_host,
             remote_port=target_port,
         )
-        target_host,target_port=tunnel.start()
+        target_host,target_port=tunnel.address
 
     try:
         if kind=='postgresql':
@@ -200,7 +202,7 @@ def _connect(item,metadata=False,writable=False):
         except Exception:conn.close();raise
         return wrap_connection(conn,tunnel) if tunnel else conn
     except Exception:
-        if tunnel is not None:tunnel.stop()
+        if tunnel is not None:tunnel.release()
         raise
 
 def test_connection(uid,workspace,ident):

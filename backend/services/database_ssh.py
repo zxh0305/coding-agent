@@ -1,10 +1,13 @@
 """Lightweight Paramiko-based SSH local port forwarding tunnel for database connections."""
 from __future__ import annotations
 
+import atexit
+import hashlib
 import select
 import socket
 import socketserver
 import threading
+import time
 from pathlib import Path
 
 
@@ -155,9 +158,9 @@ class SSHTunnel:
 
 
 class _TunneledConnection:
-    """Transparent DB connection proxy that closes the attached SSH tunnel on close()."""
+    """Transparent DB connection proxy that releases the attached SSH tunnel on close()."""
 
-    def __init__(self, conn, tunnel: SSHTunnel) -> None:
+    def __init__(self, conn, tunnel) -> None:
         object.__setattr__(self, "_conn", conn)
         object.__setattr__(self, "_tunnel", tunnel)
 
@@ -173,8 +176,164 @@ class _TunneledConnection:
         try:
             conn.close()
         finally:
-            tunnel.stop()
+            if hasattr(tunnel, "release"):
+                tunnel.release()      # 共享隧道租约：只归还引用，不掐断 SSH 会话
+            else:
+                tunnel.stop()
 
 
-def wrap_connection(conn, tunnel: SSHTunnel):
+def wrap_connection(conn, tunnel):
     return _TunneledConnection(conn, tunnel)
+
+
+# ---------------------------------------------------------------------------
+# 共享 SSH 隧道：同一跳板机+目标库的多次查询复用同一条 SSH 连接
+# ---------------------------------------------------------------------------
+# 背景：Agent 的 database_query 走 databases.query，每次查询都会新建数据库连接
+# （不走 database_runtime 的连接池），SSH 连接上每次都要重做一遍 paramiko 握手
+# 才拿到本地转发端口——远端库上单次代价可达数秒，一个回合连查 10 条互不相同
+# 的 SQL 就是 10 次握手（SQL 结果缓存只在"同一条 SQL 重复出现"时命中，救不了）。
+# 隧道本身只是纯 TCP 转发、不持有数据库会话状态，可以安全共享：按
+# (跳板机, 凭据指纹, 目标库) 复用隧道，引用计数归零后留一段空闲时间再回收；
+# 数据库连接关闭时只归还引用，不立刻掐断底层 SSH 会话。
+_IDLE_TTL_S = 120.0
+_REAP_INTERVAL_S = 30.0
+_SHARED: dict[tuple, dict] = {}
+_SHARED_LOCK = threading.Lock()
+_REAPER_STARTED = False
+
+
+class TunnelLease:
+    """共享隧道的一次租约：address 给本地转发地址，release() 归还引用（幂等）。"""
+
+    def __init__(self, key: tuple, tunnel: SSHTunnel) -> None:
+        self._key = key
+        self._tunnel = tunnel
+        self._released = False
+
+    @property
+    def address(self) -> tuple[str, int]:
+        return self._tunnel.local_host, self._tunnel.local_port
+
+    def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        _release(self._key)
+
+
+def _tunnel_key(ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path,
+                remote_host, remote_port) -> tuple:
+    pw = hashlib.sha1(str(ssh_password or "").encode("utf-8", errors="ignore")).hexdigest() if ssh_password else ""
+    return (str(ssh_host or "").strip(), int(ssh_port or 22), str(ssh_user or "").strip(),
+            pw, str(ssh_key_path or "").strip(),
+            str(remote_host or "127.0.0.1").strip(), int(remote_port))
+
+
+def _alive(tunnel) -> bool:
+    client = getattr(tunnel, "_client", None)
+    server = getattr(tunnel, "_server", None)
+    if client is None or server is None:
+        return False
+    try:
+        transport = client.get_transport()
+        return bool(transport is not None and transport.is_active())
+    except Exception:
+        return False
+
+
+def _reap_shared(now: float | None = None) -> None:
+    """回收空闲超时或已失效的共享隧道（仍有租约在用的不动）。"""
+    now = time.monotonic() if now is None else now
+    stale: list = []
+    with _SHARED_LOCK:
+        for key, entry in list(_SHARED.items()):
+            if entry["refs"] > 0:
+                continue
+            if now - entry["used"] > _IDLE_TTL_S or not _alive(entry["tunnel"]):
+                _SHARED.pop(key, None)
+                stale.append(entry["tunnel"])
+    for tunnel in stale:
+        try:
+            tunnel.stop()
+        except Exception:
+            pass
+
+
+def _ensure_reaper() -> None:
+    global _REAPER_STARTED
+    with _SHARED_LOCK:
+        if _REAPER_STARTED:
+            return
+        _REAPER_STARTED = True
+
+    def _loop():
+        while True:
+            threading.Event().wait(_REAP_INTERVAL_S)
+            try:
+                _reap_shared()
+            except Exception:
+                pass
+
+    threading.Thread(target=_loop, daemon=True, name="ssh-tunnel-cleanup").start()
+
+
+def _release(key: tuple) -> None:
+    with _SHARED_LOCK:
+        entry = _SHARED.get(key)
+        if entry is None:
+            return
+        entry["refs"] = max(0, entry["refs"] - 1)
+        entry["used"] = time.monotonic()
+
+
+def acquire_tunnel(ssh_host, ssh_port, ssh_user, *, ssh_password: str = "",
+                   ssh_key_path: str = "", remote_host: str = "127.0.0.1",
+                   remote_port: int = 5432, timeout: float = 8.0) -> TunnelLease:
+    """获取一条（可能复用的）SSH 隧道租约；同一跳板机+目标库共享同一条 SSH 会话。"""
+    _ensure_reaper()
+    key = _tunnel_key(ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path,
+                      remote_host, remote_port)
+    while True:
+        stale = None
+        with _SHARED_LOCK:
+            entry = _SHARED.get(key)
+            if entry is not None:
+                if _alive(entry["tunnel"]):
+                    entry["refs"] += 1
+                    entry["used"] = time.monotonic()
+                    return TunnelLease(key, entry["tunnel"])
+                stale = _SHARED.pop(key)["tunnel"]
+        if stale is not None:
+            try:
+                stale.stop()
+            except Exception:
+                pass
+        tunnel = SSHTunnel(ssh_host, ssh_port, ssh_user, ssh_password=ssh_password,
+                           ssh_key_path=ssh_key_path, remote_host=remote_host,
+                           remote_port=remote_port, timeout=timeout)
+        tunnel.start()          # 失败直接抛 ValueError，不缓存半成品
+        with _SHARED_LOCK:
+            if key not in _SHARED:
+                _SHARED[key] = {"tunnel": tunnel, "refs": 1, "used": time.monotonic()}
+                return TunnelLease(key, tunnel)
+        # 竞态：别的线程先建好了隧道，丢掉自己这条，下一轮直接复用它
+        try:
+            tunnel.stop()
+        except Exception:
+            pass
+
+
+def close_shared_tunnels() -> None:
+    """关闭全部共享隧道（进程退出 / 测试清理用）。"""
+    with _SHARED_LOCK:
+        tunnels = [entry["tunnel"] for entry in _SHARED.values()]
+        _SHARED.clear()
+    for tunnel in tunnels:
+        try:
+            tunnel.stop()
+        except Exception:
+            pass
+
+
+atexit.register(close_shared_tunnels)
