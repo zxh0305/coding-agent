@@ -1,12 +1,14 @@
-"""会话意图识别与偏航监测旁路服务（Intent & Drift Guard）。
+"""会话意图识别与偏航监测旁路服务 3.0（Intent & Drift Guard）。
 
 设计原则：
-1. 零阻塞旁路：规则快检 <1ms 同步触发，LLM 语义校准完全跑在后台 daemon 线程，
-   复用当前会话选中的模型（agent.llm.chat），绝不阻塞或拖慢主 Agent 回合；
-2. 混合判定：
-   - 硬规则即时拦截：只读约束下调用写文件工具、连续 3 次重复相同操作、最近 8 步反复在同一批目标间打转；
-   - 轻量 LLM 语义校准：提炼一句话 goal + constraints[] + current_action，判断 aligned / drift
-     并生成可直接作为 Steer 发送的 suggested_steer；
+1. 三阶段全生命周期：
+   - 开始（init）：on_turn_start 1~2s 内由大模型识别核心目标、任务类型、硬约束与预期阶段；
+   - 过程（running）：0ms 硬规则安全阀 + 15s 周期定时巡检（无变化自动跳过，零空转）+
+     高优事件抢跑（连续报错/用户插话/手动触发），结合 tool_call + tool_result 日志与
+     滚动进展摘要输出「此刻在做(含耗时) + 核心重点 + 硬约束实时校验态」；
+   - 结束（done）：on_turn_end 停止定时器并触发收官大模型复盘，产出结果验收卡。
+2. 零阻塞旁路：所有 LLM 调用均跑在后台 daemon 线程，复用当前会话模型（agent.llm.chat），
+   绝不阻塞或拖慢主 Agent 回合。
 3. 复用既有 SSE 事件总线（type="intent_status"）与 db.set_setting 持久化快照。
 """
 
@@ -29,31 +31,104 @@ _READONLY_PATTERNS = (
     "只读", "只分析", "只查询", "列出来", "列出", "梳理", "总结", "分析下", "分析一下",
 )
 
-_LLM_EVAL_COOLDOWN_S = 12.0
-_LLM_EVAL_STEP_INTERVAL = 3
+DEFAULT_POLL_INTERVAL_S = 15.0
+_ALLOWED_POLL_INTERVALS = (10.0, 15.0, 30.0, 60.0)
+_EVENT_TRIGGER_COOLDOWN_S = 6.0
+_VALID_CONSTRAINT_STATES = frozenset({"pending", "doing", "done", "violated"})
 
-INTENT_PROMPT = """你在为一个 AI 编程助手做「实时意图与偏航监测」。
-请根据【用户最近提问】和【智能体当前执行的工具轨迹】，判断智能体是否偏离了用户的真实意图，并严格只输出一个 JSON 对象（不要 Markdown 代码块、不要多余解释）：
+INTENT_INIT_PROMPT = """你在为一个 AI 编程助手做「开局意图识别与任务定调」。
+请根据【用户最近提问】与【用户已固定的约束（如有）】，提炼清晰的任务目标与约束，严格只输出一个 JSON 对象（不要 Markdown 代码块、不要多余解释）：
 {{
-  "goal": "用 1 句简明中文概括用户当前最核心的目标（12~36 字）",
-  "constraints": ["关键约束标签1", "关键约束标签2"],
-  "current_action": "用 1 句人话概括智能体此刻正在做什么（10~36 字）",
+  "goal": "用 1 句简明中文概括用户当前最核心的目标（12~48 字）",
+  "task_type": "2~6 字任务类型，如：排查分析 / 修 Bug / 功能开发 / 代码重构 / 部署发布 / 方案设计",
+  "phase": "2~8 字当前阶段，如：任务定调 / 代码排查 / 数据库核查",
+  "planned_phases": ["预期阶段1（8~28字）", "预期阶段2（8~28字）", "预期阶段3（8~28字）"],
+  "constraints": ["关键硬约束1（4~16字）", "关键硬约束2（4~16字）"],
+  "current_action": "用 1 句人话概括智能体即将开始的动作（10~36 字）",
+  "key_focus": "用 1 句人话指出本任务最需要盯紧的重点或易错点（12~50 字）",
+  "status": "aligned",
+  "drift_reason": "",
+  "suggested_steer": ""
+}}
+
+【用户已固定的目标（若非空则必须尊重）】
+{pinned_goal}
+
+【用户已固定的硬约束（若非空则优先保留）】
+{pinned_constraints}
+
+【用户最近提问】
+{prompts}
+"""
+
+INTENT_MONITOR_PROMPT = """你在为一个 AI 编程助手做「会话过程意图与日志实时监督」。
+请像一位干练的项目经理，结合【核心目标与硬约束】、【此前滚动进展】和【最新执行轨迹与日志结果】，判断当前执行是否对齐，并严格只输出一个 JSON 对象（不要 Markdown 代码块、不要多余解释）：
+{{
+  "goal": "核心目标（若用户已固定目标请保持一致，12~48 字）",
+  "task_type": "2~6 字任务类型",
+  "phase": "2~10 字当前所处阶段（如：查生产日志 / 比对差异 / 修改代码 / 跑单测）",
+  "constraints": ["硬约束1", "硬约束2"],
+  "constraint_states": {{"硬约束1": "pending 或 doing 或 done 或 violated"}},
+  "current_action": "用 1 句人话说明智能体此刻正在做什么；若有正在运行的工具请自然带上已跑秒数（12~56 字）",
+  "key_focus": "结合最近工具返回日志与历史发现，指出当前最该盯紧的 1 个重点/风险/异常（14~64 字）",
+  "progress_summary": "压缩后的累计进展摘要，供下次巡检继承，避免长会话失忆（20~90 字）",
   "status": "aligned 或 drift",
-  "drift_reason": "仅当 status=drift 时填写：明确指出哪里偏离了用户意图（15~50 字）；aligned 时为空字符串",
+  "drift_reason": "仅当 status=drift 时填写：明确指出哪里偏离了意图或约束（15~55 字）；aligned 时为空字符串",
   "suggested_steer": "仅当 status=drift 时填写：给用户的 1 句纠偏指令（可直接发给智能体）；aligned 时为空字符串"
 }}
 
 判定偏航（drift）的标准：
-1. 用户只要求查询/分析/列清单，但智能体开始改代码、建无用脚本或跑耗时全量测试；
-2. 智能体陷入重复读同一文件或反复失败重试的死循环；
-3. 智能体在无关模块兜圈子，明显偏离用户核心诉求。
-其余正常调研或按要求开发均为 aligned。
+1. 用户要求只读/分析/列清单，但智能体开始改代码、建无用脚本或跑耗时全量测试；
+2. 违反了用户明确的硬约束；
+3. 日志显示连续报错却反复用同样方式重试、陷入死循环或在无关模块兜圈子。
+其余正常多步调研、按要求开发或遇到报错后合理切换思路均为 aligned。
+
+【当前核心目标】
+{pinned_goal}
+
+【生效中的硬约束】
+{pinned_constraints}
 
 【用户最近提问】
 {prompts}
 
-【智能体最近步骤（共 {total_steps} 步）】
+【此前滚动进展摘要】
+{prev_summary}
+
+【当前正在执行的工具（若有）】
+{active_tool}
+
+【最近工具执行与日志轨迹（累计 {total_steps} 步）】
 {steps}
+"""
+
+INTENT_FINAL_PROMPT = """你在为一个 AI 编程助手做「回合结束结果验收与复盘」。
+请对照【核心目标】、【生效中的硬约束】、【执行过程摘要】和【智能体最终回复摘要】，给出客观精炼的验收结论，严格只输出一个 JSON 对象（不要 Markdown 代码块、不要多余解释）：
+{{
+  "verdict": "achieved（已达成）或 partial（部分达成）或 interrupted（异常/中断）",
+  "summary": "用 1~2 句人话概括本回合最终产出了什么结果（16~80 字）",
+  "constraint_states": {{"硬约束1": "done 或 pending 或 violated"}},
+  "highlights": ["关键结论或已完成核验项1（10~44字）", "关键结论2（10~44字）"],
+  "pending_items": ["未完全覆盖的遗留项或下一步建议（若无则为空数组）"]
+}}
+
+【回合结束状态】
+{outcome}
+
+【当前核心目标】
+{pinned_goal}
+
+【生效中的硬约束】
+{pinned_constraints}
+
+【累计执行进展摘要（共 {total_steps} 步）】
+{prev_summary}
+
+【最近关键日志】
+{steps}
+
+【智能体最终回复摘要】
+{final_answer}
 """
 
 
@@ -100,10 +175,10 @@ def summarize_tool_action(name: str, args_str: str) -> str:
     try:
         obj = json.loads(args_str or "{}")
         if isinstance(obj, dict):
-            detail = str(obj.get("command") or obj.get("path") or obj.get("file_path") or obj.get("pattern") or "")
+            detail = str(obj.get("command") or obj.get("path") or obj.get("file_path") or obj.get("pattern") or obj.get("query") or "")
     except Exception:
         detail = ""
-    short = detail.strip().replace("\n", " ")[:44]
+    short = detail.strip().replace("\n", " ")[:48]
     if n in ("read_file", "list_dir", "grep", "glob"):
         return f"正在查阅 {short}" if short else "正在查阅工作区代码与文件"
     if n in ("run_bash", "bash", "run_command"):
@@ -113,6 +188,30 @@ def summarize_tool_action(name: str, args_str: str) -> str:
     if n.startswith("database_"):
         return f"正在查询数据库：{short}" if short else "正在查询数据库结构与数据"
     return f"正在调用工具 {n}"
+
+
+def summarize_tool_output(output: Any, *, is_error: bool = False, max_len: int = 240) -> str:
+    """将工具返回压缩为适合喂给旁路大模型的短日志摘要（优先保留报错信息）。"""
+    if output is None:
+        return ""
+    if isinstance(output, (dict, list)):
+        try:
+            text = json.dumps(output, ensure_ascii=False)
+        except Exception:
+            text = str(output)
+    else:
+        text = str(output)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return ""
+    if len(text) <= max_len:
+        return text
+    if is_error:
+        # 报错日志末尾通常含核心堆栈/错误原因，首尾各取一段
+        head = text[: max_len // 2]
+        tail = text[-(max_len // 2):]
+        return f"{head} … {tail}"
+    return text[:max_len] + "…"
 
 
 def check_drift_rules(
@@ -150,8 +249,6 @@ def check_drift_rules(
             }
 
     # 规则 3：最近 8 步内反复在极少数目标间打转（如 A→B→A→B 兜圈子），而非正常多步调研
-    # 注：正常的复杂只读排查（每次查不同文件/日志/表）哪怕超过 10~20 步也不应误报，
-    #     是否调研过宽交由后台 LLM 语义校准结合上下文判断。
     if len(tool_events) >= 8:
         recent_sigs = [
             _normalize_tool_sig(str(e.get("name") or ""), str(e.get("arguments") or ""))
@@ -166,8 +263,7 @@ def check_drift_rules(
     return None
 
 
-def parse_intent_json(raw: str) -> dict[str, Any] | None:
-    """宽容解析 LLM 返回的 JSON（自动剥离 ```json 围栏或前后闲聊）。"""
+def _extract_json_obj(raw: str) -> dict[str, Any] | None:
     text = (raw or "").strip()
     if not text:
         return None
@@ -178,23 +274,72 @@ def parse_intent_json(raw: str) -> dict[str, Any] | None:
         return None
     try:
         data = json.loads(m.group(0))
-        if not isinstance(data, dict):
-            return None
-        status = "drift" if str(data.get("status") or "").lower() == "drift" else "aligned"
-        constraints = data.get("constraints")
-        if not isinstance(constraints, list):
-            constraints = []
-        constraints = [str(c).strip()[:16] for c in constraints if str(c).strip()][:3]
-        return {
-            "goal": str(data.get("goal") or "").strip()[:80],
-            "constraints": constraints,
-            "current_action": str(data.get("current_action") or "").strip()[:80],
-            "status": status,
-            "drift_reason": str(data.get("drift_reason") or "").strip()[:120] if status == "drift" else "",
-            "suggested_steer": str(data.get("suggested_steer") or "").strip()[:140] if status == "drift" else "",
-        }
+        return data if isinstance(data, dict) else None
     except Exception:
         return None
+
+
+def _clean_constraint_states(raw_map: Any) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not isinstance(raw_map, dict):
+        return out
+    for k, v in raw_map.items():
+        key = str(k or "").strip()[:24]
+        val = str(v or "").strip().lower()
+        if key and val in _VALID_CONSTRAINT_STATES:
+            out[key] = val
+    return out
+
+
+def parse_intent_json(raw: str) -> dict[str, Any] | None:
+    """宽容解析 LLM 返回的意图与监控 JSON（兼容旧字段并扩展 3.0 字段）。"""
+    data = _extract_json_obj(raw)
+    if not data:
+        return None
+    status = "drift" if str(data.get("status") or "").lower() == "drift" else "aligned"
+    constraints = data.get("constraints")
+    if not isinstance(constraints, list):
+        constraints = []
+    constraints = [str(c).strip()[:24] for c in constraints if str(c).strip()][:5]
+    planned_raw = data.get("planned_phases")
+    planned_phases = (
+        [str(p).strip()[:40] for p in planned_raw if str(p).strip()][:4]
+        if isinstance(planned_raw, list)
+        else []
+    )
+    return {
+        "goal": str(data.get("goal") or "").strip()[:100],
+        "task_type": str(data.get("task_type") or "").strip()[:16],
+        "phase": str(data.get("phase") or "").strip()[:24],
+        "planned_phases": planned_phases,
+        "constraints": constraints,
+        "constraint_states": _clean_constraint_states(data.get("constraint_states")),
+        "current_action": str(data.get("current_action") or "").strip()[:120],
+        "key_focus": str(data.get("key_focus") or "").strip()[:140],
+        "progress_summary": str(data.get("progress_summary") or "").strip()[:180],
+        "status": status,
+        "drift_reason": str(data.get("drift_reason") or "").strip()[:140] if status == "drift" else "",
+        "suggested_steer": str(data.get("suggested_steer") or "").strip()[:160] if status == "drift" else "",
+    }
+
+
+def parse_final_review_json(raw: str) -> dict[str, Any] | None:
+    """解析回合结束收官验收 JSON。"""
+    data = _extract_json_obj(raw)
+    if not data:
+        return None
+    verdict = str(data.get("verdict") or "achieved").strip().lower()
+    if verdict not in ("achieved", "partial", "interrupted"):
+        verdict = "achieved"
+    highlights = data.get("highlights")
+    pending = data.get("pending_items")
+    return {
+        "verdict": verdict,
+        "summary": str(data.get("summary") or "").strip()[:180],
+        "constraint_states": _clean_constraint_states(data.get("constraint_states")),
+        "highlights": [str(x).strip()[:80] for x in highlights if str(x).strip()][:4] if isinstance(highlights, list) else [],
+        "pending_items": [str(x).strip()[:80] for x in pending if str(x).strip()][:3] if isinstance(pending, list) else [],
+    }
 
 
 def get_saved_intent_status(sid: str) -> dict[str, Any] | None:
@@ -218,8 +363,39 @@ def save_intent_status(sid: str, state: dict[str, Any]) -> None:
         pass
 
 
+def _clamp_poll_interval(val: Any) -> float:
+    try:
+        f = float(val)
+    except Exception:
+        return DEFAULT_POLL_INTERVAL_S
+    if f <= 0:
+        return DEFAULT_POLL_INTERVAL_S
+    return min(_ALLOWED_POLL_INTERVALS, key=lambda x: abs(x - f))
+
+
 _ACTIVE_TRACKERS_LOCK = threading.Lock()
 _ACTIVE_TRACKERS: dict[str, "IntentGuardTracker"] = {}
+
+
+def notify_steer(sid: str, text: str) -> None:
+    """将用户运行中插话纠偏同步给当前活跃的意图守卫实例。"""
+    if not sid or not (text or "").strip():
+        return
+    with _ACTIVE_TRACKERS_LOCK:
+        tracker = _ACTIVE_TRACKERS.get(sid)
+    if tracker is not None:
+        tracker.on_steer(text)
+
+
+def trigger_manual_analysis(sid: str) -> dict[str, Any]:
+    """前端点击「立即分析」时手动触发一次旁路大模型分析。"""
+    with _ACTIVE_TRACKERS_LOCK:
+        tracker = _ACTIVE_TRACKERS.get(sid)
+    if tracker is not None:
+        started = tracker.trigger_manual()
+        return {"ok": True, "triggered": started, "intent_status": dict(tracker.state)}
+    st = get_saved_intent_status(sid)
+    return {"ok": True, "triggered": False, "intent_status": st}
 
 
 def update_intent_state(
@@ -228,31 +404,46 @@ def update_intent_state(
     goal: str | None = None,
     constraints: list[str] | None = None,
     allow_once: bool = False,
+    poll_interval_s: float | None = None,
 ) -> dict[str, Any]:
-    """前端意图守卫 2.0 主动修正目标、Pin/移除硬约束或放行本次偏航。"""
+    """前端意图守卫主动修正目标、Pin/移除硬约束、放行本次偏航或调整巡检周期。"""
     with _ACTIVE_TRACKERS_LOCK:
         tracker = _ACTIVE_TRACKERS.get(sid)
     if tracker is not None:
-        return tracker.apply_user_patch(goal=goal, constraints=constraints, allow_once=allow_once)
+        return tracker.apply_user_patch(
+            goal=goal,
+            constraints=constraints,
+            allow_once=allow_once,
+            poll_interval_s=poll_interval_s,
+        )
 
     st = get_saved_intent_status(sid) or {
         "goal": "",
         "constraints": [],
+        "constraint_states": {},
         "current_action": "准备就绪",
         "status": "aligned",
         "drift_reason": "",
         "suggested_steer": "",
         "running": False,
+        "lifecycle": "done",
         "steps": 0,
         "steps_trail": [],
+        "timeline": [],
         "steer_count": 0,
+        "poll_interval_s": DEFAULT_POLL_INTERVAL_S,
     }
     if goal is not None and goal.strip():
         st["goal"] = goal.strip()[:120]
         st["user_edited_goal"] = True
     if constraints is not None:
-        st["constraints"] = [str(c).strip()[:24] for c in constraints if str(c).strip()][:8]
+        cleaned = [str(c).strip()[:24] for c in constraints if str(c).strip()][:8]
+        st["constraints"] = cleaned
         st["user_pinned_constraints"] = True
+        old_states = st.get("constraint_states") if isinstance(st.get("constraint_states"), dict) else {}
+        st["constraint_states"] = {c: old_states.get(c, "pending") for c in cleaned}
+    if poll_interval_s is not None:
+        st["poll_interval_s"] = _clamp_poll_interval(poll_interval_s)
     if allow_once:
         st["status"] = "aligned"
         st["drift_reason"] = ""
@@ -266,7 +457,7 @@ def update_intent_state(
 
 
 class IntentGuardTracker:
-    """绑定到单个回合的零阻塞旁路监测器。"""
+    """绑定到单个回合的零阻塞旁路意图守卫 3.0。"""
 
     def __init__(
         self,
@@ -275,6 +466,7 @@ class IntentGuardTracker:
         chat_fn: Callable[..., Any] | None,
         publish_fn: Callable[[dict[str, Any]], None],
         model_tag: tuple[str, str] = ("", ""),
+        poll_interval_s: float | None = None,
     ) -> None:
         self.sid = sid
         self.prompts = [p for p in prompts if (p or "").strip()][-4:]
@@ -283,31 +475,70 @@ class IntentGuardTracker:
         self.model_tag = model_tag if isinstance(model_tag, tuple) and len(model_tag) == 2 else ("", "")
         self.tool_events: list[dict[str, Any]] = []
         self._lock = threading.Lock()
+        self._stop_event = threading.Event()
         self._inflight = False
+        self._dirty = False
+        self._consecutive_errors = 0
         self._last_llm_at = 0.0
         self._last_llm_steps = 0
         self._stopped = False
+        self._active_tool: dict[str, Any] | None = None
 
         prev = get_saved_intent_status(sid) or {}
         latest = self.prompts[-1] if self.prompts else ""
         prev_constraints = prev.get("constraints") if prev.get("user_pinned_constraints") else None
+        init_constraints = (
+            list(prev_constraints)
+            if prev_constraints is not None
+            else extract_quick_constraints(self.prompts)
+        )
+        resolved_interval = _clamp_poll_interval(
+            poll_interval_s if poll_interval_s is not None else prev.get("poll_interval_s", DEFAULT_POLL_INTERVAL_S)
+        )
+        now = time.time()
         self.state: dict[str, Any] = {
             "goal": latest.strip().replace("\n", " ")[:48] or prev.get("goal") or "正在理解任务目标",
-            "constraints": list(prev_constraints) if prev_constraints is not None else extract_quick_constraints(self.prompts),
+            "task_type": "",
+            "phase": "识别意图中",
+            "planned_phases": [],
+            "constraints": init_constraints,
+            "constraint_states": {c: "pending" for c in init_constraints},
             "user_pinned_constraints": bool(prev.get("user_pinned_constraints")),
             "user_edited_goal": False,
             "current_action": "正在分析你的提问并规划步骤…",
+            "key_focus": "",
+            "progress_summary": "",
+            "result_summary": None,
             "status": "aligned",
             "drift_reason": "",
             "suggested_steer": "",
             "running": True,
+            "lifecycle": "init",
             "steps": 0,
             "steps_trail": [],
+            "timeline": [],
+            "analysis_count": 0,
+            "last_trigger": "首轮",
+            "last_analysis_at": 0.0,
+            "last_analysis_duration_s": 0.0,
+            "poll_interval_s": resolved_interval,
+            "next_poll_at": now + resolved_interval,
+            "started_at": now,
             "steer_count": int(prev.get("steer_count") or 0),
-            "updated_at": time.time(),
+            "updated_at": now,
         }
         with _ACTIVE_TRACKERS_LOCK:
             _ACTIVE_TRACKERS[sid] = self
+
+    def _append_timeline(self, kind: str, text: str, status: str = "ok") -> None:
+        tl = list(self.state.get("timeline") or [])
+        tl.insert(0, {
+            "at": time.time(),
+            "kind": kind,
+            "status": status,
+            "text": (text or "").strip()[:120],
+        })
+        self.state["timeline"] = tl[:20]
 
     def apply_user_patch(
         self,
@@ -315,14 +546,29 @@ class IntentGuardTracker:
         goal: str | None = None,
         constraints: list[str] | None = None,
         allow_once: bool = False,
+        poll_interval_s: float | None = None,
     ) -> dict[str, Any]:
+        should_reanalyze = False
         with self._lock:
             if goal is not None and goal.strip():
                 self.state["goal"] = goal.strip()[:120]
                 self.state["user_edited_goal"] = True
+                self._dirty = True
+                should_reanalyze = True
+                self._append_timeline("修订", f"用户修正核心意图：{self.state['goal'][:48]}", "ok")
             if constraints is not None:
-                self.state["constraints"] = [str(c).strip()[:24] for c in constraints if str(c).strip()][:8]
+                cleaned = [str(c).strip()[:24] for c in constraints if str(c).strip()][:8]
+                self.state["constraints"] = cleaned
                 self.state["user_pinned_constraints"] = True
+                old_states = self.state.get("constraint_states") or {}
+                self.state["constraint_states"] = {c: old_states.get(c, "pending") for c in cleaned}
+                self._dirty = True
+                should_reanalyze = True
+            if poll_interval_s is not None:
+                interval = _clamp_poll_interval(poll_interval_s)
+                self.state["poll_interval_s"] = interval
+                if not self._stopped:
+                    self.state["next_poll_at"] = time.time() + interval
             if allow_once:
                 self.state["status"] = "aligned"
                 self.state["drift_reason"] = ""
@@ -330,7 +576,10 @@ class IntentGuardTracker:
                 trail = list(self.state.get("steps_trail") or [])
                 trail.append({"ok": True, "text": "用户放行本次偏离，继续执行"})
                 self.state["steps_trail"] = trail[-6:]
+                self._append_timeline("放行", "用户放行本次偏离，继续执行", "ok")
         self._emit()
+        if should_reanalyze and not self._stopped:
+            self._trigger_llm_async(trigger="修订", force=True)
         return dict(self.state)
 
     def _emit(self) -> None:
@@ -344,13 +593,55 @@ class IntentGuardTracker:
 
     def on_turn_start(self) -> None:
         self._emit()
-        self._trigger_llm_async(force=True)
+        self._trigger_llm_async(trigger="首轮", force=True, mode="init")
+        if self.chat_fn:
+            threading.Thread(
+                target=self._poll_loop,
+                name=f"intent-timer-{self.sid[:8]}",
+                daemon=True,
+            ).start()
 
-    def on_tool_step(self, name: str, args_str: str) -> None:
+    def _poll_loop(self) -> None:
+        """回合期间定时巡检线程：默认每 15s 醒来一次，无变化跳过不烧 Token。"""
+        while not self._stopped:
+            interval = float(self.state.get("poll_interval_s") or DEFAULT_POLL_INTERVAL_S)
+            with self._lock:
+                self.state["next_poll_at"] = time.time() + interval
+            if self._stop_event.wait(timeout=interval):
+                break
+            if self._stopped:
+                break
+            now = time.time()
+            with self._lock:
+                active = self._active_tool
+                active_elapsed = (now - active["started_at"]) if active else 0.0
+                should_run = (
+                    not self._inflight
+                    and (self._dirty or active_elapsed >= interval)
+                )
+            if should_run:
+                self._trigger_llm_async(trigger="周期", force=False, mode="monitor")
+
+    def on_tool_step(self, name: str, args_str: str, *, call_id: str | None = None) -> None:
+        now = time.time()
         with self._lock:
-            self.tool_events.append({"name": name, "arguments": args_str})
-            self.state["steps"] = len(self.tool_events)
             action_txt = summarize_tool_action(name, args_str)
+            ev: dict[str, Any] = {
+                "id": call_id or "",
+                "name": name,
+                "arguments": args_str,
+                "summary": action_txt,
+                "started_at": now,
+                "duration_s": None,
+                "error": False,
+                "result_summary": "",
+            }
+            self.tool_events.append(ev)
+            self._active_tool = {"name": name, "summary": action_txt, "started_at": now, "id": call_id or ""}
+            self._dirty = True
+            self.state["steps"] = len(self.tool_events)
+            if self.state.get("lifecycle") == "init":
+                self.state["lifecycle"] = "running"
             self.state["current_action"] = action_txt
             rule_hit = check_drift_rules(
                 self.prompts, self.tool_events,
@@ -363,12 +654,53 @@ class IntentGuardTracker:
                 self.state["status"] = "drift"
                 self.state["drift_reason"] = rule_hit["drift_reason"]
                 self.state["suggested_steer"] = rule_hit["suggested_steer"]
+                self._append_timeline("拦截", rule_hit["drift_reason"], "err")
         self._emit()
 
+    def on_tool_result(
+        self,
+        name: str,
+        output: Any = "",
+        *,
+        error: bool = False,
+        call_id: str | None = None,
+    ) -> None:
+        """记录工具返回摘要与耗时；若连续报错则抢跑触发一次 LLM 日志分析。"""
         now = time.time()
-        steps = len(self.tool_events)
-        if (steps - self._last_llm_steps) >= _LLM_EVAL_STEP_INTERVAL and (now - self._last_llm_at) >= _LLM_EVAL_COOLDOWN_S:
-            self._trigger_llm_async(force=False)
+        should_rush = False
+        with self._lock:
+            summary = summarize_tool_output(output, is_error=error)
+            target = None
+            for ev in reversed(self.tool_events):
+                if call_id and ev.get("id") == call_id:
+                    target = ev
+                    break
+                if not call_id and ev.get("name") == name and ev.get("duration_s") is None:
+                    target = ev
+                    break
+            if target is not None:
+                target["duration_s"] = round(max(0.0, now - float(target.get("started_at") or now)), 2)
+                target["error"] = bool(error)
+                target["result_summary"] = summary
+            if self._active_tool and (
+                (call_id and self._active_tool.get("id") == call_id)
+                or self._active_tool.get("name") == name
+            ):
+                self._active_tool = None
+            self._dirty = True
+            if error:
+                self._consecutive_errors += 1
+                self._append_timeline(
+                    "异常",
+                    f"{name} 执行报错：{summary[:70]}" if summary else f"{name} 执行报错",
+                    "warn",
+                )
+                if self._consecutive_errors >= 2 and (now - self._last_llm_at) >= _EVENT_TRIGGER_COOLDOWN_S:
+                    should_rush = True
+            else:
+                self._consecutive_errors = 0
+        if should_rush and not self._stopped:
+            self._trigger_llm_async(trigger="异常", force=False, mode="monitor")
 
     def on_steer(self, text: str) -> None:
         if (text or "").strip():
@@ -382,60 +714,136 @@ class IntentGuardTracker:
                 trail = list(self.state.get("steps_trail") or [])
                 trail.append({"ok": True, "text": f"用户纠偏：{text.strip()[:28]}"})
                 self.state["steps_trail"] = trail[-6:]
+                self._append_timeline("纠偏", f"用户插话：{text.strip()[:60]}", "ok")
+                self._dirty = True
             self._emit()
-            self._trigger_llm_async(force=True)
+            self._trigger_llm_async(trigger="纠偏", force=True, mode="monitor")
 
-    def on_turn_end(self, outcome: str = "done") -> None:
+    def trigger_manual(self) -> bool:
+        if not self.chat_fn or self._stopped:
+            return False
+        with self._lock:
+            if self._inflight:
+                return False
+        self._trigger_llm_async(trigger="手动", force=True, mode="monitor")
+        return True
+
+    def on_turn_end(self, outcome: str = "done", *, final_answer: str = "") -> None:
         with self._lock:
             self._stopped = True
+            self._stop_event.set()
+            self._active_tool = None
             self.state["running"] = False
+            self.state["lifecycle"] = "done"
+            self.state["phase"] = "收官验收"
+            self.state["next_poll_at"] = 0.0
             if outcome == "stopped":
                 self.state["current_action"] = "已按你的要求停止执行"
             elif outcome == "error":
                 self.state["current_action"] = "本回合执行异常中断"
             else:
-                self.state["current_action"] = "本回合已完成输出"
+                self.state["current_action"] = "本回合已完成输出，正在生成结果验收…" if self.chat_fn else "本回合已完成输出"
         self._emit()
         with _ACTIVE_TRACKERS_LOCK:
             if _ACTIVE_TRACKERS.get(self.sid) is self:
                 _ACTIVE_TRACKERS.pop(self.sid, None)
+        if self.chat_fn:
+            self._trigger_final_review(outcome=outcome, final_answer=final_answer)
 
-    def _trigger_llm_async(self, *, force: bool = False) -> None:
+    def _format_steps_for_llm(self, events: list[dict[str, Any]]) -> str:
+        if not events:
+            return "（刚开始，尚未调用工具）"
+        lines: list[str] = []
+        for i, s in enumerate(events, 1):
+            action = s.get("summary") or summarize_tool_action(str(s.get("name") or ""), str(s.get("arguments") or ""))
+            dur = s.get("duration_s")
+            dur_txt = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
+            err_txt = " [报错]" if s.get("error") else ""
+            res = str(s.get("result_summary") or "").strip()
+            line = f"{i}. {action}{dur_txt}{err_txt}"
+            if res:
+                line += f"\n   ↳ 返回摘要: {res[:180]}"
+            lines.append(line)
+        return "\n".join(lines)
+
+    def _trigger_llm_async(self, *, trigger: str = "周期", force: bool = False, mode: str = "monitor") -> None:
         if not self.chat_fn or self._stopped:
             return
         with self._lock:
             if self._inflight:
                 return
             self._inflight = True
+            self._dirty = False
             self._last_llm_at = time.time()
             self._last_llm_steps = len(self.tool_events)
             prompts_snap = list(self.prompts)
-            steps_snap = list(self.tool_events[-8:])
+            steps_snap = list(self.tool_events[-10:])
             total_steps = len(self.tool_events)
+            pinned_goal = self.state.get("goal") if self.state.get("user_edited_goal") else (
+                self.state.get("goal") if mode != "init" else ""
+            )
+            pinned_constraints = list(self.state.get("constraints") or [])
+            prev_summary = str(self.state.get("progress_summary") or "")
+            active_snap = dict(self._active_tool) if self._active_tool else None
 
         def _worker() -> None:
+            t0 = time.time()
             try:
                 prompts_txt = "\n".join(f"- {p[:300]}" for p in prompts_snap) or "（无）"
-                steps_txt = "\n".join(
-                    f"{i+1}. {summarize_tool_action(str(s.get('name') or ''), str(s.get('arguments') or ''))}"
-                    for i, s in enumerate(steps_snap)
-                ) or "（刚开始，尚未调用工具）"
-                prompt = INTENT_PROMPT.format(
-                    prompts=prompts_txt,
-                    total_steps=total_steps,
-                    steps=steps_txt,
-                )
+                constraints_txt = "、".join(pinned_constraints) if pinned_constraints else "（无）"
+                if mode == "init" and total_steps == 0:
+                    prompt = INTENT_INIT_PROMPT.format(
+                        pinned_goal=pinned_goal or "（由你从提问中提炼）",
+                        pinned_constraints=constraints_txt,
+                        prompts=prompts_txt,
+                    )
+                else:
+                    if active_snap:
+                        elapsed = max(0, int(time.time() - float(active_snap.get("started_at") or t0)))
+                        active_txt = f"{active_snap.get('summary') or active_snap.get('name')}（已执行 {elapsed} 秒，尚未返回）"
+                    else:
+                        active_txt = "（无正在等待的工具）"
+                    prompt = INTENT_MONITOR_PROMPT.format(
+                        pinned_goal=pinned_goal or "（由你从提问中提炼）",
+                        pinned_constraints=constraints_txt,
+                        prompts=prompts_txt,
+                        prev_summary=prev_summary or "（尚无历史摘要）",
+                        active_tool=active_txt,
+                        total_steps=total_steps,
+                        steps=self._format_steps_for_llm(steps_snap),
+                    )
                 msg = self.chat_fn([{"role": "user", "content": prompt}], temperature=0)
                 db.record_client_usage(self.sid, "intent_guard", msg, self.model_tag[0], self.model_tag[1])
                 raw = msg.get("content") if isinstance(msg, dict) else str(msg or "")
                 parsed = parse_intent_json(raw)
                 if not parsed:
                     return
+                dur_s = round(max(0.1, time.time() - t0), 1)
                 with self._lock:
+                    self.state["analysis_count"] = int(self.state.get("analysis_count") or 0) + 1
+                    self.state["last_trigger"] = trigger
+                    self.state["last_analysis_at"] = time.time()
+                    self.state["last_analysis_duration_s"] = dur_s
+                    if not self._stopped:
+                        self.state["next_poll_at"] = time.time() + float(self.state.get("poll_interval_s") or DEFAULT_POLL_INTERVAL_S)
                     if not self.state.get("user_edited_goal") and parsed["goal"]:
                         self.state["goal"] = parsed["goal"]
+                    if parsed["task_type"]:
+                        self.state["task_type"] = parsed["task_type"]
+                    if parsed["phase"] and not self._stopped:
+                        self.state["phase"] = parsed["phase"]
+                    if parsed["planned_phases"]:
+                        self.state["planned_phases"] = parsed["planned_phases"]
                     if not self.state.get("user_pinned_constraints") and parsed["constraints"]:
                         self.state["constraints"] = parsed["constraints"]
+                    if parsed["constraint_states"]:
+                        cur_states = dict(self.state.get("constraint_states") or {})
+                        cur_states.update(parsed["constraint_states"])
+                        self.state["constraint_states"] = cur_states
+                    if parsed["key_focus"]:
+                        self.state["key_focus"] = parsed["key_focus"]
+                    if parsed["progress_summary"]:
+                        self.state["progress_summary"] = parsed["progress_summary"]
                     if not (self._stopped and parsed["status"] == "aligned"):
                         if parsed["current_action"] and not self._stopped:
                             self.state["current_action"] = parsed["current_action"]
@@ -447,10 +855,14 @@ class IntentGuardTracker:
                             self.state["status"] = "drift"
                             self.state["drift_reason"] = parsed["drift_reason"] or "执行方向与用户目标存在偏差"
                             self.state["suggested_steer"] = parsed["suggested_steer"] or "请回到我刚才的核心需求，直接完成目标。"
+                            self._append_timeline(trigger, self.state["drift_reason"], "err")
                         elif not rule_hit:
                             self.state["status"] = "aligned"
                             self.state["drift_reason"] = ""
                             self.state["suggested_steer"] = ""
+                            note = parsed["key_focus"] or parsed["current_action"] or parsed["goal"]
+                            if note:
+                                self._append_timeline(trigger, note, "ok")
                 self._emit()
             except Exception:
                 pass
@@ -459,3 +871,62 @@ class IntentGuardTracker:
                     self._inflight = False
 
         threading.Thread(target=_worker, name=f"intent-guard-{self.sid[:8]}", daemon=True).start()
+
+    def _trigger_final_review(self, *, outcome: str, final_answer: str) -> None:
+        with self._lock:
+            pinned_goal = str(self.state.get("goal") or "")
+            pinned_constraints = list(self.state.get("constraints") or [])
+            prev_summary = str(self.state.get("progress_summary") or "")
+            steps_snap = list(self.tool_events[-8:])
+            total_steps = len(self.tool_events)
+
+        def _worker() -> None:
+            t0 = time.time()
+            try:
+                outcome_label = {
+                    "done": "正常完成",
+                    "stopped": "用户主动停止",
+                    "error": "执行异常中断",
+                }.get(outcome, outcome)
+                prompt = INTENT_FINAL_PROMPT.format(
+                    outcome=outcome_label,
+                    pinned_goal=pinned_goal or "（未识别）",
+                    pinned_constraints="、".join(pinned_constraints) if pinned_constraints else "（无）",
+                    total_steps=total_steps,
+                    prev_summary=prev_summary or "（无过程摘要）",
+                    steps=self._format_steps_for_llm(steps_snap),
+                    final_answer=(final_answer or "").strip()[:800] or "（无文本回答）",
+                )
+                msg = self.chat_fn([{"role": "user", "content": prompt}], temperature=0)
+                db.record_client_usage(self.sid, "intent_guard", msg, self.model_tag[0], self.model_tag[1])
+                raw = msg.get("content") if isinstance(msg, dict) else str(msg or "")
+                parsed = parse_final_review_json(raw)
+                if not parsed:
+                    return
+                dur_s = round(max(0.1, time.time() - t0), 1)
+                with self._lock:
+                    self.state["analysis_count"] = int(self.state.get("analysis_count") or 0) + 1
+                    self.state["last_trigger"] = "收官"
+                    self.state["last_analysis_at"] = time.time()
+                    self.state["last_analysis_duration_s"] = dur_s
+                    self.state["result_summary"] = {
+                        "verdict": parsed["verdict"],
+                        "summary": parsed["summary"],
+                        "highlights": parsed["highlights"],
+                        "pending_items": parsed["pending_items"],
+                    }
+                    if parsed["constraint_states"]:
+                        cur_states = dict(self.state.get("constraint_states") or {})
+                        cur_states.update(parsed["constraint_states"])
+                        self.state["constraint_states"] = cur_states
+                    self.state["current_action"] = parsed["summary"] or "本回合已完成验收"
+                    self._append_timeline(
+                        "收官",
+                        parsed["summary"] or "完成回合结果验收",
+                        "ok" if parsed["verdict"] == "achieved" else "warn",
+                    )
+                self._emit()
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, name=f"intent-final-{self.sid[:8]}", daemon=True).start()

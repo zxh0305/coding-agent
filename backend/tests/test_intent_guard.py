@@ -77,7 +77,56 @@ def test_tracker_sidecar_publishes_llm_drift_without_blocking():
     )
     tracker.on_turn_start()
     time.sleep(0.15)
+    tracker.on_turn_end("done")
     assert len(published) >= 2
-    assert published[-1]["type"] == "intent_status"
-    assert published[-1]["status"] == "drift"
-    assert published[-1]["suggested_steer"] == "请直接列出品牌清单，不要改脚本"
+    assert any(ev.get("type") == "intent_status" and ev.get("status") == "drift" for ev in published)
+    assert any(ev.get("suggested_steer") == "请直接列出品牌清单，不要改脚本" for ev in published)
+
+
+def test_tracker_logs_timer_and_final_review():
+    published = []
+    prompts_seen = []
+
+    def fake_chat(msgs, temperature=0):
+        content = msgs[0]["content"]
+        prompts_seen.append(content)
+        if "开局意图识别" in content:
+            return {
+                "content": '{"goal":"对比测试与生产生文差异","task_type":"排查分析","phase":"任务定调","planned_phases":["查源码","查生产库","汇总差异"],"constraints":["只读分析","查生产库"],"current_action":"准备定位生文源码","key_focus":"确认是否透传参考文章","status":"aligned"}'
+            }
+        if "回合结束结果验收" in content:
+            return {
+                "content": '{"verdict":"achieved","summary":"已完成源码与生产库对比，定位到网关未透传参考正文。","constraint_states":{"只读分析":"done","查生产库":"done"},"highlights":["生产库抽样50条确认38%缺失正文"],"pending_items":["确认是否发起修复回合"]}'
+            }
+        return {
+            "content": '{"goal":"对比测试与生产生文差异","task_type":"排查分析","phase":"核对生产库日志","constraints":["只读分析","查生产库"],"constraint_states":{"只读分析":"done","查生产库":"doing"},"current_action":"正在查生产库 ai_gen_log","key_focus":"生产库出现超时报错，需重点核对连接","progress_summary":"已完成源码定位，正在查生产库","status":"aligned"}'
+        }
+
+    tracker = IntentGuardTracker(
+        sid="sid-test-v3",
+        prompts=["对比测试与生产生文差异，只读分析"],
+        chat_fn=fake_chat,
+        publish_fn=lambda ev: published.append(ev),
+        poll_interval_s=15,
+    )
+    tracker.on_turn_start()
+    time.sleep(0.12)
+    assert tracker.state["task_type"] == "排查分析"
+    assert len(tracker.state["planned_phases"]) == 3
+
+    tracker.on_tool_step("database_query", '{"query":"SELECT * FROM ai_gen_log"}', call_id="c1")
+    tracker.on_tool_result("database_query", "OperationalError: connection timeout", error=True, call_id="c1")
+    assert tracker.trigger_manual() is True
+    time.sleep(0.12)
+    assert any("OperationalError: connection timeout" in p for p in prompts_seen)
+    assert tracker.state["constraint_states"].get("只读分析") == "done"
+    assert tracker.state["key_focus"]
+
+    tracker.on_turn_end("done", final_answer="已定位到生产网关未透传 ref_content。")
+    time.sleep(0.15)
+    rs = tracker.state.get("result_summary")
+    assert rs is not None
+    assert rs["verdict"] == "achieved"
+    assert "网关未透传" in rs["summary"]
+    assert tracker.state["constraint_states"].get("查生产库") == "done"
+    assert tracker.state["analysis_count"] >= 3

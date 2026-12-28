@@ -244,12 +244,20 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                             k in targs for k in ("git commit", "git cherry-pick", "git revert")
                         ):
                             git_commit_called = True
-                        diag.tool_start(tname, call_id=payload.get("id") or payload.get("call_id"))
-                        intent_guard.on_tool_step(tname, targs)
+                        tcall_id = payload.get("id") or payload.get("call_id")
+                        diag.tool_start(tname, call_id=tcall_id)
+                        intent_guard.on_tool_step(tname, targs, call_id=tcall_id)
                     elif kind == "tool_result":
-                        diag.tool_end(str(payload.get("name") or ""),
-                                      ok=not payload.get("error"),
-                                      call_id=payload.get("id") or payload.get("call_id"))
+                        tname_res = str(payload.get("name") or "")
+                        tcall_id_res = payload.get("id") or payload.get("call_id")
+                        is_err_res = bool(payload.get("error"))
+                        diag.tool_end(tname_res, ok=not is_err_res, call_id=tcall_id_res)
+                        intent_guard.on_tool_result(
+                            tname_res,
+                            payload.get("result") if "result" in payload else payload.get("output") or payload.get("error") or "",
+                            error=is_err_res,
+                            call_id=tcall_id_res,
+                        )
                         # 工具结果增量落盘：同轮多个工具中途崩溃时，已完成的结果
                         # 已进库，重启后 crash_tail.balance_tail 只需配平未完成调用。
                         try:
@@ -440,7 +448,14 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
             except Exception:
                 log.exception("[会话 %s] 回合终态落库失败（忽略）", sid)
             _turn_outcome = "stopped" if stopped else ("error" if error is not None or completion_problem else "done")
-            intent_guard.on_turn_end(_turn_outcome)
+            _final_answer_text = ""
+            for _m in reversed(getattr(agent, "history", None) or []):
+                if isinstance(_m, dict) and _m.get("role") == "assistant":
+                    _c = _m.get("content")
+                    if isinstance(_c, str) and _c.strip():
+                        _final_answer_text = _c.strip()
+                        break
+            intent_guard.on_turn_end(_turn_outcome, final_answer=_final_answer_text)
             try:
                 from services.evolution_probe import probe_turn_end
                 probe_turn_end(

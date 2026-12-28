@@ -45,13 +45,23 @@ def install_evolution_routes(app, require_user, owned_sid) -> None:
         goal = body.get("goal") if "goal" in body else None
         constraints = body.get("constraints") if isinstance(body.get("constraints"), list) else None
         allow_once = bool(body.get("allow_once"))
+        poll_interval_s = body.get("poll_interval_s") if "poll_interval_s" in body else None
         state = intent_guard.update_intent_state(
             sid,
             goal=str(goal) if goal is not None else None,
             constraints=constraints,
             allow_once=allow_once,
+            poll_interval_s=poll_interval_s,
         )
         return _json({"ok": True, "intent_status": state})
+
+    @app.post("/api/sessions/{sid}/intent/analyze")
+    async def analyze_session_intent(sid: str, request: Request):
+        user, err = owned_sid(request, sid)
+        if err is not None:
+            return err
+        res = intent_guard.trigger_manual_analysis(sid)
+        return _json(res)
 
     @app.post("/api/sessions/{sid}/intent/promote")
     async def promote_session_intent(sid: str, request: Request):

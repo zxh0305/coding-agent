@@ -3229,6 +3229,169 @@ html[data-theme="dark"] .intent-drift-title { color: #fbbf24; }
 .intent-step-row.is-warn .intent-step-dot { background: #f59e0b; }
 .intent-foot-txt { font-size: 11px; color: var(--fg-3); }
 
+/* 意图守卫 3.0：心跳元信息条 / 约束校验态 / 过程汇报卡 / 结果验收卡 / 巡检控制栏 */
+.intent-meta-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--fill-soft);
+  font-size: 11px;
+  color: var(--fg-3);
+}
+.intent-meta-phase { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+.intent-type-pill {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.intent-type-pill.hidden { display: none; }
+.intent-phase-txt { color: var(--fg); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.intent-heartbeat { font-size: 11px; color: var(--fg-3); flex-shrink: 0; white-space: nowrap; }
+.intent-cons-progress { color: var(--fg-3); font-weight: 400; }
+.intent-tag-st { font-size: 11px; line-height: 1; color: var(--fg-3); }
+.intent-tag.is-st-done { border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.08); }
+.intent-tag.is-st-done .intent-tag-st { color: #10b981; }
+.intent-tag.is-st-doing { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.intent-tag.is-st-doing .intent-tag-st { color: var(--accent); }
+.intent-tag.is-st-violated { border-color: rgba(239, 68, 68, 0.5); background: rgba(239, 68, 68, 0.08); color: #dc2626; }
+.intent-tag.is-st-violated .intent-tag-st { color: #ef4444; }
+html[data-theme="dark"] .intent-tag.is-st-violated { color: #f87171; }
+
+.intent-planned { display: flex; flex-direction: column; gap: 5px; margin-bottom: 4px; }
+.intent-planned.hidden { display: none; }
+.intent-plan-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--fg);
+}
+.intent-plan-num {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.intent-brief-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+}
+.intent-brief-box.hidden { display: none; }
+.intent-brief-row { display: flex; align-items: flex-start; gap: 7px; font-size: 12px; line-height: 1.48; }
+.intent-brief-row.hidden { display: none; }
+.intent-brief-k {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--fill-soft);
+  border: 1px solid var(--line);
+  color: var(--fg-3);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.intent-focus { color: var(--fg); }
+
+.intent-result-card.hidden { display: none; }
+.intent-res-box {
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  background: rgba(16, 185, 129, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.intent-res-box.is-partial { border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.08); }
+.intent-res-box.is-interrupted { border-color: rgba(239, 68, 68, 0.42); background: rgba(239, 68, 68, 0.08); }
+.intent-res-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.intent-res-title { font-size: 12px; font-weight: 600; color: #059669; }
+.intent-res-box.is-partial .intent-res-title { color: #d97706; }
+.intent-res-box.is-interrupted .intent-res-title { color: #dc2626; }
+html[data-theme="dark"] .intent-res-title { color: #34d399; }
+html[data-theme="dark"] .intent-res-box.is-partial .intent-res-title { color: #fbbf24; }
+html[data-theme="dark"] .intent-res-box.is-interrupted .intent-res-title { color: #f87171; }
+.intent-res-ratio { font-size: 11px; color: var(--fg-3); }
+.intent-res-summary { font-size: 12px; line-height: 1.5; color: var(--fg); }
+.intent-res-list { display: flex; flex-direction: column; gap: 3px; padding-top: 4px; border-top: 1px solid var(--line); }
+.intent-res-item { font-size: 11px; line-height: 1.45; color: var(--fg-2, var(--fg)); }
+.intent-res-item.is-pending { color: #d97706; }
+html[data-theme="dark"] .intent-res-item.is-pending { color: #fbbf24; }
+
+.intent-timeline-drawer { padding-top: 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.intent-timeline-drawer.hidden { display: none; }
+.intent-timeline-list { display: flex; flex-direction: column; gap: 5px; max-height: 180px; overflow-y: auto; }
+.intent-tl-row {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-left: 3px solid #10b981;
+  font-size: 11px;
+}
+.intent-tl-row.is-warn { border-left-color: #f59e0b; }
+.intent-tl-row.is-err { border-left-color: #ef4444; }
+.intent-tl-meta { font-size: 10px; color: var(--fg-3); margin-bottom: 2px; }
+.intent-tl-txt { color: var(--fg); line-height: 1.4; }
+
+.intent-poll-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--fill-soft);
+  font-size: 11px;
+}
+.intent-poll-l { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--fg-3); }
+.intent-countdown-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.intent-interval-sel {
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  background: var(--canvas);
+  color: var(--fg);
+  font-size: 11px;
+  padding: 1px 4px;
+  cursor: pointer;
+}
+.intent-timeline-btn {
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: var(--canvas);
+  color: var(--fg);
+  font-size: 11px;
+  padding: 2px 8px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.intent-timeline-btn:hover { background: var(--fill-hover); }
+.intent-analyze-btn.hidden { display: none; }
+
 /* 本会话体检列表 & 常驻多图提报框 */
 .evo-pop-list { max-height: 210px; overflow-y: auto; }
 .evo-pop-empty { padding: 20px 14px; text-align: center; color: var(--fg-3); font-size: 12px; }

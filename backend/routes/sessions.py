@@ -354,7 +354,7 @@ class SessionRoutes:
                 body=self._body()
                 if body.get("skills"):
                     raise ValueError("插话暂不支持切换技能，技能请作为下一项发送")
-                msg_text=body.get("message") or ""
+                msg_text=body.get("message") or body.get("text") or ""
                 msg_content=None
                 if body.get("attachments"):
                     plain,user_message=_build_user_message(body,sid)
@@ -371,6 +371,11 @@ class SessionRoutes:
                                     lambda: bool((agent:=busref._running_agents.get(sid)) and agent.cancel_event and agent.cancel_event.is_set()),
                                     content=msg_content)
                 busref._event_bus(sid).publish({"type":"turn_inputs_changed","user_mid":body.get("user_mid")})
+                try:
+                    from services import intent_guard as _ig
+                    _ig.notify_steer(sid, msg_text)
+                except Exception:
+                    pass
                 return self._json({"session_id":sid,"supplement_id":ident})
             nonce=(self._query().get("nonce") or [None])[0]
             if nonce:

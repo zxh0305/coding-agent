@@ -1,8 +1,8 @@
-/* 会话意图守卫 2.0（Intent & Drift Guard — 右侧停靠版）
+/* 会话意图守卫 3.0（Intent & Drift Guard — 全生命周期融合版）
  * ===================================================
- * 1. 严格按 session_id 隔离内容：切换会话瞬间切换意图/约束/步骤轨迹/偏航态；
- * 2. 挂载在右侧停靠检查器（SessionInspector）内，顶栏显示紧凑状态胶囊，0 遮挡对话正文；
- * 3. 支持在线修正核心意图、Pin/移除硬约束、可编辑偏航纠偏、放行本次，以及高频纠偏一键沉淀为自进化 L1 规则。
+ * 1. 严格按 session_id 隔离内容：切换会话瞬间切换意图/约束/日志洞察/验收结果；
+ * 2. 三阶段闭环：开始识别（目标+类型+约束+预期路径）→ 过程 15s 定时+日志监督（此刻在做+核心重点+心跳+时间线）→ 结束结果验收卡；
+ * 3. 保留全套人机干预：在线修正核心意图、Pin/移除硬约束（带实时校验态）、可编辑偏航纠偏、允许本次、沉淀 L1 规则。
  */
 (function () {
   "use strict";
@@ -123,6 +123,8 @@
   var cardEl = null;
   var editingGoal = false;
   var addingConstraint = false;
+  var timelineOpen = false;
+  var countdownTimer = null;
 
   function authHeaders() {
     var tok = localStorage.getItem("auth_token") || "";
@@ -142,6 +144,21 @@
     el.classList.remove("hidden");
     clearTimeout(el._t);
     el._t = setTimeout(function () { el.classList.add("hidden"); }, 2600);
+  }
+
+  function fmtClock(epochSec) {
+    if (!epochSec) return "";
+    var d = new Date(Number(epochSec) * 1000);
+    if (isNaN(d.getTime())) return "";
+    var p = function (n) { return n < 10 ? "0" + n : String(n); };
+    return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  }
+
+  function constraintStateSymbol(st) {
+    if (st === "done") return "✓";
+    if (st === "doing") return "●";
+    if (st === "violated") return "✕";
+    return "○";
   }
 
   async function patchIntent(payload) {
@@ -165,6 +182,63 @@
     }
   }
 
+  async function triggerAnalyzeNow() {
+    var sid = store.getActiveSid();
+    if (!sid) return;
+    var btn = cardEl && cardEl.querySelector(".intent-analyze-btn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "分析中…";
+    }
+    try {
+      var res = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/intent/analyze", {
+        method: "POST",
+        headers: authHeaders(),
+        body: "{}",
+      });
+      if (res.ok) {
+        var data = await res.json();
+        if (data && data.intent_status) {
+          store.onEvent(Object.assign({ session_id: sid }, data.intent_status));
+          render();
+        }
+        showHint(data && data.triggered ? "已触发实时意图与日志分析" : "当前已在分析中或回合已结束");
+      }
+    } catch (_) {
+      showHint("触发分析失败，请稍后重试");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "立即分析";
+      }
+    }
+  }
+
+  function updateCountdownDisplay() {
+    if (!cardEl) return;
+    var st = store.getActiveState();
+    var cdEl = cardEl.querySelector(".intent-countdown-txt");
+    if (!cdEl || !st) return;
+    var isRunning = st.running !== false;
+    if (!isRunning) {
+      cdEl.textContent = "本轮已结束 · 巡检已停止";
+      return;
+    }
+    var nextAt = Number(st.next_poll_at) || 0;
+    var interval = Math.round(Number(st.poll_interval_s) || 15);
+    if (!nextAt) {
+      cdEl.textContent = "每 " + interval + "s 自动巡检";
+      return;
+    }
+    var rem = Math.max(0, Math.ceil(nextAt - Date.now() / 1000));
+    cdEl.textContent = rem > 0 ? ("下次巡检 " + rem + "s 后") : "巡检中…";
+  }
+
+  function ensureCountdownTimer() {
+    if (countdownTimer) return;
+    countdownTimer = setInterval(updateCountdownDisplay, 1000);
+  }
+
   function ensureMounted() {
     if (cardEl) return;
     var mount = window.SessionInspector && window.SessionInspector.getMount("intent");
@@ -178,6 +252,13 @@
         '<div><div class="ft-m-k">对齐状态</div><div class="ft-m-v intent-m-status">方向一致</div></div>' +
         '<div><div class="ft-m-k">执行步数</div><div class="ft-m-v mono intent-m-steps">0 步</div></div>' +
         '<div><div class="ft-m-k">硬约束</div><div class="ft-m-v mono intent-m-cons">0 条</div></div>' +
+      '</div>' +
+      '<div class="intent-meta-strip">' +
+        '<div class="intent-meta-phase">' +
+          '<span class="intent-type-pill hidden"></span>' +
+          '<span class="intent-phase-txt"></span>' +
+        '</div>' +
+        '<span class="intent-heartbeat mono"></span>' +
       '</div>' +
       '<div class="intent-body">' +
         '<div class="intent-sec">' +
@@ -196,7 +277,7 @@
         '</div>' +
         '<div class="intent-sec">' +
           '<div class="intent-sec-row">' +
-            '<span class="intent-k">生效中的硬约束</span>' +
+            '<span class="intent-k">生效中的硬约束 <span class="intent-cons-progress"></span></span>' +
             '<button type="button" class="intent-link-btn intent-add-cons-btn">+ 添加约束</button>' +
           '</div>' +
           '<div class="intent-tags"></div>' +
@@ -217,14 +298,38 @@
             '<button type="button" class="intent-allow-btn">允许本次</button>' +
           '</div>' +
         '</div>' +
-        '<div class="intent-sec intent-sec-sep">' +
+        '<div class="intent-sec intent-sec-sep intent-live-sec">' +
           '<div class="intent-sec-row">' +
-            '<span class="intent-k">智能体最近动作</span>' +
+            '<span class="intent-k intent-live-title">实时监督</span>' +
             '<span class="intent-running-tag"></span>' +
           '</div>' +
-          '<div class="intent-action"></div>' +
+          '<div class="intent-planned hidden"></div>' +
+          '<div class="intent-brief-box">' +
+            '<div class="intent-brief-row"><span class="intent-brief-k">现在</span><span class="intent-action"></span></div>' +
+            '<div class="intent-brief-row intent-focus-row hidden"><span class="intent-brief-k">重点</span><span class="intent-focus"></span></div>' +
+          '</div>' +
+          '<div class="intent-result-card hidden"></div>' +
           '<div class="intent-steps-trail"></div>' +
         '</div>' +
+        '<div class="intent-timeline-drawer hidden">' +
+          '<div class="intent-sec-row">' +
+            '<span class="intent-k">巡检与异常时间线</span>' +
+            '<button type="button" class="intent-link-btn intent-timeline-close">收起</button>' +
+          '</div>' +
+          '<div class="intent-timeline-list"></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="intent-poll-bar">' +
+        '<div class="intent-poll-l">' +
+          '<span class="intent-countdown-txt mono">每 15s 自动巡检</span>' +
+          '<select class="intent-interval-sel" title="巡检周期">' +
+            '<option value="15">15s</option>' +
+            '<option value="30">30s</option>' +
+            '<option value="60">60s</option>' +
+          '</select>' +
+          '<button type="button" class="intent-link-btn intent-analyze-btn">立即分析</button>' +
+        '</div>' +
+        '<button type="button" class="intent-timeline-btn">时间线 <span class="intent-timeline-cnt">0</span></button>' +
       '</div>' +
       '<div class="intent-foot float-twin-foot hidden">' +
         '<span class="intent-foot-txt"></span>' +
@@ -232,6 +337,7 @@
       '</div>';
 
     mount.appendChild(cardEl);
+    ensureCountdownTimer();
 
     // 原地修正核心意图
     var goalForm = cardEl.querySelector(".intent-goal-form");
@@ -303,6 +409,22 @@
       render();
     });
 
+    // 巡检周期切换 / 立即分析 / 时间线抽屉
+    cardEl.querySelector(".intent-interval-sel").addEventListener("change", async function (e) {
+      var sec = Number(e.target.value) || 15;
+      await patchIntent({ poll_interval_s: sec });
+      showHint("巡检周期已设为 " + sec + "s");
+    });
+    cardEl.querySelector(".intent-analyze-btn").addEventListener("click", triggerAnalyzeNow);
+    cardEl.querySelector(".intent-timeline-btn").addEventListener("click", function () {
+      timelineOpen = !timelineOpen;
+      render();
+    });
+    cardEl.querySelector(".intent-timeline-close").addEventListener("click", function () {
+      timelineOpen = false;
+      render();
+    });
+
     // 一键沉淀为自进化 L1 规则
     cardEl.querySelector(".intent-promote-btn").addEventListener("click", async function () {
       var sid = store.getActiveSid();
@@ -325,6 +447,64 @@
     });
   }
 
+  function renderResultCard(container, rs, tags, cStates) {
+    container.replaceChildren();
+    if (!rs || typeof rs !== "object") {
+      container.classList.add("hidden");
+      return;
+    }
+    container.classList.remove("hidden");
+    var verdict = rs.verdict || "achieved";
+    var verdictLabel = verdict === "achieved" ? "结果验收 · 已达成" : (verdict === "partial" ? "结果验收 · 部分达成" : "结果验收 · 中断/异常");
+    var doneCnt = 0;
+    tags.forEach(function (t) { if (cStates[t] === "done") doneCnt += 1; });
+
+    var box = document.createElement("div");
+    box.className = "intent-res-box is-" + verdict;
+
+    var head = document.createElement("div");
+    head.className = "intent-res-head";
+    var title = document.createElement("span");
+    title.className = "intent-res-title";
+    title.textContent = verdictLabel;
+    head.appendChild(title);
+    if (tags.length) {
+      var ratio = document.createElement("span");
+      ratio.className = "intent-res-ratio mono";
+      ratio.textContent = "约束 " + doneCnt + "/" + tags.length + " 通过";
+      head.appendChild(ratio);
+    }
+    box.appendChild(head);
+
+    if (rs.summary) {
+      var sum = document.createElement("div");
+      sum.className = "intent-res-summary";
+      sum.textContent = rs.summary;
+      box.appendChild(sum);
+    }
+
+    var highlights = Array.isArray(rs.highlights) ? rs.highlights : [];
+    var pending = Array.isArray(rs.pending_items) ? rs.pending_items : [];
+    if (highlights.length || pending.length) {
+      var list = document.createElement("div");
+      list.className = "intent-res-list";
+      highlights.forEach(function (h) {
+        var row = document.createElement("div");
+        row.className = "intent-res-item";
+        row.textContent = "• " + h;
+        list.appendChild(row);
+      });
+      pending.forEach(function (p) {
+        var row = document.createElement("div");
+        row.className = "intent-res-item is-pending";
+        row.textContent = "⚠ 待确认：" + p;
+        list.appendChild(row);
+      });
+      box.appendChild(list);
+    }
+    container.appendChild(box);
+  }
+
   function render() {
     ensureMounted();
     if (!cardEl) return;
@@ -341,25 +521,50 @@
 
     var isDrift = st.effectiveStatus === "drift";
     var isRunning = st.running !== false;
+    var stepsCount = Number(st.steps) || 0;
     cardEl.classList.toggle("is-drift", isDrift);
 
     if (window.SessionInspector) {
       window.SessionInspector.updateIntentPill({
         visible: true,
         isDrift: isDrift,
-        label: isDrift ? "疑似偏航" : "方向一致",
+        label: isDrift ? "疑似偏航" : (isRunning ? "方向一致" : "已完成验收"),
         badge: isDrift ? "偏航" : "",
         sid: sid,
       });
     }
 
     var mStatus = cardEl.querySelector(".intent-m-status");
-    mStatus.textContent = isDrift ? "疑似偏航" : "方向一致";
+    mStatus.textContent = isDrift ? "疑似偏航" : (isRunning ? "方向一致" : "已完成");
     mStatus.className = "ft-m-v intent-m-status " + (isDrift ? "is-warn" : "is-ok");
-    cardEl.querySelector(".intent-m-steps").textContent = (Number(st.steps) || 0) + " 步";
+    cardEl.querySelector(".intent-m-steps").textContent = stepsCount + " 步";
     var tags = Array.isArray(st.constraints) ? st.constraints : [];
+    var cStates = (st.constraint_states && typeof st.constraint_states === "object") ? st.constraint_states : {};
     cardEl.querySelector(".intent-m-cons").textContent = tags.length + " 条";
 
+    // 心跳与阶段元信息条
+    var typeEl = cardEl.querySelector(".intent-type-pill");
+    if (st.task_type) {
+      typeEl.textContent = st.task_type;
+      typeEl.classList.remove("hidden");
+    } else {
+      typeEl.classList.add("hidden");
+    }
+    cardEl.querySelector(".intent-phase-txt").textContent = st.phase || (isRunning ? "执行中" : "收官验收");
+    var hbEl = cardEl.querySelector(".intent-heartbeat");
+    var aCnt = Number(st.analysis_count) || 0;
+    if (aCnt > 0) {
+      var parts = ["第" + aCnt + "次"];
+      if (st.last_trigger) parts.push(st.last_trigger);
+      var clk = fmtClock(st.last_analysis_at);
+      if (clk) parts.push(clk);
+      if (st.last_analysis_duration_s) parts.push(Number(st.last_analysis_duration_s).toFixed(1) + "s");
+      hbEl.textContent = parts.join(" · ");
+    } else {
+      hbEl.textContent = isRunning ? "首轮识别中…" : "";
+    }
+
+    // 核心意图
     var goalEl = cardEl.querySelector(".intent-goal");
     var goalForm = cardEl.querySelector(".intent-goal-form");
     var goalInput = cardEl.querySelector(".intent-goal-input");
@@ -370,6 +575,11 @@
       goalInput.value = st.goal || "";
     }
 
+    // 硬约束（带实时校验状态图标）
+    var doneCnt = 0;
+    tags.forEach(function (t) { if (cStates[t] === "done") doneCnt += 1; });
+    cardEl.querySelector(".intent-cons-progress").textContent = tags.length ? ("(" + doneCnt + "/" + tags.length + ")") : "";
+
     var tagsEl = cardEl.querySelector(".intent-tags");
     tagsEl.replaceChildren();
     if (!tags.length) {
@@ -379,8 +589,12 @@
       tagsEl.appendChild(emptyTag);
     } else {
       tags.forEach(function (t) {
+        var cst = cStates[t] || "pending";
         var span = document.createElement("span");
-        span.className = "intent-tag";
+        span.className = "intent-tag is-st-" + cst;
+        var ic = document.createElement("span");
+        ic.className = "intent-tag-st";
+        ic.textContent = constraintStateSymbol(cst);
         var txt = document.createElement("span");
         txt.textContent = t;
         var rm = document.createElement("button");
@@ -392,6 +606,7 @@
           var nextList = tags.filter(function (x) { return x !== t; });
           patchIntent({ constraints: nextList });
         });
+        span.appendChild(ic);
         span.appendChild(txt);
         span.appendChild(rm);
         tagsEl.appendChild(span);
@@ -399,6 +614,7 @@
     }
     cardEl.querySelector(".intent-cons-form").classList.toggle("hidden", !addingConstraint);
 
+    // 偏航干预卡
     var driftEl = cardEl.querySelector(".intent-drift");
     driftEl.classList.toggle("hidden", !isDrift);
     if (isDrift) {
@@ -410,12 +626,59 @@
       }
     }
 
-    cardEl.querySelector(".intent-running-tag").textContent = isRunning ? "执行中" : "本轮已结束";
-    cardEl.querySelector(".intent-action").textContent = st.current_action || "正在处理…";
+    // 动态三阶段展示区
+    var liveTitle = cardEl.querySelector(".intent-live-title");
+    var runTag = cardEl.querySelector(".intent-running-tag");
+    var plannedEl = cardEl.querySelector(".intent-planned");
+    var briefBox = cardEl.querySelector(".intent-brief-box");
+    var resCard = cardEl.querySelector(".intent-result-card");
+    var focusRow = cardEl.querySelector(".intent-focus-row");
 
+    runTag.textContent = isRunning ? "执行中" : "本轮已结束";
+
+    if (!isRunning && st.result_summary) {
+      liveTitle.textContent = "结果验收";
+      plannedEl.classList.add("hidden");
+      briefBox.classList.add("hidden");
+      renderResultCard(resCard, st.result_summary, tags, cStates);
+    } else {
+      resCard.classList.add("hidden");
+      briefBox.classList.remove("hidden");
+      liveTitle.textContent = isRunning ? (stepsCount === 0 ? "意图定调与计划" : "过程实时监督") : "智能体最近动作";
+
+      var planned = Array.isArray(st.planned_phases) ? st.planned_phases : [];
+      if (isRunning && stepsCount === 0 && planned.length) {
+        plannedEl.classList.remove("hidden");
+        plannedEl.replaceChildren();
+        planned.forEach(function (p, i) {
+          var row = document.createElement("div");
+          row.className = "intent-plan-row";
+          var num = document.createElement("span");
+          num.className = "intent-plan-num mono";
+          num.textContent = String(i + 1);
+          var txt = document.createElement("span");
+          txt.textContent = p;
+          row.appendChild(num);
+          row.appendChild(txt);
+          plannedEl.appendChild(row);
+        });
+      } else {
+        plannedEl.classList.add("hidden");
+      }
+
+      cardEl.querySelector(".intent-action").textContent = st.current_action || "正在处理…";
+      if (st.key_focus) {
+        focusRow.classList.remove("hidden");
+        cardEl.querySelector(".intent-focus").textContent = st.key_focus;
+      } else {
+        focusRow.classList.add("hidden");
+      }
+    }
+
+    // 最近步骤轨迹
     var trailEl = cardEl.querySelector(".intent-steps-trail");
     trailEl.replaceChildren();
-    var trail = Array.isArray(st.steps_trail) ? st.steps_trail.slice(-4) : [];
+    var trail = Array.isArray(st.steps_trail) ? st.steps_trail.slice(-3) : [];
     trail.forEach(function (item) {
       var row = document.createElement("div");
       row.className = "intent-step-row" + (item.ok === false ? " is-warn" : "");
@@ -429,6 +692,49 @@
       trailEl.appendChild(row);
     });
 
+    // 时间线抽屉
+    var timeline = Array.isArray(st.timeline) ? st.timeline : [];
+    cardEl.querySelector(".intent-timeline-cnt").textContent = String(timeline.length);
+    var tlDrawer = cardEl.querySelector(".intent-timeline-drawer");
+    tlDrawer.classList.toggle("hidden", !timelineOpen);
+    if (timelineOpen) {
+      var tlList = cardEl.querySelector(".intent-timeline-list");
+      tlList.replaceChildren();
+      if (!timeline.length) {
+        var emptyTl = document.createElement("div");
+        emptyTl.className = "intent-tag-empty";
+        emptyTl.textContent = "暂无巡检记录";
+        tlList.appendChild(emptyTl);
+      } else {
+        timeline.slice(0, 12).forEach(function (item) {
+          var row = document.createElement("div");
+          row.className = "intent-tl-row is-" + (item.status || "ok");
+          var meta = document.createElement("div");
+          meta.className = "intent-tl-meta mono";
+          meta.textContent = (fmtClock(item.at) || "--:--:--") + " · " + (item.kind || "巡检");
+          var txt = document.createElement("div");
+          txt.className = "intent-tl-txt";
+          txt.textContent = item.text || "";
+          row.appendChild(meta);
+          row.appendChild(txt);
+          tlList.appendChild(row);
+        });
+      }
+    }
+
+    // 底部巡检周期与立即分析按钮
+    var sel = cardEl.querySelector(".intent-interval-sel");
+    var curInt = String(Math.round(Number(st.poll_interval_s) || 15));
+    if (sel && sel.value !== curInt && (curInt === "15" || curInt === "30" || curInt === "60")) {
+      sel.value = curInt;
+    }
+    var analyzeBtn = cardEl.querySelector(".intent-analyze-btn");
+    if (analyzeBtn) {
+      analyzeBtn.classList.toggle("hidden", !isRunning);
+    }
+    updateCountdownDisplay();
+
+    // 高频纠偏沉淀底栏
     var steerCnt = Number(st.steer_count) || 0;
     var footEl = cardEl.querySelector(".intent-foot");
     var footTxt = cardEl.querySelector(".intent-foot-txt");
@@ -444,6 +750,7 @@
     setSession: function (sid, initialState) {
       editingGoal = false;
       addingConstraint = false;
+      timelineOpen = false;
       store.setSession(sid, initialState);
       render();
     },
