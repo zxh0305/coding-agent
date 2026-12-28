@@ -123,6 +123,7 @@ class ModelRoutes:
         start = time.time()
         try:
             msg = client.chat([{"role": "user", "content": "只回复：ok"}])
+            db.record_client_usage("__probe__", "probe", msg, b.get("provider_id") or "", model)
             latency = round((time.time() - start) * 1000)
             content = (msg.get("content") or "").strip()[:60]
             busref.log.info("测试链接成功 %s (%dms)", base, latency)

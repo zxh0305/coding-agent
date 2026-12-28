@@ -137,6 +137,7 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                 prompts=_recent_prompts,
                 chat_fn=getattr(agent.llm, "chat", None),
                 publish_fn=bus.publish,
+                model_tag=getattr(agent, "model_tag", ("", "")),
             )
             intent_guard.on_turn_start()
             # 回合开始拍一张 git 快照（snapshot.py）：回合结束时用它算出
@@ -201,6 +202,7 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
             diag = diagnostics.TurnRecorder(sid, user_mid)
             diag.turn_start(model_input_chars=len(plain or ""))
             cur_round = 0
+            _last_turn_usage = None
             mutating_tool_called = False
             git_commit_called = False
             _READONLY_TOOLS = {
@@ -284,6 +286,8 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                                 log.exception("保存任务清单失败")
                     if kind in ("usage", "compacted"):  # 最新上下文容量，供 /api/context
                         _ctx[sid] = payload
+                        if kind == "usage" and isinstance(payload, dict):
+                            _last_turn_usage = payload
                     if kind == "done":
                         if payload.get("completion_status") in ("recovered_draft","invalid_final"):
                             completion_problem="最终答复格式异常，自动恢复未成功，请查看保留草稿和实际执行记录"
@@ -313,6 +317,17 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
             # 2) 下一轮发给模型的上下文里能看到"上轮失败了、败在哪"——这本身
             #    就是有价值的对话历史（模型可据此道歉/换思路），无需特意剔除。
             if error is not None:
+                # 异常中断前已经发出去的 LLM 请求也必须记入 message_usage，保持与中台账单一致
+                if isinstance(_last_turn_usage, dict) and (
+                    (_last_turn_usage.get("prompt_tokens") or 0) > 0
+                    or (_last_turn_usage.get("completion_tokens") or 0) > 0
+                    or (_last_turn_usage.get("prompt_cache_hit_tokens") or 0) > 0
+                ):
+                    try:
+                        db.record_usage(sid, "aborted", {"usage": _last_turn_usage},
+                                        agent.model_tag[0], agent.model_tag[1])
+                    except Exception:
+                        pass
                 # 前缀只拼一次：实时路径（前端 error 事件）与回放路径（这条落库
                 # 消息）都由各自渲染层加 "❌ "，此处 content 存纯文本。
                 agent.history.append({"role": "assistant", "content": str(error),

@@ -130,6 +130,7 @@
             '<div id="mc-usage-controls" class="mc-usage-controls">' +
               '<select id="mc-prov-filter" class="mc-select" title="按供应商筛选"><option value="all">全部供应商</option></select>' +
               '<div class="mc-seg">' +
+                '<button type="button" class="mc-range-btn" data-days="today" title="本地今日 00:00 起（与中台自然日对账）">今日</button>' +
                 '<button type="button" class="mc-range-btn" data-days="1">近 24h</button>' +
                 '<button type="button" class="mc-range-btn" data-days="7">近 7 天</button>' +
                 '<button type="button" class="mc-range-btn" data-days="30">近 30 天</button>' +
@@ -555,7 +556,7 @@
       b.classList.toggle("is-active", b.getAttribute("data-sort") === state.sortBy);
     });
 
-    var rangeLabels = { "1": "近 24h", "7": "近 7 天", "30": "近 30 天", "0": "全部" };
+    var rangeLabels = { "today": "今日 00:00 起", "1": "近 24h", "7": "近 7 天", "30": "近 30 天", "0": "全部" };
     modalEl.querySelector("#mc-kpi-scope").textContent = rangeLabels[state.days] || "近 7 天";
 
     var totalIn = normalized.reduce(function (s, r) { return s + r.totalInput; }, 0);

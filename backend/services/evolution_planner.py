@@ -169,6 +169,10 @@ def run_ai_deep_diagnosis(*, session_id: str | None = None, max_sessions: int = 
     for client, label, _ in clients:
         try:
             msg = client.chat([{"role": "user", "content": prompt}], temperature=0.2)
+            db.record_client_usage(
+                session_id or "__evolution_diag__", "evolution", msg,
+                getattr(client, "_provider_id", ""), getattr(client, "_model_name", ""),
+            )
             raw_reply = msg.get("content") if isinstance(msg, dict) else str(msg or "")
             used_model = label
             if raw_reply.strip():
@@ -234,6 +238,10 @@ def compact_l1_rules() -> dict[str, Any]:
     for client, label, _ in clients:
         try:
             msg = client.chat([{"role": "user", "content": prompt}], temperature=0.1)
+            db.record_client_usage(
+                "__evolution_compact__", "evolution", msg,
+                getattr(client, "_provider_id", ""), getattr(client, "_model_name", ""),
+            )
             raw = (msg.get("content") if isinstance(msg, dict) else str(msg or "")).strip()
             raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.I)
             raw = re.sub(r"\s*```$", "", raw)

@@ -148,6 +148,7 @@ def _vision_backend(image_parts: list, question: str, sid: str | None = None) ->
                            api_key=prov["api_key"], base_url=prov["base_url"], model=model)
     message = {"role": "user", "content": [*image_parts, {"type": "text", "text": question}]}
     reply = client.chat([message])
+    db.record_client_usage(sid or "__vision__", "vision", reply, prov.get("id", ""), model)
     return (reply.get("content") or "").strip()
 
 

@@ -164,6 +164,8 @@ def _list_candidate_llms(*, prefer_vision: bool = False) -> list[tuple[Any, str,
                 model=model_name,
                 reasoning_replay=bool(prov.get("reasoning_replay")),
             )
+            client._provider_id = str(prov.get("id") or "")
+            client._model_name = str(model_name or "")
             clients.append((client, f"{prov.get('name', prov['id'])}/{model_name}", is_vision))
         except Exception:
             continue
@@ -253,6 +255,9 @@ def _run_autonomous_fix(item: dict[str, Any]) -> tuple[bool, str]:
                 {"role": "user", "content": [{"type": "text", "text": prompt}, *image_blocks]}
                 if use_vision else None
             )
+            pid = str(getattr(llm, "_provider_id", "") or "")
+            mname = str(getattr(llm, "_model_name", "") or "")
+            evo_sid = f"__evolution__:{item.get('id', '')}"
             agent = Agent(
                 llm=llm,
                 max_rounds=24,
@@ -263,17 +268,33 @@ def _run_autonomous_fix(item: dict[str, Any]) -> tuple[bool, str]:
                 context_window=128000,
                 permission_gate=None,
             )
+            agent.model_tag = (pid, mname)
+            agent.usage_sink = (lambda k, st, _sid=evo_sid, _pid=pid, _m=mname:
+                                db.record_usage(_sid, "evolution", st, _pid, _m))
             steps: list[str] = []
             final_answer = ""
             turn_error: str | None = None
+            last_usage: dict[str, Any] | None = None
+            done_usage: dict[str, Any] | None = None
             for kind, payload in agent.run(prompt, user_message=user_msg):
                 if kind == "tool_call" and isinstance(payload, dict):
                     steps.append(f"• {payload.get('name', 'tool')}")
+                elif kind == "usage" and isinstance(payload, dict):
+                    last_usage = payload
                 elif kind == "done" and isinstance(payload, dict):
                     final_answer = str(payload.get("answer") or "")
+                    if isinstance(payload.get("usage"), dict):
+                        done_usage = payload["usage"]
                 elif kind == "error":
                     msg_err = payload.get("message") if isinstance(payload, dict) else str(payload)
                     turn_error = str(msg_err or "LLM 执行出错")
+            u_to_save = done_usage or last_usage
+            if isinstance(u_to_save, dict) and (
+                (u_to_save.get("prompt_tokens") or 0) > 0
+                or (u_to_save.get("completion_tokens") or 0) > 0
+                or (u_to_save.get("prompt_cache_hit_tokens") or 0) > 0
+            ):
+                db.record_usage(evo_sid, "evolution", {"usage": u_to_save}, pid, mname)
             if turn_error:
                 raise RuntimeError(turn_error)
             steps_txt = ("步骤：" + " ".join(steps[-12:]) + "\n") if steps else ""

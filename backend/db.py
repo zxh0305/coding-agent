@@ -2404,7 +2404,10 @@ def _upsert_usage(conn: sqlite3.Connection, sid: str, mid: str, stats: dict) -> 
 # 用量归账的合法 kind（record_usage 校验；未知值按 'turn' 落，宁可归进主账
 # 也不丢数据）。'title'/'memory' 是预留：标题总结与记忆提取的后台调用目前
 # 未接归账（llm.chat 不回传 usage），接上时直接用。
-USAGE_KINDS = ("turn", "subagent", "compact", "title", "memory")
+USAGE_KINDS = (
+    "turn", "subagent", "compact", "title", "memory",
+    "evolution", "intent_guard", "database_ai", "vision", "probe", "aborted",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -2475,10 +2478,45 @@ def record_usage(sid: str, kind: str, stats: dict, provider_id: str = "",
     _usage_cache_invalidate()
 
 
-def usage_summary(days: int | None = None) -> list[dict]:
+def record_client_usage(sid: str, kind: str, msg, provider_id: str = "",
+                        model: str = "") -> None:
+    """从非流式 client.chat() 返回的 message[_usage] 中提取用量并安全记入 message_usage。"""
+    try:
+        if not isinstance(msg, dict):
+            return
+        usage = msg.get("_usage") or msg.get("usage")
+        if not isinstance(usage, dict):
+            return
+        p = int(usage.get("prompt_tokens") or 0)
+        c = int(usage.get("completion_tokens") or 0)
+        ca = int(usage.get("prompt_cache_hit_tokens") or usage.get("cached_tokens") or 0)
+        if p <= 0 and c <= 0 and ca <= 0:
+            return
+        record_usage(
+            sid or f"__{kind}__",
+            kind,
+            {"usage": {"prompt_tokens": p, "completion_tokens": c, "prompt_cache_hit_tokens": ca}},
+            provider_id=str(provider_id or ""),
+            model=str(model or ""),
+        )
+    except Exception:
+        pass
+
+
+def _usage_since_ts(days: int | str | None) -> float | None:
+    """把时间范围参数转换为起始 unix 时间戳：'today' = 本地今天 00:00:00。"""
+    if days == "today":
+        lt = time.localtime()
+        return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, lt.tm_wday, lt.tm_yday, lt.tm_isdst))
+    if isinstance(days, int) and days > 0:
+        return time.time() - days * 86400
+    return None
+
+
+def usage_summary(days: int | str | None = None) -> list[dict]:
     """模型用量汇总：按 (provider_id, model) 聚合 message_usage。
 
-    days：只统计最近 N 天（按 message_usage.created）；None = 全部。
+    days：'today'（本地今天0点起）/ 最近 N 天 / None（全部）。
     老数据（迁移 23 之前落库的）created 为 NULL，只出现在"全部"口径里。
     供应商被删除的用量归进 provider_name="（已删除）"——数据不能凭空消失。
     """
@@ -2491,9 +2529,10 @@ def usage_summary(days: int | None = None) -> list[dict]:
         if cached is not None:
             return cached
         where, args = "", []
-        if days:
+        since = _usage_since_ts(days)
+        if since is not None:
             where = "WHERE u.created >= ?"
-            args = [time.time() - days * 86400]
+            args = [since]
         with _conn() as conn:
             rows = conn.execute(
                 "SELECT u.provider_id, u.model, "
@@ -2514,7 +2553,7 @@ def usage_summary(days: int | None = None) -> list[dict]:
         return out
 
 
-def usage_session_rows(days: int | None = None, provider_id: str = "",
+def usage_session_rows(days: int | str | None = None, provider_id: str = "",
                        model: str = "") -> list[dict]:
     """模型用量的会话级下钻：某供应商/模型（或全部）分别花在哪些会话上。
 
@@ -2523,9 +2562,10 @@ def usage_session_rows(days: int | None = None, provider_id: str = "",
     每行带 project（会话绑定目录的末段，未绑定/已删除为空串，前端归"其他"组）。
     """
     conds, args = [], []
-    if days:
+    since = _usage_since_ts(days)
+    if since is not None:
         conds.append("u.created >= ?")
-        args.append(time.time() - days * 86400)
+        args.append(since)
     if provider_id:
         conds.append("u.provider_id = ?")
         args.append(provider_id)
@@ -2567,8 +2607,8 @@ def usage_session_rows(days: int | None = None, provider_id: str = "",
         return out
 
 
-def usage_timeseries(days: int | None = None, provider_id: str = "") -> list[dict]:
-    """模型用量时间趋势聚合：按小时（1天）/ 按天（7或30天）/ 按月（全部）返回分桶数据。"""
+def usage_timeseries(days: int | str | None = None, provider_id: str = "") -> list[dict]:
+    """模型用量时间趋势聚合：按小时（今日/1天）/ 按天（7或30天）/ 按月（全部）返回分桶数据。"""
     ck = ("timeseries", days, provider_id)
     cached = _usage_cache_get(ck)
     if cached is not None:
@@ -2578,15 +2618,16 @@ def usage_timeseries(days: int | None = None, provider_id: str = "") -> list[dic
         if cached is not None:
             return cached
         conds, args = ["u.created IS NOT NULL"], []
-        if days:
+        since = _usage_since_ts(days)
+        if since is not None:
             conds.append("u.created >= ?")
-            args.append(time.time() - days * 86400)
+            args.append(since)
         if provider_id:
             conds.append("u.provider_id = ?")
             args.append(provider_id)
-        if days == 1:
+        if days in (1, "today"):
             fmt = "%H:00"
-        elif days and days <= 31:
+        elif isinstance(days, int) and days <= 31:
             fmt = "%m-%d"
         else:
             fmt = "%Y-%m"

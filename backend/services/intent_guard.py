@@ -274,11 +274,13 @@ class IntentGuardTracker:
         prompts: list[str],
         chat_fn: Callable[..., Any] | None,
         publish_fn: Callable[[dict[str, Any]], None],
+        model_tag: tuple[str, str] = ("", ""),
     ) -> None:
         self.sid = sid
         self.prompts = [p for p in prompts if (p or "").strip()][-4:]
         self.chat_fn = chat_fn
         self.publish_fn = publish_fn
+        self.model_tag = model_tag if isinstance(model_tag, tuple) and len(model_tag) == 2 else ("", "")
         self.tool_events: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self._inflight = False
@@ -424,6 +426,7 @@ class IntentGuardTracker:
                     steps=steps_txt,
                 )
                 msg = self.chat_fn([{"role": "user", "content": prompt}], temperature=0)
+                db.record_client_usage(self.sid, "intent_guard", msg, self.model_tag[0], self.model_tag[1])
                 raw = msg.get("content") if isinstance(msg, dict) else str(msg or "")
                 parsed = parse_intent_json(raw)
                 if not parsed:

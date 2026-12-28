@@ -109,15 +109,15 @@ class DispatchMixin:
             self._json({"models": models, "active": active_model,
                         "active_provider": prov["id"]})
         elif path == "/api/usage/summary":
-            # 模型用量汇总（管理模型弹窗的"用量"页）。days 缺省 7。
-            days = self._query().get("days", ["7"])[0]
-            days = int(days) if str(days).isdigit() and int(days) > 0 else None
+            # 模型用量汇总（管理模型弹窗的"用量"页）。days 支持 today / 正整数 / 0(全部)。
+            raw_d = self._query().get("days", ["7"])[0]
+            days = "today" if raw_d == "today" else (int(raw_d) if str(raw_d).isdigit() and int(raw_d) > 0 else None)
             self._json(db.usage_summary(days))
         elif path == "/api/usage/timeseries":
             # 模型用量趋势分桶（按小时/按天/按月）。
             q = self._query()
-            days = q.get("days", ["7"])[0]
-            days = int(days) if str(days).isdigit() and int(days) > 0 else None
+            raw_d = q.get("days", ["7"])[0]
+            days = "today" if raw_d == "today" else (int(raw_d) if str(raw_d).isdigit() and int(raw_d) > 0 else None)
             self._json(db.usage_timeseries(days, q.get("provider_id", [""])[0]))
         elif path == "/api/stability":
             # 稳定性指标（回合成功率/首响/耗时/工具占比）。数据源是
@@ -130,8 +130,8 @@ class DispatchMixin:
         elif path == "/api/usage/sessions":
             # 用量下钻：某供应商/模型分别花在哪些会话上（用量页模型行展开）。
             q = self._query()
-            days = q.get("days", ["7"])[0]
-            days = int(days) if str(days).isdigit() and int(days) > 0 else None
+            raw_d = q.get("days", ["7"])[0]
+            days = "today" if raw_d == "today" else (int(raw_d) if str(raw_d).isdigit() and int(raw_d) > 0 else None)
             self._json(db.usage_session_rows(days, q.get("provider_id", [""])[0],
                                              q.get("model", [""])[0]))
         elif self.path == "/api/providers":

@@ -300,6 +300,7 @@ def generate_sql(uid: int, workspace: str, conn_id: str, prompt: str, *, table: 
                 reasoning_replay=bool(prov.get("reasoning_replay")),
             )
             resp = client.chat(messages)
+            db.record_client_usage("__database_ai__", "database_ai", resp, prov.get("id", ""), model)
             sql = _extract_sql(_extract_response_content(resp))
             if sql:
                 _mark_model_ok(prov, model)
@@ -317,6 +318,7 @@ def generate_sql(uid: int, workspace: str, conn_id: str, prompt: str, *, table: 
                         ),
                     })
                     fix_resp = client.chat(conv)
+                    db.record_client_usage("__database_ai__", "database_ai", fix_resp, prov.get("id", ""), model)
                     fixed = _extract_sql(_extract_response_content(fix_resp))
                     if not fixed:
                         break
@@ -361,6 +363,7 @@ def summarize_sql_title(sql: str) -> str:
                 reasoning_replay=bool(prov.get("reasoning_replay")),
             )
             resp = client.chat(messages)
+            db.record_client_usage("__database_ai__", "database_ai", resp, prov.get("id", ""), model)
             raw = _extract_response_content(resp).strip().splitlines()[0] if _extract_response_content(resp).strip() else ""
             clean = raw.strip(" 「」『』\"'。，；：.,;:")[:40]
             if clean:

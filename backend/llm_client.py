@@ -577,6 +577,17 @@ class OpenAIChatClient:
             if biz is not None:
                 raise biz
         message = data["choices"][0]["message"]
+        if isinstance(message, dict) and isinstance(data.get("usage"), dict):
+            u = data["usage"]
+            details = u.get("prompt_tokens_details") if isinstance(u.get("prompt_tokens_details"), dict) else {}
+            hit = u.get("prompt_cache_hit_tokens")
+            if hit is None:
+                hit = details.get("cached_tokens")
+            message["_usage"] = {
+                "prompt_tokens": int(u.get("prompt_tokens") or 0),
+                "completion_tokens": int(u.get("completion_tokens") or 0),
+                "prompt_cache_hit_tokens": int(hit or 0),
+            }
         log.debug("API 往返 %.2fs", time.time() - start)
         return message
 
@@ -1048,7 +1059,13 @@ class AnthropicMessagesClient:
             if biz is not None:
                 raise biz
             raise RuntimeError(f"Anthropic API 错误：{(data.get('error') or {}).get('message', data)}")
-        message, _ = self._from_anthropic(data)
+        message, usage = self._from_anthropic(data)
+        if isinstance(message, dict) and isinstance(usage, dict):
+            message["_usage"] = {
+                "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+                "completion_tokens": int(usage.get("completion_tokens") or 0),
+                "prompt_cache_hit_tokens": int(usage.get("prompt_cache_hit_tokens") or 0),
+            }
         return message
 
     def chat_stream(self, messages: list, tools: list | None = None, cancel=None,
