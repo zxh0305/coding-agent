@@ -335,13 +335,14 @@ def table_schema(uid,workspace,ident,name):
         return query(uid,workspace,ident,sql,_params=(name,),_metadata=True)
     return query(uid,workspace,ident,"SELECT COLUMN_NAME AS `字段`,COLUMN_TYPE AS `类型`,IS_NULLABLE AS `可空`,COLUMN_DEFAULT AS `默认值`,COLUMN_KEY AS `键`,EXTRA AS `属性`,COLUMN_COMMENT AS `说明` FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",_params=(name,),_metadata=True)
 
-def table_ddl(uid,workspace,ident,name):
+def table_ddl(uid,workspace,ident,name,schema=None):
     item,quoted=_table(uid,workspace,ident,name);kind=_normalize_kind(item['kind'])
     if kind=='sqlite':
         res=query(uid,workspace,ident,"SELECT sql FROM sqlite_schema WHERE name=? AND type IN ('table','view')",_params=(name,),_metadata=True)
         ddl=(res['rows'][0][0] if res['rows'] else '') or ''
     elif kind=='postgresql':
-        sch=table_schema(uid,workspace,ident,name)
+        # 调用方已取过字段结构时直接复用，省掉一次重复的 table_schema 查询（含一次新建连接）
+        sch=schema if schema is not None else table_schema(uid,workspace,ident,name)
         col_lines=[]
         pks=[]
         for r in sch['rows']:

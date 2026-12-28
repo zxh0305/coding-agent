@@ -3,12 +3,59 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 
 _READ_ONLY_SQL_RE = re.compile(r"^\s*(?:SELECT|WITH|EXPLAIN|SHOW|DESCRIBE|DESC|PRAGMA\s+table_info)\b", re.I)
+
+# Agent 工具层的只读结果短时缓存：单回合内模型常对同一连接反复发相同/相近的
+# 只读查询与表结构请求，而 databases.query 每次都会新建连接（SSH 连接还要
+# 重建隧道），远端库上单次代价可达数秒。这里只缓存【Agent 工具】路径，
+# 工作台仍走实时查询；写操作成功或连接配置变化时立即清空对应缓存，TTL 兜底
+# 外部变更。key 以 (db.DB_PATH, uid, workspace, cid) 为前缀便于整连接失效。
+_CACHE_LOCK = threading.Lock()
+_CACHE: dict[tuple, tuple[float, str]] = {}
+_QUERY_CACHE_TTL_S = 20.0
+_SCHEMA_CACHE_TTL_S = 60.0
+_CACHE_MAX_ENTRIES = 256
+
+
+def _cache_prefix(uid, ws, cid) -> tuple:
+    import db
+    return (str(db.DB_PATH), uid, str(ws), cid)
+
+
+def _cache_get(key: tuple) -> str | None:
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+        if hit is None:
+            return None
+        expires_at, payload = hit
+        if expires_at <= now:
+            _CACHE.pop(key, None)
+            return None
+        return payload
+
+
+def _cache_set(key: tuple, payload: str, ttl_s: float) -> None:
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if len(_CACHE) >= _CACHE_MAX_ENTRIES:
+            for stale in [k for k, (exp, _) in _CACHE.items() if exp <= now]:
+                _CACHE.pop(stale, None)
+            if len(_CACHE) >= _CACHE_MAX_ENTRIES:
+                _CACHE.clear()
+        _CACHE[key] = (now + ttl_s, payload)
+
+
+def _cache_clear(prefix: tuple) -> None:
+    with _CACHE_LOCK:
+        for key in [k for k in _CACHE if k[:len(prefix)] == prefix]:
+            _CACHE.pop(key, None)
 
 
 def _sql_cache_key(sql) -> str:
@@ -73,16 +120,34 @@ def _run(ctx, action: str, connection=None, sql=None, *, table=None, search=None
         cid = item["id"]
 
         if action == "tables":
+            prefix = _cache_prefix(uid, ws, cid)
             if table:
+                key = (*prefix, "tables", "table", str(table))
+                cached = _cache_get(key)
+                if cached is not None:
+                    return cached
                 schema = databases.table_schema(uid, ws, cid, str(table))
-                ddl = databases.table_ddl(uid, ws, cid, str(table))
-                return json.dumps({"ok": True, "result": {**schema, "table": str(table), "ddl": ddl.get("ddl", "")}}, ensure_ascii=False)
+                # 把已取到的字段结构直接交给 table_ddl，避免 PG 分支再次查一遍 table_schema
+                ddl = databases.table_ddl(uid, ws, cid, str(table), schema=schema)
+                payload = json.dumps({"ok": True, "result": {**schema, "table": str(table), "ddl": ddl.get("ddl", "")}}, ensure_ascii=False)
+                _cache_set(key, payload, _SCHEMA_CACHE_TTL_S)
+                return payload
             if search:
+                key = (*prefix, "tables", "search", str(search))
+                cached = _cache_get(key)
+                if cached is not None:
+                    return cached
                 cat = databases.catalog(uid, ws, cid, page=0, search=str(search))
-                return json.dumps({"ok": True, "result": cat}, ensure_ascii=False)
+                payload = json.dumps({"ok": True, "result": cat}, ensure_ascii=False)
+                _cache_set(key, payload, _SCHEMA_CACHE_TTL_S)
+                return payload
+            key = (*prefix, "tables", "catalog")
+            cached = _cache_get(key)
+            if cached is not None:
+                return cached
             cat = databases.catalog(uid, ws, cid, page=0, search="")
             if cat.get("has_more") or len(cat.get("items") or []) > 30:
-                return json.dumps({
+                payload = json.dumps({
                     "ok": True,
                     "result": {
                         **cat,
@@ -90,10 +155,13 @@ def _run(ctx, action: str, connection=None, sql=None, *, table=None, search=None
                         "hint": "表数量较多，已返回表名清单；请传 table='<表名>' 读取目标表详细字段，或传 search='<关键词>' 筛选表名。",
                     },
                 }, ensure_ascii=False)
-            return json.dumps({"ok": True, "result": databases.tables(uid, ws, cid)}, ensure_ascii=False)
+            else:
+                payload = json.dumps({"ok": True, "result": databases.tables(uid, ws, cid)}, ensure_ascii=False)
+            _cache_set(key, payload, _SCHEMA_CACHE_TTL_S)
+            return payload
 
         if action == "query":
-            key = (*_cache_prefix(uid, ws, cid), "query", _sql_cache_key(sql))
+            key = (*_cache_prefix(uid, ws, cid), "query", str(sql))
             cached = _cache_get(key)
             if cached is not None:
                 return cached
@@ -106,7 +174,9 @@ def _run(ctx, action: str, connection=None, sql=None, *, table=None, search=None
                     elapsed_ms=round((time.monotonic() - t0) * 1000),
                     rows=len(res.get("rows") or []), session_id=sid,
                 )
-                return json.dumps({"ok": True, "result": res}, ensure_ascii=False)
+                payload = json.dumps({"ok": True, "result": res}, ensure_ascii=False)
+                _cache_set(key, payload, _QUERY_CACHE_TTL_S)
+                return payload
             except ValueError as err:
                 history.record(
                     uid, cid, item["name"], item.get("env", "dev"), sql or "",
@@ -134,6 +204,8 @@ def _run(ctx, action: str, connection=None, sql=None, *, table=None, search=None
                     affected_rows=res.get("affected_rows"),
                     session_id=sid,
                 )
+                # 写操作成功：该连接上的缓存只读结果/表结构立即作废
+                _cache_clear(_cache_prefix(uid, ws, cid))
                 return json.dumps({"ok": True, "result": res}, ensure_ascii=False)
             except ValueError as err:
                 history.record(
@@ -256,6 +328,7 @@ def database_save_connection(
                 body["ssh_key_path"] = str(ssh_key_path or "").strip()
 
         cid = databases.save(uid, workspace, body)
+        _cache_clear((str(db.DB_PATH), uid))
         connected = False
         connect_error = ""
         if test is not False:
