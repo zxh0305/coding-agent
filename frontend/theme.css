@@ -551,10 +551,8 @@ html[data-theme="dark"] .task.active {
 .bubble.assistant img {
   display: block;
   max-width: 100%;
-  max-height: 540px;
   width: auto;
   height: auto;
-  object-fit: contain;
   margin: 10px 0;
   border-radius: 10px;
   border: 1px solid var(--line);
