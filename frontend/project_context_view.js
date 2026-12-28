@@ -107,7 +107,8 @@
       }
     } finally { if (isCurrent()) body.inert = false; }
   }
-  $("project-context-open").onclick = () => load();
+  const openBtn = $("project-context-open");
+  if (openBtn) openBtn.onclick = () => load();
   $("project-context-close").onclick = close;
   dialog.addEventListener("cancel", () => request++);
   window.ProjectContextUI = {close};
