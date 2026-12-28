@@ -290,6 +290,9 @@ class BrowserManager:
         self._screencast_lock = threading.Lock()
         self._screencast_latest: dict | None = None
         self._screencast_seq = 0
+        self._screencast_last_ts = 0.0
+        self._screencast_settled_seq = 0
+        self._on_frame_cb = None  # WS 实时唤醒回调（线程安全）
         self._lock = threading.RLock()  # Playwright sync API 不允许跨线程并发使用
 
     def _call(self, fn, *args):
@@ -313,7 +316,32 @@ class BrowserManager:
             except queue.Empty:
                 if self._screencast_active and self._page is not None and not self._page.is_closed():
                     try:
-                        self._page.wait_for_timeout(16)
+                        self._page.wait_for_timeout(12)
+                        # 自适应 Retina 2x 锐化帧：画面停止变动 180ms 后补推 1 帧真实 2x 高清截图，
+                        # 解决 Chromium Page.startScreencast 强制降采样到 1x 导致小号中文发虚的问题
+                        with self._screencast_lock:
+                            need_sharp = (
+                                self._screencast_seq > 0
+                                and self._screencast_settled_seq != self._screencast_seq
+                                and (time.monotonic() - self._screencast_last_ts) >= 0.18
+                            )
+                            cur_seq = self._screencast_seq
+                        if need_sharp:
+                            jpg = self._page.screenshot(type="jpeg", quality=92)
+                            vp_cur = self._page.viewport_size or VIEWPORT
+                            with self._screencast_lock:
+                                self._screencast_seq += 1
+                                self._screencast_settled_seq = self._screencast_seq
+                                self._screencast_latest = {
+                                    "seq": self._screencast_seq,
+                                    "bytes": jpg,
+                                    "width": int(vp_cur.get("width") or VIEWPORT["width"]),
+                                    "height": int(vp_cur.get("height") or VIEWPORT["height"]),
+                                }
+                            cb = self._on_frame_cb
+                            if cb:
+                                try: cb()
+                                except Exception: pass
                     except Exception:
                         pass
                     continue
@@ -462,6 +490,9 @@ class BrowserManager:
                 return False
         return bool(self._call(self._ensure_screencast, quality))
 
+    def set_frame_callback(self, cb) -> None:
+        self._on_frame_cb = cb
+
     def _ensure_screencast(self, quality: int) -> bool:
         import base64
         page = self._page
@@ -479,12 +510,17 @@ class BrowserManager:
                     raw = base64.b64decode(data)
                     with self._screencast_lock:
                         self._screencast_seq += 1
+                        self._screencast_last_ts = time.monotonic()
                         self._screencast_latest = {
                             "seq": self._screencast_seq,
                             "bytes": raw,
                             "width": int(vp_cur.get("width") or VIEWPORT["width"]),
                             "height": int(vp_cur.get("height") or VIEWPORT["height"]),
                         }
+                    cb = self._on_frame_cb
+                    if cb:
+                        try: cb()
+                        except Exception: pass
                 if sid is not None:
                     try:
                         cdp.send("Page.screencastFrameAck", {"sessionId": sid})

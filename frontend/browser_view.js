@@ -824,6 +824,9 @@
           sendWs({ type: "key", key: key });
         }
       });
+      canvasEl.addEventListener("compositionend", function (e) {
+        if (e.data) sendWs({ type: "type", text: e.data });
+      });
       canvasEl.addEventListener("paste", function (e) {
         var text = (e.clipboardData && e.clipboardData.getData("text")) || "";
         if (text) {

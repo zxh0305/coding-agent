@@ -37,6 +37,8 @@ async def handle_browser_websocket(websocket: WebSocket, sid: str, token: str = 
     dirty = asyncio.Event()
     dirty.set()
     stop_flag = asyncio.Event()
+    ev_loop = asyncio.get_running_loop()
+    manager.set_frame_callback(lambda: ev_loop.call_soon_threadsafe(dirty.set))
 
     async def _send_json(payload: dict) -> None:
         try:
@@ -147,27 +149,24 @@ async def handle_browser_websocket(websocket: WebSocket, sid: str, token: str = 
                         await _send_json({"type": "state", **st})
                         dirty.set()
                     elif mtype in ("click", "dblclick", "move", "wheel"):
-                        await anyio.to_thread.run_sync(
-                            lambda: manager.user_mouse(
-                                mtype,
-                                float(msg.get("x") or 0),
-                                float(msg.get("y") or 0),
-                                button=str(msg.get("button") or "left"),
-                                delta_y=float(msg.get("deltaY") or 0),
-                            )
-                        )
-                        if mtype != "move":
-                            dirty.set()
+                        # 异步投递输入事件，不阻塞 _recv_loop 接收后续连续按键/滚轮
+                        x = float(msg.get("x") or 0)
+                        y = float(msg.get("y") or 0)
+                        btn = str(msg.get("button") or "left")
+                        dy = float(msg.get("deltaY") or 0)
+                        asyncio.create_task(anyio.to_thread.run_sync(
+                            lambda: manager.user_mouse(mtype, x, y, button=btn, delta_y=dy)
+                        ))
                     elif mtype == "type":
-                        await anyio.to_thread.run_sync(
-                            lambda: manager.user_keyboard("type", text=str(msg.get("text") or ""))
-                        )
-                        dirty.set()
+                        txt = str(msg.get("text") or "")
+                        asyncio.create_task(anyio.to_thread.run_sync(
+                            lambda: manager.user_keyboard("type", text=txt)
+                        ))
                     elif mtype == "key":
-                        await anyio.to_thread.run_sync(
-                            lambda: manager.user_keyboard("key", key=str(msg.get("key") or ""))
-                        )
-                        dirty.set()
+                        k = str(msg.get("key") or "")
+                        asyncio.create_task(anyio.to_thread.run_sync(
+                            lambda: manager.user_keyboard("key", key=k)
+                        ))
                     elif mtype == "viewport":
                         vmode = msg.get("mode")
                         if vmode == "mobile":
@@ -208,6 +207,7 @@ async def handle_browser_websocket(websocket: WebSocket, sid: str, token: str = 
     finally:
         stop_flag.set()
         frame_task.cancel()
+        manager.set_frame_callback(None)
         try:
             await anyio.to_thread.run_sync(manager.stop_screencast)
         except Exception:
