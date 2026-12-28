@@ -285,6 +285,8 @@ class BrowserManager:
         self._state_seq = 1  # 状态版本号：只有 URL/标题/日志/网络/轨迹/模式变化才递增，避免每帧重复下发大 JSON
         self._cached_url = ""
         self._cached_title = ""
+        self._cdp_port = 0
+        self._viewport_size = dict(VIEWPORT)
         self._cdp = None
         self._screencast_active = False
         self._screencast_lock = threading.Lock()
@@ -519,7 +521,8 @@ class BrowserManager:
             return ""
 
     def current_viewport(self) -> tuple[int, int]:
-        return int(self._viewport_size.get("width", VIEWPORT["width"])), int(self._viewport_size.get("height", VIEWPORT["height"]))
+        vp = getattr(self, "_viewport_size", None) or VIEWPORT
+        return int(vp.get("width", VIEWPORT["width"])), int(vp.get("height", VIEWPORT["height"]))
 
     def update_cached_viewport(self, w: int, h: int) -> None:
         self._viewport_size = {"width": int(w), "height": int(h)}
