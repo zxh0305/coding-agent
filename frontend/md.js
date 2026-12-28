@@ -61,7 +61,8 @@ async function copyCodeBlock(text) {
 
 // 把 marked 的标准标签回填成本项目既有的 .md-* 类名——.bubble.md 与
 // .docs-view 两套排版 CSS（间距/字号/表格滚动）原样复用，一行都不用改。
-function decorateMarkdown(root) {
+function decorateMarkdown(root, opts) {
+  const skipMermaid = Boolean(opts && opts.skipMermaid);
   root.querySelectorAll("p").forEach((el) => el.classList.add("md-p"));
   root.querySelectorAll("h1,h2,h3,h4,h5,h6").forEach((el) => {
     // h5/h6 归并到 md-h4 的字号层级（旧渲染器同规则），标签本身不变
@@ -83,6 +84,12 @@ function decorateMarkdown(root) {
     // 先取纯代码文本：后面插入的语言角标/复制按钮不能被算进复制内容
     const codeText = code ? code.textContent : pre.textContent;
     const lang = code ? (code.className.match(/language-([\w+#.-]+)/) || [])[1] : null;
+    // ```mermaid 围栏：换成图容器异步渲染成 SVG（流式尾块 skipMermaid 时仍按普通代码块显示，
+    // 定稿全量渲染时才出图，避免每帧重排）。渲染失败会原样退回代码块。
+    if (lang && /^mermaid$/i.test(lang) && !skipMermaid) {
+      mountMermaidBlock(pre, codeText || "");
+      return;
+    }
     if (lang) {  // 语言角标（与旧渲染器的 .md-lang 同样式）
       const tag = document.createElement("span");
       tag.className = "md-lang";
@@ -135,7 +142,7 @@ function renderMarkdown(src, opts) {
     if (html) {
       const tpl = document.createElement("template");
       tpl.innerHTML = sanitizeMarkdownHtml(html);
-      decorateMarkdown(tpl.content);
+      decorateMarkdown(tpl.content, { skipMermaid: skipHighlight });
       if (!skipHighlight && window.hljs) {
         tpl.content.querySelectorAll("pre code").forEach((code) => {
           try { window.hljs.highlightElement(code); } catch { /* 高亮失败不致命 */ }
@@ -276,6 +283,140 @@ function renderStreamingMarkdown(el, text) {
   }
 }
 
+// ---------- Mermaid 图渲染（vendor/mermaid.min.js 懒加载） ----------
+// 用户提报「不支持渲染 mermaid」：```mermaid 围栏此前只当普通代码块显示。
+// 定稿渲染时把 language-mermaid 的 <pre> 换成 .md-mermaid 容器，异步渲染成 SVG：
+//   * mermaid.min.js 约 3.5MB，只在页面真的出现 mermaid 块时才按需加载（首屏零代价）；
+//   * 渲染失败（语法错误 / 脚本加载失败）原样退回代码块并提示，绝不吞掉原文；
+//   * 流式尾块（skipMermaid）仍走普通代码块，定稿全量渲染时才出图。
+let _mermaidLoadPromise = null;
+let _mermaidSeq = 0;
+
+function loadMermaid() {
+  if (typeof window.mermaid?.render === "function") return Promise.resolve(window.mermaid);
+  if (_mermaidLoadPromise) return _mermaidLoadPromise;
+  _mermaidLoadPromise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "vendor/mermaid.min.js";
+    script.async = true;
+    script.onload = () => {
+      const m = window.mermaid;
+      if (typeof m?.render !== "function") {
+        _mermaidLoadPromise = null;
+        reject(new Error("mermaid 未导出全局对象"));
+        return;
+      }
+      try {
+        const isDark = document.documentElement?.getAttribute?.("data-theme") === "dark";
+        const r = m.initialize({
+          startOnLoad: false,
+          securityLevel: "strict",
+          theme: isDark ? "dark" : "default",
+        });
+        if (r && typeof r.then === "function") { r.then(() => resolve(m), reject); return; }
+      } catch { /* 初始化失败留给 render 抛错 */ }
+      resolve(m);
+    };
+    script.onerror = () => {
+      _mermaidLoadPromise = null;
+      script.remove();
+      reject(new Error("mermaid 脚本加载失败"));
+    };
+    document.head.appendChild(script);
+  });
+  return _mermaidLoadPromise;
+}
+
+function makeMdCopyButton(text) {
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "md-copy-btn";
+  copyBtn.textContent = "复制";
+  copyBtn.title = "复制代码";
+  copyBtn.setAttribute("aria-label", "复制代码");
+  copyBtn.addEventListener("click", async (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const ok = await copyCodeBlock(text || "");
+    if (!ok) {
+      if (typeof toast === "function") toast("复制失败：浏览器拒绝了剪贴板访问", "error");
+      return;
+    }
+    copyBtn.textContent = "已复制";
+    copyBtn.classList.add("copied");
+    clearTimeout(copyBtn._mdCopyTimer);
+    copyBtn._mdCopyTimer = setTimeout(() => {
+      copyBtn.textContent = "复制";
+      copyBtn.classList.remove("copied");
+    }, 1500);
+  });
+  return copyBtn;
+}
+
+function mountMermaidBlock(pre, src) {
+  const container = document.createElement("div");
+  container.className = "md-mermaid";
+  const bar = document.createElement("div");
+  bar.className = "md-mermaid-bar";
+  const tag = document.createElement("span");
+  tag.className = "md-lang";
+  tag.textContent = "mermaid";
+  bar.append(tag, makeMdCopyButton(src));
+  const body = document.createElement("div");
+  body.className = "md-mermaid-body";
+  body.textContent = "mermaid 渲染中…";
+  container.append(bar, body);
+  pre.replaceWith(container);
+  renderMermaidInto(container, src);
+}
+
+async function renderMermaidInto(container, src) {
+  const body = container.querySelector(".md-mermaid-body");
+  const id = "md-mermaid-" + (++_mermaidSeq);
+  try {
+    const mermaid = await loadMermaid();
+    // parse 先行校验：语法错误时不留下 mermaid 注入到 body 的错误 SVG
+    if (typeof mermaid.parse === "function") {
+      const parsed = await mermaid.parse(src, { suppressErrors: true });
+      if (parsed === false) throw new Error("语法错误");
+    }
+    const out = await mermaid.render(id, src);
+    const svg = out && out.svg ? out.svg : String(out || "");
+    if (!svg) throw new Error("未产出图形");
+    body.innerHTML = svg;  // securityLevel=strict 下 mermaid 自身已对标签消毒
+    if (out && typeof out.bindFunctions === "function") out.bindFunctions(body);
+    container.classList.add("md-mermaid-ready");
+  } catch (err) {
+    // 失败时 mermaid 可能在 body 上残留错误节点（#md-mermaid-N / #dmd-mermaid-N），清掉
+    for (const strayId of [id, "d" + id]) {
+      const stray = document.getElementById(strayId);
+      if (stray && stray.parentNode === document.body) stray.remove();
+    }
+    mermaidFallback(container, src, err && err.message ? err.message : "渲染失败");
+  }
+}
+
+function mermaidFallback(container, src, reason) {
+  const wrap = document.createElement("div");
+  wrap.className = "md-mermaid md-mermaid-failed";
+  const hint = document.createElement("div");
+  hint.className = "md-mermaid-err";
+  hint.textContent = "mermaid 渲染失败（" + reason + "），以下为原始源码";
+  const pre = document.createElement("pre");
+  pre.className = "md-pre md-pre-copy";
+  const tag = document.createElement("span");
+  tag.className = "md-lang";
+  tag.textContent = "mermaid";
+  pre.append(tag, makeMdCopyButton(src));
+  const code = document.createElement("code");
+  code.className = "language-mermaid";
+  code.textContent = src;
+  pre.appendChild(code);
+  wrap.append(hint, pre);
+  container.replaceWith(wrap);
+}
+
 if (typeof globalThis !== "undefined") {
   globalThis.__mdStreaming = { splitStreamingBlocks, closeIncompleteMarkdown };
+  globalThis.__mdMermaid = { loadMermaid, renderMermaidInto, mountMermaidBlock };
 }
