@@ -37,6 +37,28 @@ function sanitizeMarkdownHtml(html) {
   });
 }
 
+// 代码块一键复制：优先异步剪贴板 API；非 https 环境（局域网手机访问 http://ip:端口）
+// 没有 navigator.clipboard，退回 execCommand——两条路都失败才算失败（与 bubble_actions.js 同策略）。
+async function copyCodeBlock(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
 // 把 marked 的标准标签回填成本项目既有的 .md-* 类名——.bubble.md 与
 // .docs-view 两套排版 CSS（间距/字号/表格滚动）原样复用，一行都不用改。
 function decorateMarkdown(root) {
@@ -58,6 +80,8 @@ function decorateMarkdown(root) {
   root.querySelectorAll("pre").forEach((pre) => {
     pre.classList.add("md-pre");
     const code = pre.querySelector("code");
+    // 先取纯代码文本：后面插入的语言角标/复制按钮不能被算进复制内容
+    const codeText = code ? code.textContent : pre.textContent;
     const lang = code ? (code.className.match(/language-([\w+#.-]+)/) || [])[1] : null;
     if (lang) {  // 语言角标（与旧渲染器的 .md-lang 同样式）
       const tag = document.createElement("span");
@@ -65,6 +89,31 @@ function decorateMarkdown(root) {
       tag.textContent = lang;
       pre.insertBefore(tag, pre.firstChild);
     }
+    // 一键复制按钮：用 DOM API 创建（不走 innerHTML，天然免消毒，安全闸不受影响）
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "md-copy-btn";
+    copyBtn.textContent = "复制";
+    copyBtn.title = "复制代码";
+    copyBtn.setAttribute("aria-label", "复制代码");
+    copyBtn.addEventListener("click", async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const ok = await copyCodeBlock(codeText || "");
+      if (!ok) {
+        if (typeof toast === "function") toast("复制失败：浏览器拒绝了剪贴板访问", "error");
+        return;
+      }
+      copyBtn.textContent = "已复制";
+      copyBtn.classList.add("copied");
+      clearTimeout(copyBtn._mdCopyTimer);
+      copyBtn._mdCopyTimer = setTimeout(() => {
+        copyBtn.textContent = "复制";
+        copyBtn.classList.remove("copied");
+      }, 1500);
+    });
+    pre.insertBefore(copyBtn, pre.firstChild);
+    if (lang) pre.classList.add("md-pre-copy");
   });
   root.querySelectorAll("a").forEach((a) => {
     a.target = "_blank";

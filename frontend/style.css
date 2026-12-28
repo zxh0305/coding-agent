@@ -475,6 +475,20 @@ body.side-resizing .sidebar { transition: none; }
   user-select: none;
 }
 
+/* 代码块一键复制按钮（md.js decorateMarkdown 注入）：右上角常驻淡显，悬停提亮；
+   与语言角标并排（有角标时角标左移，避免重叠）。深底配色跟 --code-dark 走 */
+.md-pre { position: relative; }
+.md-pre .md-copy-btn {
+  position: absolute; top: 6px; right: 10px; z-index: 1;
+  padding: 1px 7px; border-radius: 5px; border: 1px solid rgba(255,255,255,.18);
+  background: rgba(255,255,255,.08); color: #c9d1d9;
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 10px; line-height: 1.6;
+  cursor: pointer; opacity: .72; user-select: none;
+}
+.md-pre .md-copy-btn:hover { opacity: 1; background: rgba(255,255,255,.16); }
+.md-pre .md-copy-btn.copied { opacity: 1; color: #7ee787; border-color: rgba(126,231,135,.5); }
+.md-pre.md-pre-copy .md-lang { right: 54px; }
+
 /* 表格：气泡宽度只有 76%，模型输出的表格列又常含长句。这里用 fixed 布局 +
    按比例分配列宽 + 单元格内换行，让长内容在格内折行，而不是把表格撑出气泡。
    外层用 .md-table-wrap 提供横向滚动兜底（列多时不挤压列宽）。 */

@@ -27,6 +27,16 @@ test("splitStreamingBlocks: 按顶层空行分块且不在围栏代码块内部�
   assert.equal(tail, "正在流式输出的最后一段");
 });
 
+test("decorateMarkdown: 代码块注入一键复制按钮（复制内容不含角标/按钮文本，且有剪贴板兜底）", () => {
+  // decorateMarkdown 依赖 DOM，这里做源码级约束：按钮注入、纯代码文本取样、execCommand 兜底都在
+  assert.match(mdCode, /className = "md-copy-btn"/);
+  assert.match(mdCode, /const codeText = code \? code\.textContent : pre\.textContent;/);
+  assert.match(mdCode, /navigator\.clipboard\.writeText\(text\)/);
+  assert.match(mdCode, /document\.execCommand\("copy"\)/);
+  // 按钮必须在消毒之后由 DOM API 创建，不能被塞回 innerHTML
+  assert.ok(mdCode.indexOf('className = "md-copy-btn"') > mdCode.indexOf("sanitizeMarkdownHtml(html)"));
+});
+
 test("closeIncompleteMarkdown: 自动闭合未结束的围栏代码块、行内代码与加粗，且绝不截断中文", () => {
   const sample = "你大概是问「还差什么」。按方案对照，剩余事项如下：\n\n**代码层面还没做的";
   const closed = closeIncompleteMarkdown(sample);

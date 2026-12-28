@@ -54,6 +54,7 @@ const checks = {
   blockquote: !!out.querySelector("blockquote.md-quote"),
   table_wrapped: !!out.querySelector(".md-table-wrap .md-table"),
   code_lang_tag: !!out.querySelector(".md-pre .md-lang"),
+  code_copy_btn: !!out.querySelector(".md-pre .md-copy-btn"),
   hljs_applied: !!out.querySelector("pre code .hljs-keyword, pre code .hljs-built_in"),
   script_stripped: !out.querySelector("script"),
   onerror_stripped: !out.querySelector("img[onerror]") && !window.__pwned,

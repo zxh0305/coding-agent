@@ -575,6 +575,11 @@ html[data-theme="dark"] .task.active {
 }
 .bubble.md .md-pre code { background: none; padding: 0; font-size: var(--fs-13); line-height: 1.65; color: var(--code-fg); }
 .bubble.md .md-lang { top: 8px; right: 12px; font-size: var(--fs-11); color: var(--code-muted); }
+/* 代码块一键复制按钮（md.js 注入）：位置与角标对齐，角标让位到按钮左侧 */
+.bubble.md .md-pre .md-copy-btn { top: 8px; right: 12px; font-size: var(--fs-11); color: var(--code-fg); }
+.bubble.md .md-pre.md-pre-copy .md-lang { right: 56px; }
+.docs-view .md-pre .md-copy-btn { top: 8px; right: 12px; }
+.docs-view .md-pre.md-pre-copy .md-lang { right: 56px; }
 .bubble.md .md-table-wrap { margin: 0 0 10px; border: 1px solid var(--line); border-radius: var(--r-lg); background: transparent; overflow-x: auto; max-width: 100%; }
 .bubble.md .md-table { font-size: var(--fs-13); table-layout: auto; }
 .bubble.md .md-table th, .bubble.md .md-table td {
