@@ -36,6 +36,7 @@ TOOL_SPECS: dict[str, ToolSpec] = {
     "todo_write": ToolSpec("todo_write", True, False, True, "none", "read"),
     "create_doc": ToolSpec("create_doc", False, False, False, "session", "read"),
     "read_tool_result": ToolSpec("read_tool_result", True, False, True, "session", "allow"),
+    "read_skill": ToolSpec("read_skill", True, False, True, "session", "allow"),
     "list_attachments": ToolSpec("list_attachments", True, False, True, "session", "allow"),
     "read_attachment": ToolSpec("read_attachment", True, False, True, "session", "allow"),
     "extract_attachment": ToolSpec("extract_attachment", False, False, False, "workspace", "allow"),

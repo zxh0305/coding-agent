@@ -208,7 +208,7 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
             _READONLY_TOOLS = {
                 "read_file", "list_dir", "grep", "glob", "find_files",
                 "list_attachments", "read_attachment", "analyze_image",
-                "read_tool_result", "todo_write", "spawn_subagent",
+                "read_tool_result", "read_skill", "todo_write", "spawn_subagent",
                 "database_connections", "database_schema", "database_query",
                 "web_fetch", "web_search", "read_memory", "list_memory",
             }

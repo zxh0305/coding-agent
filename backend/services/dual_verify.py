@@ -20,6 +20,16 @@ from services import cli_engines
 
 log = logging.getLogger("dual_verify")
 
+# 双路交叉会诊中路径 A（内置子代理）的只读平权工具集：
+# 相比普通 SUBAGENT_TOOLSET，额外开放只读数据库查询与只读浏览器访问，
+# 使其与挂载了本地 MCP 的外部 CLI 在查库和外网页面调研上具备对等取证能力。
+DUAL_RECON_TOOLSET = (
+    "read_file", "list_dir", "grep",
+    "list_attachments", "read_attachment",
+    "database_connections", "database_schema", "database_query",
+    "browser_open", "browser_snapshot", "browser_wait",
+)
+
 
 def _collect_cli_text(engine_id: str, sid: str, agent, prompt: str,
                       provider_id: str | None = None, model: str | None = None) -> tuple[bool, str]:
@@ -35,20 +45,33 @@ def _collect_cli_text(engine_id: str, sid: str, agent, prompt: str,
         elif kind == "error":
             err = str(payload.get("message") or "外部 CLI 执行失败")
     text = "".join(parts).strip()
-    if err and not text:
+    if err:
         return False, err
-    return True, text or "（外部 CLI 未返回内容）"
+    if not text:
+        return False, "外部 CLI 未返回有效内容"
+    return True, text
 
 
 def _run_builtin_recon(agent, prompt: str) -> tuple[bool, str]:
     try:
         runner = getattr(agent.ctx, "subagent_runner", None)
         if callable(runner):
-            raw = runner([prompt])
+            try:
+                raw = runner([prompt], allowed_tools=DUAL_RECON_TOOLSET)
+            except TypeError:
+                raw = runner([prompt])
             try:
                 parsed = json.loads(raw)
-                if isinstance(parsed, dict) and parsed.get("result"):
-                    return True, str(parsed["result"])
+                if isinstance(parsed, dict):
+                    if isinstance(parsed.get("results"), list) and parsed["results"]:
+                        first = parsed["results"][0]
+                        if isinstance(first, dict):
+                            if first.get("ok") and first.get("report"):
+                                return True, str(first["report"])
+                            if not first.get("ok") and first.get("error"):
+                                return False, str(first["error"])
+                    if parsed.get("result"):
+                        return True, str(parsed["result"])
             except Exception:
                 pass
             return True, str(raw or "")
@@ -160,21 +183,25 @@ def run_dual_turn(
         })
 
     # ---------- 阶段 3：主 Agent 实证裁决并交付唯一结论 ----------
-    arbiter_prompt = (
-        f"你现在是主窗口的「验收与裁决主 Agent」。用户的原始需求如下：\n"
-        f"---\n{plain}\n---\n\n"
-        f"系统已并行派出两条独立路径完成初步调查，并完成 1 轮互审，材料如下：\n\n"
-        f"【路径 A（内置 Agent）独立结论】\n{res_a[:5000]}\n\n"
-        f"【路径 B（{eng_name}）独立结论】\n{res_b[:5000]}\n\n"
-        f"【A 对 B 的互审质疑】\n{critique_a_on_b[:2000] or '（无）'}\n\n"
-        f"【B 对 A 的互审质疑】\n{critique_b_on_a[:2000] or '（无）'}\n\n"
+    status_a = "成功" if ok_a else "失败"
+    status_b = "成功" if ok_b else "失败"
+    arbiter_context = (
+        f"[系统内部双路交叉会诊材料，请结合下一条用户原始提问进行实证验收并输出唯一最终结论]\n\n"
+        f"【路径 A（内置 Agent）独立结论 · {status_a}】\n{res_a[:5000]}\n\n"
+        f"【路径 B（{eng_name}）独立结论 · {status_b}】\n{res_b[:5000]}\n\n"
+        f"【A 对 B 的互审质疑】\n{critique_a_on_b[:2000] or '（未进入互审或无质疑）'}\n\n"
+        f"【B 对 A 的互审质疑】\n{critique_b_on_a[:2000] or '（未进入互审或无质疑）'}\n\n"
         f"请严格按以下要求验收并输出唯一最终结论：\n"
         f"1. 双方达成共识且有明确代码/数据证据的部分，直接整合进结论；\n"
-        f"2. 对互审暴露的**分歧点或存疑点**，禁止凭文字猜谁对——请直接调用工具（read_file / grep / database_query 等）回源码或数据库实证拍板；\n"
+        f"2. 对互审暴露的分歧点、存疑点，或某一路失败缺失的取证，禁止凭文字猜测——请直接调用工具回源码、数据库或网页实证拍板；\n"
         f"3. 如果用户要求的是代码修改，确认方案无误后由你统一落地修改并验证；\n"
-        f"4. 最终只输出**一份清晰、完整的定稿结论**，并在末尾用简短的「双路交叉求证摘要」表列出：共识项、暴露并修正的分歧点及实证依据。"
+        f"4. 最终只输出一份清晰、完整的定稿结论，并在末尾用简短的「双路交叉求证摘要」表列出：共识项、暴露并修正的分歧点及实证依据。"
     )
 
-    arbiter_msg = dict(user_message)
-    arbiter_msg["content"] = arbiter_prompt
-    yield from agent.run(arbiter_prompt, arbiter_msg)
+    # 通过 _synthetic 注入裁决材料：发给模型完整可见，但不落库、不污染用户原始气泡
+    agent.history.append({
+        "role": "user",
+        "_synthetic": True,
+        "content": arbiter_context,
+    })
+    yield from agent.run(plain, user_message)

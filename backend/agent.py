@@ -376,6 +376,7 @@ class Agent:
         # 每一轮的整段历史缓存全部失效、按全价重算。快照保住前缀；跨回合的
         # 新鲜度不受影响——下一回合开始时重新快照，刚写的记忆那时自然可见。
         self._memory_snapshot: str | None = None
+        self._skill_index_snapshot: str | None = None
         # 当前时间块（_system_content 首次调用时生成并缓存，见其 docstring）。
         # 会话开始时刻的一次性快照：逐轮现取会改坏 system 前缀的 KV 缓存。
         self._time_block: str | None = None
@@ -545,8 +546,30 @@ class Agent:
                 evo_l1 = "\n\n" + _l1
         except Exception:
             evo_l1 = ""
+        skill_idx = (self._skill_index_snapshot if self._skill_index_snapshot is not None
+                     else self._skill_index_block())
         return (self.system_prompt + project["content"] + environment + block + self._time_block
-                + getattr(self, "_skill_context", "") + evo_l1)
+                + skill_idx + getattr(self, "_skill_context", "") + evo_l1)
+
+    def _skill_index_block(self) -> str:
+        """构建轻量级可用技能索引块（仅在会话具备 user_id/session_id 且非受限子代理时注入）。"""
+        if self.allowed_tools is not None and "read_skill" not in self.allowed_tools:
+            return ""
+        uid = getattr(self.ctx, "user_id", None)
+        if not uid and self.ctx.session_id:
+            try:
+                import db
+                uid = db.session_owner(self.ctx.session_id)
+            except Exception:
+                uid = None
+        if not uid:
+            return ""
+        try:
+            import skills
+            project = str(self.ctx.workspace) if self.ctx.workspace else None
+            return skills.catalog_index_block(uid, project)
+        except Exception:
+            return ""
 
     def _visible_history(self) -> list[dict]:
         """模型视图的"该看哪些消息"——压缩的唯一生效点（纯函数，测试覆盖）。
@@ -854,6 +877,7 @@ class Agent:
         #    都少带几万字符——长任务下稳赚。回合内不再重复清理：边界每轮前移
         #    会把"上一轮还是原文"的消息改成占位符，前缀逐轮失效，得不偿失。
         self._memory_snapshot = self._memory_blocks()
+        self._skill_index_snapshot = self._skill_index_block()
         if not resume:
             self._clear_old_tool_results()
         # 提取本轮附带的图片（OpenAI content 数组里的 image_url 部分），挂进工具上下文。
@@ -1752,7 +1776,7 @@ class Agent:
         self.ctx.cancel_event = cancel_event  # 同上：工具层的取消通道与回合同源
         yield from self._run(user_input)
 
-    def _spawn_subagent(self, tasks: list[str]) -> str:
+    def _spawn_subagent(self, tasks: list[str], *, allowed_tools=None) -> str:
         """构造并同步驱动只读侦察子代理（tasks 数组），返回结论信封 JSON
         （spawn_subagent 的运行器，装配在 ctx.subagent_runner）。
 
@@ -1780,13 +1804,13 @@ class Agent:
         if self.cancel_event is not None and self.cancel_event.is_set():
             return error_result("父回合已停止，子代理未派出")
         if len(tasks) == 1:
-            results = [self._run_one_subagent(tasks[0], 0)]
+            results = [self._run_one_subagent(tasks[0], 0, allowed_tools=allowed_tools)]
         else:
             with ThreadPoolExecutor(
                     max_workers=min(len(tasks), SUBAGENT_MAX_PARALLEL)) as pool:
                 # futures 顺序 = 提交顺序 = 回填顺序：结果与任务的配对由下标
                 # 保证，与哪个先跑完无关（与工具并行组同一条回填不变式）
-                futures = [pool.submit(self._run_one_subagent, t, i)
+                futures = [pool.submit(self._run_one_subagent, t, i, allowed_tools=allowed_tools)
                            for i, t in enumerate(tasks)]
                 results = []
                 for task, f in zip(tasks, futures):
@@ -1799,7 +1823,7 @@ class Agent:
                                         "hint": "可缩小任务范围重试，或主代理自行侦察"})
         return json.dumps({"ok": True, "results": results}, ensure_ascii=False)
 
-    def _run_one_subagent(self, task: str, index: int = 0) -> dict:
+    def _run_one_subagent(self, task: str, index: int = 0, *, allowed_tools=None) -> dict:
         """跑一个子代理，返回结果条目。本方法【不抛异常】：单个子代理的任何
         失败都折叠成自己的 error 条目，绝不连坐同批其它任务（并行时它跑在线程
         池工作线程上，与工具并行组的"单工具异常不连坐"同一纪律）。
@@ -1808,7 +1832,7 @@ class Agent:
         index 只是展示序）。sub_id 在此生成并贯穿事件与 trace 条目。"""
         sub_id = uuid.uuid4().hex[:12]
         try:
-            return self._run_one_subagent_inner(task, sub_id, index)
+            return self._run_one_subagent_inner(task, sub_id, index, allowed_tools=allowed_tools)
         except Exception as e:
             log.warning("子代理执行失败（task=%.40s）：%s", task, e)
             return {"task": task, "ok": False, "error": f"子代理执行失败: {e}",
@@ -1837,7 +1861,7 @@ class Agent:
         except Exception:
             log.exception("子代理事件外发失败（忽略）")
 
-    def _run_one_subagent_inner(self, task: str, sub_id: str, index: int) -> dict:
+    def _run_one_subagent_inner(self, task: str, sub_id: str, index: int, *, allowed_tools=None) -> dict:
         child = Agent(llm=self.llm,
                       system_prompt=SUBAGENT_SYSTEM_PROMPT,
                       max_rounds=SUBAGENT_MAX_ROUNDS,
@@ -1847,10 +1871,14 @@ class Agent:
                       context_window=self.context_window,
                       permission_gate=PermissionGate(
                           self.ctx.workspace, ask_timeout=0.0,
-                          user_rules_loader=self.permissions.user_rules_loader),
+                          user_rules_loader=self.permissions.user_rules_loader,
+                          mode_loader=(getattr(self.permissions, "_mode_loader", None) if allowed_tools is not None else None),
+                          mode=(getattr(self.permissions, "_mode", "confirm") if allowed_tools is not None else "confirm"),
+                      ),
                       session_id=self.ctx.session_id,  # read_attachment 据此定位上传附件
                       model_tag=self.model_tag,
-                      allowed_tools=SUBAGENT_TOOLSET)
+                      allowed_tools=allowed_tools if allowed_tools is not None else SUBAGENT_TOOLSET)
+        child.ctx.user_id = getattr(self.ctx, "user_id", None)
         # 子代理不继承 result_sink：它的结果超长时走 60k 截断兜底——子代理
         # 没有 read_tool_result 工具（不在 SUBAGENT_TOOLSET），给了引用也无法
         # 读回，徒增一段"指着够不到"的提示。

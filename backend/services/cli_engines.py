@@ -292,6 +292,8 @@ def _build_command(engine_id: str, binary_path: str, prompt: str, model: str,
             binary_path, "-p", prompt,
             "--output-format", "stream-json",
             "--verbose",
+            "--effort", "high",
+            "--permission-prompts", "none",
             "--mcp-config", mcp_path,
         ]
         if model:
@@ -356,6 +358,7 @@ def run_cli_turn(
     t0 = time.monotonic()
     answer_mid = uuid.uuid4().hex
     full_text_parts: list[str] = []
+    stream_errors: list[str] = []
     captured_cli_sid = ""
     usage_stats: dict = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
     proc = None
@@ -414,6 +417,7 @@ def run_cli_turn(
 
             if etype == "assistant":
                 msg = evt.get("message") or {}
+                evt_err = evt.get("error")
                 for blk in msg.get("content") or []:
                     if not isinstance(blk, dict):
                         continue
@@ -427,8 +431,11 @@ def run_cli_turn(
                         yield ("tool_call", {"id": tid, "name": tname, "arguments": targs})
                     elif btype == "text" and blk.get("text"):
                         txt = str(blk["text"])
-                        full_text_parts.append(txt)
-                        yield ("answer_delta", {"mid": answer_mid, "text": txt})
+                        if evt_err or txt.lstrip().startswith("API Error:"):
+                            stream_errors.append(txt.strip())
+                        else:
+                            full_text_parts.append(txt)
+                            yield ("answer_delta", {"mid": answer_mid, "text": txt})
                 u = msg.get("usage") or {}
                 if u:
                     usage_stats["prompt_tokens"] += int(u.get("input_tokens") or 0)
@@ -451,9 +458,15 @@ def run_cli_turn(
                 if evt.get("session_id"):
                     captured_cli_sid = str(evt["session_id"])
                 res_txt = evt.get("result")
-                if isinstance(res_txt, str) and res_txt.strip() and not full_text_parts:
-                    full_text_parts.append(res_txt)
-                    yield ("answer_delta", {"mid": answer_mid, "text": res_txt})
+                if evt.get("is_error"):
+                    err_detail = str(res_txt or evt.get("error") or "外部 CLI 返回错误").strip()
+                    stream_errors.append(err_detail)
+                elif isinstance(res_txt, str) and res_txt.strip() and not full_text_parts:
+                    if res_txt.lstrip().startswith("API Error:"):
+                        stream_errors.append(res_txt.strip())
+                    else:
+                        full_text_parts.append(res_txt)
+                        yield ("answer_delta", {"mid": answer_mid, "text": res_txt})
                 u = evt.get("usage") or {}
                 if u and not usage_stats["prompt_tokens"]:
                     usage_stats["prompt_tokens"] = int(u.get("input_tokens") or 0)
@@ -492,8 +505,9 @@ def run_cli_turn(
             db.set_setting(resume_key, captured_cli_sid)
 
         final_text = "".join(full_text_parts).strip()
-        if rc != 0 and not final_text:
-            err_msg = f"{eng['name']} 执行失败 (exit {rc})：{(stderr_txt or '无详细错误输出')[-500:]}"
+        if (stream_errors or rc != 0) and not final_text:
+            err_body = (stream_errors[-1] if stream_errors else "") or stderr_txt or "无详细错误输出"
+            err_msg = f"{eng['name']} 执行失败 (exit {rc})：{err_body[-500:]}"
             yield ("error", {"message": err_msg, "retryable": True})
             return
 

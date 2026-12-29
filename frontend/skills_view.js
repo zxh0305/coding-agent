@@ -181,7 +181,9 @@
     else if (!choose(skill)) return;
     if (completion) {
       const {start, end} = completion;
-      inputEl.setRangeText('', start, end, 'end'); inputEl.dispatchEvent(new Event('input', {bubbles:true}));
+      inputEl.setRangeText('', start, end, 'end');
+      if (!inputEl.value.trim()) inputEl.value = '';
+      inputEl.dispatchEvent(new Event('input', {bubbles:true}));
       closePicker(); inputEl.focus();
     }
   }
@@ -208,7 +210,8 @@
     if (detailId) { renderDetail(); return; }
     const query = el('sp-search').value.trim().toLowerCase();
     const items = catalog.filter(s => `${s.name} ${s.description} ${s.id}`.toLowerCase().includes(query));
-    const sorted = [...items].sort((a,b) => Number(b.source === "project") - Number(a.source === "project") || Number(favorites.includes(b.id)) - Number(favorites.includes(a.id)));
+    const sourceRank = s => s.source === 'project' ? 0 : s.source === 'personal' ? 1 : 2;
+    const sorted = [...items].sort((a,b) => sourceRank(a) - sourceRank(b) || Number(favorites.includes(b.id)) - Number(favorites.includes(a.id)));
     if (!sorted.length) {
       const empty = document.createElement('p'); empty.className = 'sk-muted';
       empty.textContent = catalog.length ? '没有匹配的技能。可以创建一个新技能。' : '还没有技能，点击下方“新建技能”开始。'; list.append(empty);
@@ -222,7 +225,8 @@
       if (s.source !== group) {
         group = s.source;
         const label = document.createElement('small');
-        label.className = 'sk-muted'; label.textContent = group === 'project' ? '当前项目' : '个人通用';
+        label.className = 'sk-muted';
+        label.textContent = group === 'project' ? '当前项目' : group === 'global' ? '本机全局（内置 Agent 自动可用）' : '个人通用';
         list.append(label);
       }
       const row = document.createElement('div'); row.className = 'sp-row';
@@ -358,12 +362,15 @@
     editing = !isNew && skill && catalog.some(s => s.id === skill.id) ? skill.id : null;
     el('sk-empty').hidden = true; el('sk-form').hidden = false;
     editVersion = editing ? skill.version : '';
-    el('sk-source').value = editing ? skill.source : (projectPath() ? 'project' : 'personal');
-    el('sk-source').disabled = !!editing || !projectPath();
-    el('sk-id').value = isNew ? '' : skill?.slug || skill?.id || ''; el('sk-id').readOnly = !!editing;
+    const isGlobal = skill?.source === 'global';
+    el('sk-source').value = isGlobal ? 'personal' : (editing ? skill.source : (projectPath() ? 'project' : 'personal'));
+    el('sk-source').disabled = !!editing || !projectPath() || isGlobal;
+    el('sk-id').value = isNew ? '' : skill?.slug || skill?.id || ''; el('sk-id').readOnly = !!editing || isGlobal;
     el('sk-name').value = skill?.name || ''; el('sk-desc').value = skill?.description || ''; el('sk-body').value = skill?.body || '';
-    el('sk-advanced').open = false; el('sk-delete').hidden = !editing; el('sk-select').disabled = false;
-    dirty = !!skill && !editing; status(skill?.editable === false ? '此技能有扩展元数据，请在项目原文件中编辑。' : ''); renderList();
+    el('sk-advanced').open = false; el('sk-delete').hidden = !editing || isGlobal; el('sk-select').disabled = isGlobal;
+    dirty = !!skill && !editing;
+    status(isGlobal ? `本机全局技能（只读，来源：${skill?.origin || 'global'}），内置 Agent 已自动发现，可直接使用或在原目录编辑。`
+      : (skill?.editable === false ? '此技能有扩展元数据，请在项目原文件中编辑。' : '')); renderList();
   }
   function renderList() {
     const list = el('sk-list'); list.replaceChildren(); const query = el('sk-search').value.toLowerCase();
@@ -372,7 +379,9 @@
     for (const s of items) {
       const row = document.createElement('div'); row.className = 'sk-manage-row' + (editing === s.id ? ' active' : '');
       const item = button('', () => { if (canLeave()) withBody(s, edit); }); item.className = 'sk-row' + (editing === s.id ? ' active' : '');
-      const name = document.createElement('strong'), desc = document.createElement('span'); name.textContent = s.name; desc.textContent = (s.source === 'project' ? '当前项目' : '个人通用') + (s.description ? ' · ' + s.description : '');
+      const name = document.createElement('strong'), desc = document.createElement('span'); name.textContent = s.name;
+      const srcTag = s.source === 'project' ? '当前项目' : s.source === 'global' ? `本机全局${s.origin ? '/' + s.origin : ''}` : '个人通用';
+      desc.textContent = srcTag + (s.description ? ' · ' + s.description : '');
       item.title = s.description || s.name;
       item.append(name, desc); row.append(item, favoriteButton(s)); list.append(row);
     }
@@ -457,9 +466,9 @@
   };
   inputEl.addEventListener('input', e => {
     if (e.isComposing) return;
-    const end = inputEl.selectionStart, before = inputEl.value.slice(0, end), match = before.match(/(?:^|\s)\$([^\s$]*)$/);
+    const end = inputEl.selectionStart, before = inputEl.value.slice(0, end), match = before.match(/(?:^|\s)([$/])([^\s$/]*)$/);
     if (!match) { if (completion) closePicker(); return; }
-    completion = {start:end - match[1].length - 1, end}; openPicker(match[1], true);
+    completion = {start:end - match[2].length - 1, end}; openPicker(match[2], true);
   });
   function navigation(e) {
     if (e.isComposing || e.keyCode === 229 || !picker.matches(':popover-open') || detailId) return;

@@ -54,3 +54,49 @@ def test_mcp_bridge_stdio_handshake_and_tools_list():
     assert "coding_agent_db_connections" in tool_names
     assert "coding_agent_db_schema" in tool_names
     assert "coding_agent_db_query" in tool_names
+
+
+def test_claude_command_sets_safe_effort_and_non_interactive_permissions():
+    cmd = cli_engines._build_command("claude", "/usr/local/bin/claude", "hello", "deepseek-v4.1-flash", "/tmp/mcp.json", readonly=True)
+    assert "--effort" in cmd
+    assert cmd[cmd.index("--effort") + 1] == "high"
+    assert "--permission-prompts" in cmd
+    assert cmd[cmd.index("--permission-prompts") + 1] == "none"
+    assert "--permission-mode" in cmd
+    assert cmd[cmd.index("--permission-mode") + 1] == "plan"
+
+
+def test_claude_stream_json_api_error_yields_error_not_success(monkeypatch, tmp_path):
+    """回归：Claude 返回 is_error/API Error: 400 时必须判为 error，不能误判成功触发无效互审。"""
+    fake_cli = tmp_path / "fake_claude.py"
+    fake_cli.write_text(
+        "import json, sys\n"
+        "print(json.dumps({'type': 'assistant', 'error': 'invalid_request', 'message': {'content': [{'type': 'text', 'text': 'API Error: 400 bad effort'}]}}))\n"
+        "print(json.dumps({'type': 'result', 'is_error': True, 'result': 'API Error: 400 bad effort'}))\n",
+        encoding="utf-8",
+    )
+
+    class _DummyCtx:
+        workspace = str(tmp_path)
+
+    class _DummyAgent:
+        ctx = _DummyCtx()
+        cancel_event = None
+        history = []
+
+    monkeypatch.setattr(cli_engines, "get_engine", lambda eid: {
+        "id": "claude", "name": "Claude Code", "installed": True,
+        "path": sys.executable, "version": "test", "api_format": "anthropic", "supports_resume": False,
+    })
+    monkeypatch.setattr(cli_engines, "resolve_engine_provider", lambda *a, **k: (None, "deepseek-v4.1-flash"))
+    monkeypatch.setattr(cli_engines, "_build_command", lambda *a, **k: [sys.executable, str(fake_cli)])
+    monkeypatch.setattr(cli_engines.db, "session_owner", lambda sid: 1)
+
+    events = list(cli_engines.run_cli_turn(
+        "claude", "sid-err-test", _DummyAgent(), "test", {"role": "user", "content": "test"},
+        readonly=True, append_history=False, use_resume=False,
+    ))
+    kinds = [k for k, _ in events]
+    assert "error" in kinds
+    assert "done" not in kinds
+    assert "answer_delta" not in kinds

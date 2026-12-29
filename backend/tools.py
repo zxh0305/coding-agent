@@ -439,6 +439,68 @@ TOOL_SCHEMAS.append({
 })
 TOOL_REGISTRY["analyze_image"] = analyze_image
 
+def read_skill(id: str, ctx: ToolContext | None = None) -> str:
+    """按技能 ID 或名称读取完整 SKILL.md 指令（支持项目、个人与本机全局技能）。"""
+    import db
+    import skills
+
+    ident = str(id or "").strip()
+    if not ident:
+        return error_result("请提供要读取的技能 id（如 global:agent-reach）")
+    uid = getattr(ctx, "user_id", None) if ctx is not None else None
+    if not uid and ctx is not None and ctx.session_id:
+        try:
+            uid = db.session_owner(ctx.session_id)
+        except Exception:
+            uid = None
+    uid = int(uid or 1)
+    project = str(ctx.workspace) if (ctx is not None and ctx.workspace) else None
+
+    skill = None
+    try:
+        skill = skills.read(uid, ident, project)
+    except (FileNotFoundError, ValueError):
+        # 容错：允许模型直接传短名/slug（如 "agent-reach"）或技能显示名
+        low = ident.lower()
+        for cand in skills.listing(uid, project, summary=True, diagnostics=[]):
+            if (cand.get("id", "").lower() == low
+                    or cand.get("slug", "").lower() == low
+                    or cand.get("name", "").lower() == low):
+                skill = skills.read(uid, cand["id"], project)
+                break
+    if not skill:
+        return error_result(f"未找到技能：{ident}", hint="请从系统提示词的【可用技能库（Skills）】列表中选择准确的 id")
+
+    payload = {
+        "ok": True,
+        "id": skill["id"],
+        "name": skill["name"],
+        "source": skill["source"],
+        "result": skill["body"],
+    }
+    if skill.get("path"):
+        payload["path"] = skill["path"]
+    return json.dumps(payload, ensure_ascii=False)
+
+
+TOOL_SCHEMAS.append({
+    "type": "function",
+    "function": {
+        "name": "read_skill",
+        "description": "读取指定技能的完整 SKILL.md 使用规范（支持项目技能、个人技能以及本机全局 ~/.agents/skills、~/.claude/skills、~/.codex/skills 中的技能）。"
+                       "当任务命中系统提示词【可用技能库（Skills）】中的某个技能时，先调用本工具读取完整指令再按规范执行。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string",
+                       "description": "技能标识，如 'global:agent-reach'、'agent-reach' 或项目/个人技能 id"},
+            },
+            "required": ["id"],
+        },
+    },
+})
+TOOL_REGISTRY["read_skill"] = read_skill
+
 # ---- 文档工具（doc_tools.py）：agent 生成 Markdown 文档 ----
 from doc_tools import DOC_TOOL_REGISTRY, DOC_TOOL_READ_ONLY, DOC_TOOL_SCHEMAS
 
@@ -477,6 +539,7 @@ TOOL_READ_ONLY = {
     "todo_write": True,
     # read_tool_result 只读盘上的结果文件（路径校验在 db.read_tool_result）
     "read_tool_result": True,
+    "read_skill": True,
 }
 TOOL_READ_ONLY.update(CODE_TOOL_READ_ONLY)  # 并入 coding 工具的标记（同样的合并方式）
 TOOL_READ_ONLY.update(DOC_TOOL_READ_ONLY)   # 并入文档工具（create_doc 为非只读，走串行）

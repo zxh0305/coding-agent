@@ -15,6 +15,9 @@ class SkillStorageTest(unittest.TestCase):
         self.patch = patch.object(db, 'DB_PATH', Path(self.tmp.name) / 'db.sqlite')
         self.patch.start()
         self.addCleanup(self.patch.stop)
+        gp = patch.object(skills, 'GLOBAL_SKILL_DIRS', ())
+        gp.start()
+        self.addCleanup(gp.stop)
 
     def save(self, uid=1, body='检查边界条件'):
         return skills.save(uid, dict(id='review', name='代码审查', description='检查代码', body=body))
@@ -72,6 +75,12 @@ class SkillStorageTest(unittest.TestCase):
 
 
 class SkillApiTest(ApiTestBase):
+    def setUp(self):
+        super().setUp()
+        gp = patch.object(skills, 'GLOBAL_SKILL_DIRS', ())
+        gp.start()
+        self.addCleanup(gp.stop)
+
     def test_project_catalog_submission_and_conflicts(self):
         from routes import busref
         from threading import Event
@@ -208,3 +217,74 @@ class SkillApiTest(ApiTestBase):
         self.assertNotIn('SENTINEL_SKILL_INSTRUCTION', a._system_content())
         self.assertNotIn('_skills', str(a._messages_for_model()))
         it.close()
+
+
+class GlobalSkillDiscoveryTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_patch = patch.object(db, 'DB_PATH', Path(self.tmp.name) / 'db.sqlite')
+        self.db_patch.start()
+        self.addCleanup(self.db_patch.stop)
+        self.d_agents = Path(self.tmp.name) / 'agents_skills'
+        self.d_claude = Path(self.tmp.name) / 'claude_skills'
+        self.d_codex = Path(self.tmp.name) / 'codex_skills'
+        for d in (self.d_agents, self.d_claude, self.d_codex):
+            d.mkdir(parents=True)
+        # agents 中放一个多行 description 的技能
+        s1 = self.d_agents / 'agent-reach'
+        s1.mkdir()
+        (s1 / 'SKILL.md').write_text(
+            "---\nname: agent-reach\ndescription: >\n  只读读取各平台内容。\n  支持小红书与B站。\n---\n\n# Agent Reach\nBODY_OK\n",
+            encoding='utf-8',
+        )
+        # claude 中放一个指向 agents 的软链接（应被去重）
+        (self.d_claude / 'agent-reach').symlink_to(s1, target_is_directory=True)
+        # codex 中放一个带下划线的技能与隐藏目录（隐藏目录应跳过）
+        s2 = self.d_codex / 'cell_no_ai'
+        s2.mkdir()
+        (s2 / 'SKILL.md').write_text(
+            "---\nname: cell_no_ai\ndescription: 科研绘图去AI味\n---\n\nCELL_BODY\n",
+            encoding='utf-8',
+        )
+        hidden = self.d_codex / '.system'
+        hidden.mkdir()
+        (hidden / 'SKILL.md').write_text("---\nname: sys\n---\nHIDDEN\n", encoding='utf-8')
+
+        self.gp = patch.object(
+            skills, 'GLOBAL_SKILL_DIRS',
+            (('agents', self.d_agents), ('claude', self.d_claude), ('codex', self.d_codex)),
+        )
+        self.gp.start()
+        self.addCleanup(self.gp.stop)
+
+    def test_global_listing_dedup_multiline_and_readonly(self):
+        items = skills.listing(1, summary=True)
+        ids = [s['id'] for s in items]
+        self.assertEqual(ids, ['global:agent-reach', 'global:cell_no_ai'])
+        ar = items[0]
+        self.assertEqual(ar['source'], 'global')
+        self.assertEqual(ar['origin'], 'agents')
+        self.assertFalse(ar['editable'])
+        self.assertIn('只读读取各平台内容', ar['description'])
+        self.assertIn('支持小红书与B站', ar['description'])
+        with self.assertRaises(ValueError):
+            skills.save(1, {'id': 'global:agent-reach', 'source': 'global', 'body': 'hack'})
+        with self.assertRaises(ValueError):
+            skills.delete(1, 'global:agent-reach')
+
+    def test_catalog_index_and_read_skill_tool(self):
+        import json
+        from tools import ToolContext, read_skill
+        idx = skills.catalog_index_block(1)
+        self.assertIn('global:agent-reach', idx)
+        self.assertIn('global:cell_no_ai', idx)
+        self.assertIn('read_skill', idx)
+        # 按完整 id 与短 slug 都能读到正文
+        ctx = ToolContext(workspace=Path(self.tmp.name))
+        r1 = json.loads(read_skill('global:agent-reach', ctx))
+        self.assertTrue(r1['ok'])
+        self.assertIn('BODY_OK', r1['result'])
+        r2 = json.loads(read_skill('cell_no_ai', ctx))
+        self.assertTrue(r2['ok'])
+        self.assertIn('CELL_BODY', r2['result'])
