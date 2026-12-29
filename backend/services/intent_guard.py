@@ -102,15 +102,24 @@ INTENT_MONITOR_PROMPT = """你在为一个 AI 编程助手做「会话过程意�
 {steps}
 """
 
-INTENT_FINAL_PROMPT = """你在为一个 AI 编程助手做「回合结束结果验收与复盘」。
-请对照【核心目标】、【生效中的硬约束】、【执行过程摘要】和【智能体最终回复摘要】，给出客观精炼的验收结论，严格只输出一个 JSON 对象（不要 Markdown 代码块、不要多余解释）：
+INTENT_FINAL_PROMPT = """你在为一个 AI 编程助手做「会话收官 · 一针见血结论提炼」。
+主对话里往往有一大长串排查过程和代码片段，用户希望在这里 3 秒内直接看到最核心的答案。
+请对照【核心目标】、【生效中的硬约束】、【执行过程摘要】和【智能体最终回复】，严格只输出一个 JSON 对象（不要 Markdown 代码块、不要多余解释）：
 {{
   "verdict": "achieved（已达成）或 partial（部分达成）或 interrupted（异常/中断）",
-  "summary": "用 1~2 句人话概括本回合最终产出了什么结果（16~80 字）",
-  "constraint_states": {{"硬约束1": "done 或 pending 或 violated"}},
-  "highlights": ["关键结论或已完成核验项1（10~44字）", "关键结论2（10~44字）"],
-  "pending_items": ["未完全覆盖的遗留项或下一步建议（若无则为空数组）"]
+  "headline": "一句话定性结论，直接给出最终答案（例如：是否变化、根因是什么、改了什么，16~75 字）",
+  "key_facts": [
+    {{"label": "2~6字标签如：最新地址/根因/变更文件", "value": "最硬核的具体值、结论或数据（6~60字）"}}
+  ],
+  "summary": "1 句补充总结（可选，若 headline 已完整可与 headline 一致，16~80 字）",
+  "constraint_states": {{"硬约束原文1": "done 或 pending 或 violated"}},
+  "highlights": ["其他关键结论（最多2条，每条10~44字）"],
+  "pending_items": ["未完全覆盖的遗留项或下一步建议（最多2条；若无则为空数组）"]
 }}
+
+要求：
+1. key_facts 最多 3 条，必须从最终回复和日志里提取真实具体的事实（IP/配置/文件名/数字/原因），拒绝空话套话；
+2. constraint_states 的 key 请尽量与【生效中的硬约束】逐字一致，已按要求完成的标为 done。
 
 【回合结束状态】
 {outcome}
@@ -127,7 +136,7 @@ INTENT_FINAL_PROMPT = """你在为一个 AI 编程助手做「回合结束结果
 【最近关键日志】
 {steps}
 
-【智能体最终回复摘要】
+【智能体最终回复】
 {final_answer}
 """
 
@@ -323,22 +332,73 @@ def parse_intent_json(raw: str) -> dict[str, Any] | None:
     }
 
 
+def _merge_constraint_states(
+    constraints: list[str],
+    existing: dict[str, str] | None,
+    incoming: dict[str, str] | None,
+    *,
+    verdict: str | None = None,
+) -> dict[str, str]:
+    """合并硬约束状态：支持精确匹配与去空白模糊匹配，收官达成时避免漏标 0/N。"""
+    out = dict(existing or {})
+    inc = incoming or {}
+    norm_inc = {re.sub(r"\s+", "", k): v for k, v in inc.items()}
+    for c in constraints:
+        if c in inc:
+            out[c] = inc[c]
+            continue
+        nc = re.sub(r"\s+", "", c)
+        if nc in norm_inc:
+            out[c] = norm_inc[nc]
+            continue
+        matched = None
+        for k, v in norm_inc.items():
+            if k and nc and (k in nc or nc in k):
+                matched = v
+                break
+        if matched:
+            out[c] = matched
+        elif verdict == "achieved" and out.get(c) != "violated":
+            out[c] = "done"
+        elif c not in out:
+            out[c] = "pending"
+    return out
+
+
 def parse_final_review_json(raw: str) -> dict[str, Any] | None:
-    """解析回合结束收官验收 JSON。"""
+    """解析回合结束「一针见血 · 会话结论」JSON。"""
     data = _extract_json_obj(raw)
     if not data:
         return None
     verdict = str(data.get("verdict") or "achieved").strip().lower()
     if verdict not in ("achieved", "partial", "interrupted"):
         verdict = "achieved"
+    headline = str(data.get("headline") or "").strip()[:140]
+    summary = str(data.get("summary") or headline).strip()[:180]
+    if not headline:
+        headline = summary[:140]
+    raw_facts = data.get("key_facts")
+    key_facts: list[dict[str, str]] = []
+    if isinstance(raw_facts, list):
+        for item in raw_facts:
+            if not isinstance(item, dict):
+                continue
+            lbl = str(item.get("label") or "").strip()[:16]
+            val = str(item.get("value") or "").strip()[:90]
+            if lbl and val:
+                key_facts.append({"label": lbl, "value": val})
+            if len(key_facts) >= 3:
+                break
     highlights = data.get("highlights")
     pending = data.get("pending_items")
     return {
         "verdict": verdict,
-        "summary": str(data.get("summary") or "").strip()[:180],
+        "headline": headline,
+        "key_facts": key_facts,
+        "summary": summary,
         "constraint_states": _clean_constraint_states(data.get("constraint_states")),
-        "highlights": [str(x).strip()[:80] for x in highlights if str(x).strip()][:4] if isinstance(highlights, list) else [],
-        "pending_items": [str(x).strip()[:80] for x in pending if str(x).strip()][:3] if isinstance(pending, list) else [],
+        "highlights": [str(x).strip()[:80] for x in highlights if str(x).strip()][:3] if isinstance(highlights, list) else [],
+        "pending_items": [str(x).strip()[:80] for x in pending if str(x).strip()][:2] if isinstance(pending, list) else [],
     }
 
 
@@ -387,15 +447,109 @@ def notify_steer(sid: str, text: str) -> None:
         tracker.on_steer(text)
 
 
-def trigger_manual_analysis(sid: str) -> dict[str, Any]:
-    """前端点击「立即分析」时手动触发一次旁路大模型分析。"""
+def regenerate_session_summary(
+    sid: str,
+    *,
+    publish_fn: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """对已结束或历史会话主动重新提炼「一针见血 · 会话结论」。"""
+    st = get_saved_intent_status(sid)
+    if not st:
+        return {"ok": False, "triggered": False, "intent_status": None}
+
+    def _worker() -> None:
+        t0 = time.time()
+        try:
+            from services.model_resolve import _resolve_client
+            prov, client, model, _, _ = _resolve_client(sid)
+            chat_fn = getattr(client, "chat", None)
+            if not chat_fn:
+                return
+            msgs = db.load_messages(sid) or []
+            final_answer = ""
+            recent_users: list[str] = []
+            for m in reversed(msgs):
+                if not isinstance(m, dict):
+                    continue
+                role = m.get("role")
+                c = m.get("content")
+                txt = c if isinstance(c, str) else ""
+                if role == "assistant" and not final_answer and txt.strip():
+                    final_answer = txt.strip()
+                elif role == "user" and len(recent_users) < 3 and txt.strip():
+                    recent_users.append(txt.strip()[:260])
+            if not final_answer:
+                return
+            constraints = list(st.get("constraints") or [])
+            prompt = INTENT_FINAL_PROMPT.format(
+                outcome="已完成（用户手动提炼会话结论）",
+                pinned_goal=str(st.get("goal") or (recent_users[0] if recent_users else "（未识别）")),
+                pinned_constraints="、".join(constraints) if constraints else "（无）",
+                total_steps=int(st.get("steps") or 0),
+                prev_summary=str(st.get("progress_summary") or "（无过程摘要）"),
+                steps="（请直接基于最终回复提炼硬核结论）",
+                final_answer=final_answer[:2400],
+            )
+            msg = chat_fn([{"role": "user", "content": prompt}], temperature=0)
+            db.record_client_usage(sid, "intent_guard", msg, str(prov.get("id") or ""), str(model or ""))
+            raw = msg.get("content") if isinstance(msg, dict) else str(msg or "")
+            parsed = parse_final_review_json(raw)
+            if not parsed:
+                return
+            latest = get_saved_intent_status(sid) or dict(st)
+            latest["analysis_count"] = int(latest.get("analysis_count") or 0) + 1
+            latest["last_trigger"] = "提炼"
+            latest["last_analysis_at"] = time.time()
+            latest["last_analysis_duration_s"] = round(max(0.1, time.time() - t0), 1)
+            latest["result_summary"] = {
+                "verdict": parsed["verdict"],
+                "headline": parsed["headline"],
+                "key_facts": parsed["key_facts"],
+                "summary": parsed["summary"],
+                "highlights": parsed["highlights"],
+                "pending_items": parsed["pending_items"],
+            }
+            latest["constraint_states"] = _merge_constraint_states(
+                list(latest.get("constraints") or []),
+                latest.get("constraint_states"),
+                parsed["constraint_states"],
+                verdict=parsed["verdict"],
+            )
+            latest["current_action"] = parsed["headline"] or parsed["summary"] or "已完成结论提炼"
+            tl = list(latest.get("timeline") or [])
+            tl.insert(0, {
+                "at": time.time(),
+                "kind": "提炼",
+                "status": "ok" if parsed["verdict"] == "achieved" else "warn",
+                "text": (parsed["headline"] or parsed["summary"])[:120],
+            })
+            latest["timeline"] = tl[:20]
+            latest["updated_at"] = time.time()
+            save_intent_status(sid, latest)
+            if publish_fn:
+                try:
+                    publish_fn({"type": "intent_status", "session_id": sid, **latest})
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, name=f"intent-sum-{sid[:8]}", daemon=True).start()
+    return {"ok": True, "triggered": True, "intent_status": st}
+
+
+def trigger_manual_analysis(
+    sid: str,
+    *,
+    publish_fn: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """前端点击「立即分析 / 重新提炼」时触发：运行中跑实时监督，已结束则重新提炼会话结论。"""
     with _ACTIVE_TRACKERS_LOCK:
         tracker = _ACTIVE_TRACKERS.get(sid)
     if tracker is not None:
         started = tracker.trigger_manual()
         return {"ok": True, "triggered": started, "intent_status": dict(tracker.state)}
-    st = get_saved_intent_status(sid)
-    return {"ok": True, "triggered": False, "intent_status": st}
+    return regenerate_session_summary(sid, publish_fn=publish_fn)
 
 
 def update_intent_state(
@@ -837,9 +991,11 @@ class IntentGuardTracker:
                     if not self.state.get("user_pinned_constraints") and parsed["constraints"]:
                         self.state["constraints"] = parsed["constraints"]
                     if parsed["constraint_states"]:
-                        cur_states = dict(self.state.get("constraint_states") or {})
-                        cur_states.update(parsed["constraint_states"])
-                        self.state["constraint_states"] = cur_states
+                        self.state["constraint_states"] = _merge_constraint_states(
+                            list(self.state.get("constraints") or []),
+                            self.state.get("constraint_states"),
+                            parsed["constraint_states"],
+                        )
                     if parsed["key_focus"]:
                         self.state["key_focus"] = parsed["key_focus"]
                     if parsed["progress_summary"]:
@@ -895,7 +1051,7 @@ class IntentGuardTracker:
                     total_steps=total_steps,
                     prev_summary=prev_summary or "（无过程摘要）",
                     steps=self._format_steps_for_llm(steps_snap),
-                    final_answer=(final_answer or "").strip()[:800] or "（无文本回答）",
+                    final_answer=(final_answer or "").strip()[:2400] or "（无文本回答）",
                 )
                 msg = self.chat_fn([{"role": "user", "content": prompt}], temperature=0)
                 db.record_client_usage(self.sid, "intent_guard", msg, self.model_tag[0], self.model_tag[1])
@@ -911,18 +1067,22 @@ class IntentGuardTracker:
                     self.state["last_analysis_duration_s"] = dur_s
                     self.state["result_summary"] = {
                         "verdict": parsed["verdict"],
+                        "headline": parsed["headline"],
+                        "key_facts": parsed["key_facts"],
                         "summary": parsed["summary"],
                         "highlights": parsed["highlights"],
                         "pending_items": parsed["pending_items"],
                     }
-                    if parsed["constraint_states"]:
-                        cur_states = dict(self.state.get("constraint_states") or {})
-                        cur_states.update(parsed["constraint_states"])
-                        self.state["constraint_states"] = cur_states
-                    self.state["current_action"] = parsed["summary"] or "本回合已完成验收"
+                    self.state["constraint_states"] = _merge_constraint_states(
+                        list(self.state.get("constraints") or []),
+                        self.state.get("constraint_states"),
+                        parsed["constraint_states"],
+                        verdict=parsed["verdict"],
+                    )
+                    self.state["current_action"] = parsed["headline"] or parsed["summary"] or "本回合已完成验收"
                     self._append_timeline(
                         "收官",
-                        parsed["summary"] or "完成回合结果验收",
+                        parsed["headline"] or parsed["summary"] or "完成回合结果验收",
                         "ok" if parsed["verdict"] == "achieved" else "warn",
                     )
                 self._emit()

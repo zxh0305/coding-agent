@@ -94,9 +94,9 @@ def test_tracker_logs_timer_and_final_review():
             return {
                 "content": '{"goal":"对比测试与生产生文差异","task_type":"排查分析","phase":"任务定调","planned_phases":["查源码","查生产库","汇总差异"],"constraints":["只读分析","查生产库"],"current_action":"准备定位生文源码","key_focus":"确认是否透传参考文章","status":"aligned"}'
             }
-        if "回合结束结果验收" in content:
+        if "一针见血结论提炼" in content:
             return {
-                "content": '{"verdict":"achieved","summary":"已完成源码与生产库对比，定位到网关未透传参考正文。","constraint_states":{"只读分析":"done","查生产库":"done"},"highlights":["生产库抽样50条确认38%缺失正文"],"pending_items":["确认是否发起修复回合"]}'
+                "content": '{"verdict":"achieved","headline":"数据库连接已变更，sit 环境已迁移至新 RDS。","key_facts":[{"label":"最新地址","value":"rm-bp18x.rds.aliyuncs.com:3306/geo_sit"},{"label":"变更来源","value":"Nacos maiya-geo-sit.yaml"}],"summary":"已完成源码与生产库对比，定位到网关未透传参考正文。","constraint_states":{"只读 分析":"done"},"highlights":["生产库抽样50条确认38%缺失正文"],"pending_items":["确认是否发起修复回合"]}'
             }
         return {
             "content": '{"goal":"对比测试与生产生文差异","task_type":"排查分析","phase":"核对生产库日志","constraints":["只读分析","查生产库"],"constraint_states":{"只读分析":"done","查生产库":"doing"},"current_action":"正在查生产库 ai_gen_log","key_focus":"生产库出现超时报错，需重点核对连接","progress_summary":"已完成源码定位，正在查生产库","status":"aligned"}'
@@ -127,6 +127,10 @@ def test_tracker_logs_timer_and_final_review():
     rs = tracker.state.get("result_summary")
     assert rs is not None
     assert rs["verdict"] == "achieved"
+    assert "迁移至新 RDS" in rs["headline"]
+    assert len(rs["key_facts"]) == 2
+    assert rs["key_facts"][0]["label"] == "最新地址"
     assert "网关未透传" in rs["summary"]
+    assert tracker.state["constraint_states"].get("只读分析") == "done"
     assert tracker.state["constraint_states"].get("查生产库") == "done"
     assert tracker.state["analysis_count"] >= 3

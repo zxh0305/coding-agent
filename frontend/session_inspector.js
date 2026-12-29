@@ -23,13 +23,11 @@
 
   var state = {
     open: false,
-    mode: "split", // "split" | "intent" | "evo"
+    mode: "intent", // "intent" | "evo"（彻底独立，不再同屏混杂）
     pinned: false,
     w: DEFAULT_W,
     h: DEFAULT_H,
     pos: null, // { left, top } when pinned & dragged
-    intentCollapsed: false,
-    evoCollapsed: false,
   };
 
   var colWidth = DEFAULT_COL_W; // number or "full"
@@ -66,16 +64,16 @@
         if (saved && typeof saved === "object") {
           state.pinned = Boolean(saved.pinned);
           state.open = state.pinned ? Boolean(saved.open) : false;
-          if (saved.mode === "split" || saved.mode === "intent" || saved.mode === "evo") {
+          if (saved.mode === "intent" || saved.mode === "evo") {
             state.mode = saved.mode;
+          } else {
+            state.mode = "intent";
           }
           if (typeof saved.w === "number" && saved.w >= MIN_W && saved.w <= MAX_W) state.w = Math.round(saved.w);
           if (typeof saved.h === "number" && saved.h >= MIN_H) state.h = Math.round(saved.h);
           if (saved.pos && typeof saved.pos.left === "number" && typeof saved.pos.top === "number") {
             state.pos = { left: Math.round(saved.pos.left), top: Math.round(saved.pos.top) };
           }
-          state.intentCollapsed = Boolean(saved.intentCollapsed);
-          state.evoCollapsed = Boolean(saved.evoCollapsed);
         }
       }
     } catch (_) {}
@@ -327,24 +325,24 @@
     hudEl.className = "si-size-hud mono";
     document.body.appendChild(hudEl);
 
-    // 4. 整合浮窗 2.0（独立挂在 body，与右侧 #side-pane 彻底零冲突）
+    // 4. 独立监控浮窗（意图守卫 / 本会话体检彻底分离，极简单行顶栏，0 套娃）
     popEl = document.createElement("section");
     popEl.id = "session-inspector";
     popEl.className = "si-popover hidden";
-    popEl.setAttribute("aria-label", "会话实时监控浮窗");
+    popEl.setAttribute("aria-label", "会话监控浮窗");
     popEl.innerHTML =
-      '<div class="si-pop-resizer-l" title="向左拖动拉伸浮窗宽度（≥580px 自动双列并排）"></div>' +
+      '<div class="si-pop-resizer-l" title="向左拖动调整浮窗宽度"></div>' +
       '<div class="si-pop-resizer-b" title="向下拖动调整浮窗高度"></div>' +
       '<div class="pop-edge pop-edge-corner-bl" title="拖动左下角调整大小（双击恢复默认）"></div>' +
       '<div class="pop-edge pop-edge-corner-br" title="拖动右下角调整大小（双击恢复默认）"></div>' +
       '<header class="si-head">' +
         '<div class="si-head-l">' +
-          '<div class="si-seg" role="tablist" aria-label="监控视图">' +
-            '<button type="button" class="si-seg-btn" data-mode="split" role="tab">同屏</button>' +
-            '<button type="button" class="si-seg-btn" data-mode="intent" role="tab">意图</button>' +
-            '<button type="button" class="si-seg-btn" data-mode="evo" role="tab">体检</button>' +
-          '</div>' +
-          '<span class="si-layout-hint mono"></span>' +
+          '<span class="si-title-badge">' +
+            '<span class="si-sec-dot is-ok" id="si-head-dot"></span>' +
+            '<span class="si-head-title" id="si-head-title">意图守卫</span>' +
+          '</span>' +
+          '<span class="si-sec-sid mono" id="si-head-sid"></span>' +
+          '<span class="si-sec-badge is-ok" id="si-head-status"></span>' +
         '</div>' +
         '<div class="si-head-r">' +
           '<button type="button" class="si-pin-btn" title="钉住后点空白不自动收起，且可拖动顶栏摆放">' +
@@ -358,31 +356,9 @@
       '</header>' +
       '<div class="si-body">' +
         '<section id="si-section-intent" class="si-section" data-sec="intent">' +
-          '<button type="button" class="si-sec-toggle" data-toggle="intent" aria-expanded="true">' +
-            '<span class="si-sec-toggle-l">' +
-              '<span class="si-sec-dot is-ok" data-sec-dot="intent"></span>' +
-              '<span class="si-sec-name">意图守卫</span>' +
-              '<span class="si-sec-sid mono" data-sec-sid="intent"></span>' +
-            '</span>' +
-            '<span class="si-sec-toggle-r">' +
-              '<span class="si-sec-badge" data-sec-badge="intent">方向一致</span>' +
-              '<svg class="si-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>' +
-            '</span>' +
-          '</button>' +
           '<div class="si-sec-mount" id="si-mount-intent"></div>' +
         '</section>' +
         '<section id="si-section-evo" class="si-section" data-sec="evo">' +
-          '<button type="button" class="si-sec-toggle" data-toggle="evo" aria-expanded="true">' +
-            '<span class="si-sec-toggle-l">' +
-              '<span class="si-sec-dot is-ok" data-sec-dot="evo"></span>' +
-              '<span class="si-sec-name">本会话体检</span>' +
-              '<span class="si-sec-sid mono" data-sec-sid="evo"></span>' +
-            '</span>' +
-            '<span class="si-sec-toggle-r">' +
-              '<span class="si-sec-badge" data-sec-badge="evo">健康</span>' +
-              '<svg class="si-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>' +
-            '</span>' +
-          '</button>' +
           '<div class="si-sec-mount" id="si-mount-evo"></div>' +
         '</section>' +
       '</div>' +
@@ -438,30 +414,7 @@
       showHud(state.pinned ? "已钉住：可拖动顶栏自由摆放" : "已取消钉住：点对话空白自动收起");
     });
 
-    popEl.querySelectorAll(".si-seg-btn").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        var m = btn.getAttribute("data-mode");
-        if (!m) return;
-        state.mode = m;
-        if (m === "intent") state.intentCollapsed = false;
-        if (m === "evo") state.evoCollapsed = false;
-        saveState();
-        render();
-        notifyOpenChange();
-      });
-    });
-
-    popEl.querySelectorAll(".si-sec-toggle").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        var which = btn.getAttribute("data-toggle");
-        if (which === "intent") state.intentCollapsed = !state.intentCollapsed;
-        if (which === "evo") state.evoCollapsed = !state.evoCollapsed;
-        saveState();
-        render();
-      });
-    });
-
-    // 左缘拖拽拉伸宽度（≥580px 自动切左右双列）
+    // 左缘拖拽拉伸宽度
     var resizerL = popEl.querySelector(".si-pop-resizer-l");
     resizerL.addEventListener("pointerdown", function (e) {
       if (e.button !== 0) return;
@@ -479,8 +432,7 @@
         }
         state.w = nextW;
         render();
-        var twoCol = state.mode === "split" && nextW >= TWO_COL_THRESHOLD;
-        showHud("浮窗宽度 " + nextW + "px" + (twoCol ? "（双列并排）" : ""));
+        showHud("浮窗宽度 " + nextW + "px");
       }
       function onUp() {
         resizerL.classList.remove("is-active");
@@ -636,40 +588,21 @@
 
   function toggleFromPill(which) {
     ensureMounted();
-    if (!state.open) {
-      state.open = true;
-      if (which === "intent" && state.mode === "evo") state.mode = "split";
-      if (which === "evo" && state.mode === "intent") state.mode = "split";
-      if (which === "intent") state.intentCollapsed = false;
-      if (which === "evo") state.evoCollapsed = false;
-      saveState();
-      render();
-      notifyOpenChange();
+    if (state.open && state.mode === which) {
+      setOpen(false);
       return;
     }
-    var isTargetVisible =
-      (which === "intent" && (state.mode === "split" || state.mode === "intent") && !state.intentCollapsed) ||
-      (which === "evo" && (state.mode === "split" || state.mode === "evo") && !state.evoCollapsed);
-    if (!isTargetVisible) {
-      if (which === "intent") {
-        if (state.mode === "evo") state.mode = "split";
-        state.intentCollapsed = false;
-      } else {
-        if (state.mode === "intent") state.mode = "split";
-        state.evoCollapsed = false;
-      }
-      saveState();
-      render();
-      notifyOpenChange();
-    } else {
-      setOpen(false);
-    }
+    state.open = true;
+    state.mode = which === "evo" ? "evo" : "intent";
+    saveState();
+    render();
+    notifyOpenChange();
   }
 
   function setOpen(val, preferredMode) {
     ensureMounted();
     state.open = Boolean(val);
-    if (preferredMode === "split" || preferredMode === "intent" || preferredMode === "evo") {
+    if (preferredMode === "intent" || preferredMode === "evo") {
       state.mode = preferredMode;
     }
     saveState();
@@ -685,11 +618,16 @@
     popEl.classList.toggle("hidden", !showPop);
     popEl.classList.toggle("is-pinned", state.pinned);
 
-    // 顶栏胶囊状态
     var ip = pillState.intent;
+    var ep = pillState.evo;
+    var activeMode = state.mode === "evo" ? "evo" : "intent";
+    if (activeMode === "intent" && !ip.visible && ep.visible) activeMode = "evo";
+    if (activeMode === "evo" && !ep.visible && ip.visible) activeMode = "intent";
+
+    // 顶栏两个独立胶囊状态
     intentPillEl.classList.toggle("hidden", !ip.visible);
     intentPillEl.classList.toggle("is-drift", ip.isDrift);
-    var intentActive = showPop && (state.mode === "split" || state.mode === "intent") && !state.intentCollapsed;
+    var intentActive = showPop && activeMode === "intent";
     intentPillEl.classList.toggle("is-active", intentActive);
     intentPillEl.setAttribute("aria-expanded", String(intentActive));
     intentPillEl.querySelector(".si-dot").className = "si-dot " + (ip.isDrift ? "is-warn is-pulse" : "is-ok");
@@ -698,10 +636,9 @@
     iBadge.classList.toggle("hidden", !ip.isDrift);
     if (ip.badge) iBadge.textContent = ip.badge;
 
-    var ep = pillState.evo;
     evoPillEl.classList.toggle("hidden", !ep.visible);
     evoPillEl.classList.toggle("is-warn", ep.level === "warn");
-    var evoActive = showPop && (state.mode === "split" || state.mode === "evo") && !state.evoCollapsed;
+    var evoActive = showPop && activeMode === "evo";
     evoPillEl.classList.toggle("is-active", evoActive);
     evoPillEl.setAttribute("aria-expanded", String(evoActive));
     evoPillEl.querySelector(".si-dot").className = "si-dot " + (ep.level === "warn" ? "is-warn is-pulse" : (ep.level === "ready" ? "is-ok is-pulse" : "is-ok"));
@@ -710,62 +647,39 @@
     eBadge.classList.toggle("hidden", !ep.readyCount);
     eBadge.textContent = ep.readyCount + " 可合并";
 
-    // 分段切换 + 钉住态
-    popEl.querySelectorAll(".si-seg-btn").forEach(function (b) {
-      var active = b.getAttribute("data-mode") === state.mode;
-      b.classList.toggle("is-active", active);
-      b.setAttribute("aria-selected", String(active));
-    });
+    // 极简单行顶栏（意图守卫 / 本会话体检各自独立）
+    var headDot = popEl.querySelector("#si-head-dot");
+    var headTitle = popEl.querySelector("#si-head-title");
+    var headSid = popEl.querySelector("#si-head-sid");
+    var headStatus = popEl.querySelector("#si-head-status");
+    if (activeMode === "intent") {
+      if (headTitle) headTitle.textContent = "意图守卫";
+      if (headDot) headDot.className = "si-sec-dot " + (ip.isDrift ? "is-warn is-pulse" : "is-ok");
+      if (headSid) headSid.textContent = ip.sid ? ip.sid.slice(0, 8) : "";
+      if (headStatus) {
+        headStatus.textContent = ip.label || (ip.isDrift ? "疑似偏航" : "方向一致");
+        headStatus.className = "si-sec-badge " + (ip.isDrift ? "is-warn" : "is-ok");
+      }
+    } else {
+      if (headTitle) headTitle.textContent = "本会话体检";
+      if (headDot) headDot.className = "si-sec-dot " + (ep.level === "warn" ? "is-warn is-pulse" : "is-ok");
+      if (headSid) headSid.textContent = ep.sid ? ep.sid.slice(0, 8) : "";
+      if (headStatus) {
+        headStatus.textContent = ep.label || "体检正常";
+        headStatus.className = "si-sec-badge " + (ep.level === "warn" ? "is-warn" : "is-ok");
+      }
+    }
+
     var pinBtn = popEl.querySelector(".si-pin-btn");
     pinBtn.classList.toggle("is-active", state.pinned);
     popEl.querySelector(".si-pin-txt").textContent = state.pinned ? "已钉住" : "钉住";
     popEl.querySelector(".si-pop-tip").textContent = state.pinned
-      ? "已钉住：可按住顶栏拖动 · 双击顶栏回正"
-      : "点对话空白自动收起 · 向左拉宽可双列并排";
+      ? "已钉住 · 按住顶栏拖动 · 双击回正"
+      : "点对话空白自动收起";
 
-    // 分区显隐与宽态双列
-    var showIntentSec = ip.visible && (state.mode === "split" || state.mode === "intent");
-    var showEvoSec = ep.visible && (state.mode === "split" || state.mode === "evo");
-    if (state.mode === "intent" && !ip.visible && ep.visible) {
-      showIntentSec = false;
-      showEvoSec = true;
-    }
-    intentSecEl.classList.toggle("hidden", !showIntentSec);
-    evoSecEl.classList.toggle("hidden", !showEvoSec);
-
-    var isTwoCol = showIntentSec && showEvoSec && state.w >= TWO_COL_THRESHOLD;
-    popBodyEl.classList.toggle("is-two-col", isTwoCol);
-    var hintEl = popEl.querySelector(".si-layout-hint");
-    hintEl.classList.toggle("hidden", state.w < 410);
-    hintEl.textContent =
-      state.w + "px · " + (isTwoCol ? "双列并排" : (showIntentSec && showEvoSec ? "上下同屏" : "单栏"));
-
-    var intentCol = !isTwoCol && state.mode === "split" && state.intentCollapsed;
-    var evoCol = !isTwoCol && state.mode === "split" && state.evoCollapsed;
-    intentSecEl.classList.toggle("is-collapsed", intentCol);
-    evoSecEl.classList.toggle("is-collapsed", evoCol);
-    intentSecEl.querySelector(".si-sec-toggle").setAttribute("aria-expanded", String(!intentCol));
-    evoSecEl.querySelector(".si-sec-toggle").setAttribute("aria-expanded", String(!evoCol));
-
-    var iSecDot = popEl.querySelector('[data-sec-dot="intent"]');
-    var iSecSid = popEl.querySelector('[data-sec-sid="intent"]');
-    var iSecBadge = popEl.querySelector('[data-sec-badge="intent"]');
-    if (iSecDot) iSecDot.className = "si-sec-dot " + (ip.isDrift ? "is-warn is-pulse" : "is-ok");
-    if (iSecSid) iSecSid.textContent = ip.sid ? ip.sid.slice(0, 8) : "";
-    if (iSecBadge) {
-      iSecBadge.textContent = ip.isDrift ? "疑似偏航" : "方向一致";
-      iSecBadge.className = "si-sec-badge " + (ip.isDrift ? "is-warn" : "is-ok");
-    }
-
-    var eSecDot = popEl.querySelector('[data-sec-dot="evo"]');
-    var eSecSid = popEl.querySelector('[data-sec-sid="evo"]');
-    var eSecBadge = popEl.querySelector('[data-sec-badge="evo"]');
-    if (eSecDot) eSecDot.className = "si-sec-dot " + (ep.level === "warn" ? "is-warn is-pulse" : "is-ok");
-    if (eSecSid) eSecSid.textContent = ep.sid ? ep.sid.slice(0, 8) : "";
-    if (eSecBadge) {
-      eSecBadge.textContent = ep.label || "体检正常";
-      eSecBadge.className = "si-sec-badge " + (ep.level === "warn" ? "is-warn" : "is-ok");
-    }
+    intentSecEl.classList.toggle("hidden", activeMode !== "intent");
+    evoSecEl.classList.toggle("hidden", activeMode !== "evo");
+    popBodyEl.classList.remove("is-two-col");
 
     if (showPop) positionPopover();
   }

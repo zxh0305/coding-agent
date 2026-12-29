@@ -60,7 +60,13 @@ def install_evolution_routes(app, require_user, owned_sid) -> None:
         user, err = owned_sid(request, sid)
         if err is not None:
             return err
-        res = intent_guard.trigger_manual_analysis(sid)
+        publish_fn = None
+        try:
+            import bus as busref
+            publish_fn = busref._event_bus(sid).publish
+        except Exception:
+            publish_fn = None
+        res = intent_guard.trigger_manual_analysis(sid, publish_fn=publish_fn)
         return _json(res)
 
     @app.post("/api/sessions/{sid}/intent/promote")

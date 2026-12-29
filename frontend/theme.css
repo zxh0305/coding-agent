@@ -993,6 +993,38 @@ html[data-theme="dark"] .task.active {
 }
 .composer:focus-within { border-color: var(--line-2); box-shadow: var(--shadow-md); }
 .composer.dragging { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 4%, var(--panel-c)); }
+
+/* 全局文件/文件夹拖拽上传遮罩 */
+.global-drop-overlay {
+  position: fixed;
+  inset: 12px;
+  z-index: 200;
+  pointer-events: none;
+  border-radius: 16px;
+  border: 2px dashed var(--accent);
+  background: color-mix(in srgb, var(--canvas) 78%, transparent);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 140ms ease;
+}
+.global-drop-overlay.hidden { display: none; }
+.global-drop-card {
+  padding: 20px 28px;
+  border-radius: 14px;
+  background: var(--panel-c);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 18px 42px -12px rgba(0, 0, 0, 0.22);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.global-drop-ico { font-size: 26px; line-height: 1; }
+.global-drop-title { font-size: 14px; font-weight: 600; color: var(--fg); }
+.global-drop-sub { font-size: 12px; color: var(--fg-3); }
 .composer textarea { padding: 8px 8px 4px; font-size: var(--fs-15); line-height: 1.6; color: var(--fg); }
 .composer textarea::placeholder { color: var(--fg-4); }
 
@@ -3232,16 +3264,17 @@ html[data-theme="dark"] .intent-drift-title { color: #fbbf24; }
 /* 意图守卫 3.0：心跳元信息条 / 约束校验态 / 过程汇报卡 / 结果验收卡 / 巡检控制栏 */
 .intent-meta-strip {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
   padding: 6px 14px;
   border-bottom: 1px solid var(--line);
   background: var(--fill-soft);
   font-size: 11px;
   color: var(--fg-3);
 }
-.intent-meta-phase { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+.intent-meta-phase { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
 .intent-type-pill {
   padding: 1px 6px;
   border-radius: 5px;
@@ -3251,8 +3284,8 @@ html[data-theme="dark"] .intent-drift-title { color: #fbbf24; }
   flex-shrink: 0;
 }
 .intent-type-pill.hidden { display: none; }
-.intent-phase-txt { color: var(--fg); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.intent-heartbeat { font-size: 11px; color: var(--fg-3); flex-shrink: 0; white-space: nowrap; }
+.intent-phase-txt { color: var(--fg); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.intent-heartbeat { font-size: 11px; color: var(--fg-3); flex-shrink: 0; white-space: nowrap; margin-left: auto; }
 .intent-cons-progress { color: var(--fg-3); font-weight: 400; }
 .intent-tag-st { font-size: 11px; line-height: 1; color: var(--fg-3); }
 .intent-tag.is-st-done { border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.08); }
@@ -3390,7 +3423,91 @@ html[data-theme="dark"] .intent-res-item.is-pending { color: #fbbf24; }
   flex-shrink: 0;
 }
 .intent-timeline-btn:hover { background: var(--fill-hover); }
-.intent-analyze-btn.hidden { display: none; }
+.intent-analyze-btn.hidden, .intent-interval-sel.hidden, .intent-live-sec.hidden, .intent-tldr-wrap.hidden { display: none; }
+
+/* 独立浮窗顶栏 + 意图守卫 4.0「一针见血 · 会话结论」卡 */
+.si-title-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--fg); }
+.intent-steps-pill {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  color: var(--fg);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.intent-brief-k.is-accent {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--accent);
+}
+.intent-tldr-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--line-2);
+  background: var(--canvas);
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.intent-tldr-card {
+  padding: 12px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line));
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel-c));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.intent-tldr-card.is-partial {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+}
+.intent-tldr-card.is-interrupted {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.08);
+}
+.intent-tldr-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.intent-tldr-title { font-size: 11px; font-weight: 600; color: var(--accent); }
+.intent-tldr-card.is-partial .intent-tldr-title { color: #d97706; }
+.intent-tldr-card.is-interrupted .intent-tldr-title { color: #dc2626; }
+html[data-theme="dark"] .intent-tldr-card.is-partial .intent-tldr-title { color: #fbbf24; }
+html[data-theme="dark"] .intent-tldr-card.is-interrupted .intent-tldr-title { color: #f87171; }
+.intent-tldr-acts { display: flex; align-items: center; gap: 8px; }
+.intent-tldr-act {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 11px;
+  color: var(--fg-3);
+  cursor: pointer;
+}
+.intent-tldr-act:hover { color: var(--fg); }
+.intent-tldr-act.is-link { color: var(--accent); }
+.intent-tldr-act.is-link:hover { text-decoration: underline; }
+.intent-tldr-headline { font-size: 13px; font-weight: 600; line-height: 1.5; color: var(--fg); }
+.intent-facts-table {
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--canvas);
+  overflow: hidden;
+}
+.intent-fact-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 9px;
+  font-size: 11px;
+  line-height: 1.45;
+  border-top: 1px solid var(--line);
+}
+.intent-fact-row:first-child { border-top: 0; }
+.intent-fact-k { color: var(--fg-3); flex-shrink: 0; }
+.intent-fact-v { color: var(--fg); font-weight: 500; text-align: right; word-break: break-all; }
 
 /* 本会话体检列表 & 常驻多图提报框 */
 .evo-pop-list { max-height: 210px; overflow-y: auto; }

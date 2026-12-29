@@ -1,8 +1,8 @@
-/* 会话意图守卫 3.0（Intent & Drift Guard — 全生命周期融合版）
+/* 会话意图守卫 4.0（Intent & Drift Guard — 独立清爽版 + 一针见血会话结论）
  * ===================================================
- * 1. 严格按 session_id 隔离内容：切换会话瞬间切换意图/约束/日志洞察/验收结果；
- * 2. 三阶段闭环：开始识别（目标+类型+约束+预期路径）→ 过程 15s 定时+日志监督（此刻在做+核心重点+心跳+时间线）→ 结束结果验收卡；
- * 3. 保留全套人机干预：在线修正核心意图、Pin/移除硬约束（带实时校验态）、可编辑偏航纠偏、允许本次、沉淀 L1 规则。
+ * 1. 严格按 session_id 隔离，独立浮窗展示（与本会话体检彻底分离，0 套娃）；
+ * 2. 结束态将「一针见血 · 会话结论」（一句话定性答案 + 硬核 Key-Value 事实 + 复制/重新提炼）置于 C 位；
+ * 3. 执行中提供 15s 定时 + 日志监督（现在 + 已发现/重点 + 约束实时校验态 + 偏航插话纠偏 + 巡检时间线）。
  */
 (function () {
   "use strict";
@@ -182,13 +182,15 @@
     }
   }
 
-  async function triggerAnalyzeNow() {
+  async function triggerAnalyzeNow(btnEl) {
     var sid = store.getActiveSid();
     if (!sid) return;
-    var btn = cardEl && cardEl.querySelector(".intent-analyze-btn");
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = "分析中…";
+    var st = store.getActiveState();
+    var isRunning = st && st.running !== false;
+    var origText = btnEl ? btnEl.textContent : "";
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = isRunning ? "分析中…" : "提炼中…";
     }
     try {
       var res = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/intent/analyze", {
@@ -202,14 +204,18 @@
           store.onEvent(Object.assign({ session_id: sid }, data.intent_status));
           render();
         }
-        showHint(data && data.triggered ? "已触发实时意图与日志分析" : "当前已在分析中或回合已结束");
+        showHint(
+          data && data.triggered
+            ? (isRunning ? "已触发实时意图与日志分析" : "正在提炼一针见血的会话结论…")
+            : "当前已在分析中"
+        );
       }
     } catch (_) {
       showHint("触发分析失败，请稍后重试");
     } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = "立即分析";
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = origText || (isRunning ? "立即分析" : "重新提炼");
       }
     }
   }
@@ -221,7 +227,11 @@
     if (!cdEl || !st) return;
     var isRunning = st.running !== false;
     if (!isRunning) {
-      cdEl.textContent = "本轮已结束 · 巡检已停止";
+      var tags = Array.isArray(st.constraints) ? st.constraints : [];
+      var cStates = (st.constraint_states && typeof st.constraint_states === "object") ? st.constraint_states : {};
+      var doneCnt = 0;
+      tags.forEach(function (t) { if (cStates[t] === "done") doneCnt += 1; });
+      cdEl.textContent = tags.length ? ("本轮已结束 · 约束 " + doneCnt + "/" + tags.length + " 通过") : "本轮已结束";
       return;
     }
     var nextAt = Number(st.next_poll_at) || 0;
@@ -248,44 +258,15 @@
     cardEl.className = "intent-card is-docked";
     cardEl.setAttribute("aria-label", "意图守卫");
     cardEl.innerHTML =
-      '<div class="intent-metrics float-twin-metrics">' +
-        '<div><div class="ft-m-k">对齐状态</div><div class="ft-m-v intent-m-status">方向一致</div></div>' +
-        '<div><div class="ft-m-k">执行步数</div><div class="ft-m-v mono intent-m-steps">0 步</div></div>' +
-        '<div><div class="ft-m-k">硬约束</div><div class="ft-m-v mono intent-m-cons">0 条</div></div>' +
-      '</div>' +
       '<div class="intent-meta-strip">' +
         '<div class="intent-meta-phase">' +
+          '<span class="intent-steps-pill mono">0 步</span>' +
           '<span class="intent-type-pill hidden"></span>' +
           '<span class="intent-phase-txt"></span>' +
         '</div>' +
         '<span class="intent-heartbeat mono"></span>' +
       '</div>' +
       '<div class="intent-body">' +
-        '<div class="intent-sec">' +
-          '<div class="intent-sec-row">' +
-            '<span class="intent-k">当前核心意图</span>' +
-            '<button type="button" class="intent-link-btn intent-edit-goal-btn">修正意图</button>' +
-          '</div>' +
-          '<div class="intent-goal"></div>' +
-          '<form class="intent-goal-form hidden">' +
-            '<textarea class="intent-goal-input" rows="2" placeholder="输入你希望智能体坚持的核心目标…"></textarea>' +
-            '<div class="intent-inline-acts">' +
-              '<button type="button" class="intent-btn-ghost intent-goal-cancel">取消</button>' +
-              '<button type="submit" class="intent-btn-primary">保存并同步</button>' +
-            '</div>' +
-          '</form>' +
-        '</div>' +
-        '<div class="intent-sec">' +
-          '<div class="intent-sec-row">' +
-            '<span class="intent-k">生效中的硬约束 <span class="intent-cons-progress"></span></span>' +
-            '<button type="button" class="intent-link-btn intent-add-cons-btn">+ 添加约束</button>' +
-          '</div>' +
-          '<div class="intent-tags"></div>' +
-          '<form class="intent-cons-form hidden">' +
-            '<input type="text" class="intent-cons-input" placeholder="如：只读不改源码、只查测试库…" />' +
-            '<button type="submit" class="intent-btn-dark">Pin</button>' +
-          '</form>' +
-        '</div>' +
         '<div class="intent-drift hidden">' +
           '<div class="intent-drift-head">' +
             '<span class="intent-drift-title">检测到偏离约束</span>' +
@@ -298,6 +279,32 @@
             '<button type="button" class="intent-allow-btn">允许本次</button>' +
           '</div>' +
         '</div>' +
+        '<div class="intent-tldr-wrap hidden"></div>' +
+        '<div class="intent-sec intent-goal-sec">' +
+          '<div class="intent-sec-row">' +
+            '<span class="intent-k">核心意图</span>' +
+            '<button type="button" class="intent-link-btn intent-edit-goal-btn">修正</button>' +
+          '</div>' +
+          '<div class="intent-goal"></div>' +
+          '<form class="intent-goal-form hidden">' +
+            '<textarea class="intent-goal-input" rows="2" placeholder="输入你希望智能体坚持的核心目标…"></textarea>' +
+            '<div class="intent-inline-acts">' +
+              '<button type="button" class="intent-btn-ghost intent-goal-cancel">取消</button>' +
+              '<button type="submit" class="intent-btn-primary">保存并同步</button>' +
+            '</div>' +
+          '</form>' +
+        '</div>' +
+        '<div class="intent-sec">' +
+          '<div class="intent-sec-row">' +
+            '<span class="intent-k">硬约束 <span class="intent-cons-progress"></span></span>' +
+            '<button type="button" class="intent-link-btn intent-add-cons-btn">+ 添加</button>' +
+          '</div>' +
+          '<div class="intent-tags"></div>' +
+          '<form class="intent-cons-form hidden">' +
+            '<input type="text" class="intent-cons-input" placeholder="如：只读不改源码、只查测试库…" />' +
+            '<button type="submit" class="intent-btn-dark">Pin</button>' +
+          '</form>' +
+        '</div>' +
         '<div class="intent-sec intent-sec-sep intent-live-sec">' +
           '<div class="intent-sec-row">' +
             '<span class="intent-k intent-live-title">实时监督</span>' +
@@ -306,14 +313,13 @@
           '<div class="intent-planned hidden"></div>' +
           '<div class="intent-brief-box">' +
             '<div class="intent-brief-row"><span class="intent-brief-k">现在</span><span class="intent-action"></span></div>' +
-            '<div class="intent-brief-row intent-focus-row hidden"><span class="intent-brief-k">重点</span><span class="intent-focus"></span></div>' +
+            '<div class="intent-brief-row intent-focus-row hidden"><span class="intent-brief-k is-accent">已发现</span><span class="intent-focus"></span></div>' +
           '</div>' +
-          '<div class="intent-result-card hidden"></div>' +
           '<div class="intent-steps-trail"></div>' +
         '</div>' +
         '<div class="intent-timeline-drawer hidden">' +
           '<div class="intent-sec-row">' +
-            '<span class="intent-k">巡检与异常时间线</span>' +
+            '<span class="intent-k">巡检与结论记录</span>' +
             '<button type="button" class="intent-link-btn intent-timeline-close">收起</button>' +
           '</div>' +
           '<div class="intent-timeline-list"></div>' +
@@ -329,7 +335,7 @@
           '</select>' +
           '<button type="button" class="intent-link-btn intent-analyze-btn">立即分析</button>' +
         '</div>' +
-        '<button type="button" class="intent-timeline-btn">时间线 <span class="intent-timeline-cnt">0</span></button>' +
+        '<button type="button" class="intent-timeline-btn">记录 <span class="intent-timeline-cnt">0</span></button>' +
       '</div>' +
       '<div class="intent-foot float-twin-foot hidden">' +
         '<span class="intent-foot-txt"></span>' +
@@ -387,7 +393,7 @@
       }
     });
 
-    // 偏航操作：忽略 / 允许本次 / 发送可编辑插话纠偏
+    // 偏航操作
     cardEl.querySelector(".intent-ignore-btn").addEventListener("click", function () {
       store.dismissActive();
       render();
@@ -409,13 +415,14 @@
       render();
     });
 
-    // 巡检周期切换 / 立即分析 / 时间线抽屉
+    // 巡检周期 / 立即分析 / 记录抽屉
     cardEl.querySelector(".intent-interval-sel").addEventListener("change", async function (e) {
       var sec = Number(e.target.value) || 15;
       await patchIntent({ poll_interval_s: sec });
       showHint("巡检周期已设为 " + sec + "s");
     });
-    cardEl.querySelector(".intent-analyze-btn").addEventListener("click", triggerAnalyzeNow);
+    var analyzeBtn = cardEl.querySelector(".intent-analyze-btn");
+    analyzeBtn.addEventListener("click", function () { triggerAnalyzeNow(analyzeBtn); });
     cardEl.querySelector(".intent-timeline-btn").addEventListener("click", function () {
       timelineOpen = !timelineOpen;
       render();
@@ -447,40 +454,109 @@
     });
   }
 
-  function renderResultCard(container, rs, tags, cStates) {
+  function buildCopyText(rs) {
+    var lines = [];
+    var head = rs.headline || rs.summary || "";
+    if (head) lines.push(head);
+    var facts = Array.isArray(rs.key_facts) ? rs.key_facts : [];
+    facts.forEach(function (f) {
+      if (f && f.label && f.value) lines.push(f.label + "：" + f.value);
+    });
+    var highlights = Array.isArray(rs.highlights) ? rs.highlights : [];
+    highlights.forEach(function (h) { lines.push("- " + h); });
+    return lines.join("\n");
+  }
+
+  function renderTldrCard(container, st, isRunning) {
     container.replaceChildren();
-    if (!rs || typeof rs !== "object") {
+    var rs = st.result_summary;
+    if (isRunning) {
       container.classList.add("hidden");
       return;
     }
     container.classList.remove("hidden");
-    var verdict = rs.verdict || "achieved";
-    var verdictLabel = verdict === "achieved" ? "结果验收 · 已达成" : (verdict === "partial" ? "结果验收 · 部分达成" : "结果验收 · 中断/异常");
-    var doneCnt = 0;
-    tags.forEach(function (t) { if (cStates[t] === "done") doneCnt += 1; });
 
+    // 回合已结束但尚无提炼结果（如旧会话或收官复盘刚发出）
+    if (!rs || typeof rs !== "object") {
+      var emptyBox = document.createElement("div");
+      emptyBox.className = "intent-tldr-empty";
+      var msg = document.createElement("span");
+      msg.textContent = st.current_action && st.current_action.indexOf("正在生成") !== -1
+        ? "正在提炼一针见血的会话结论…"
+        : "尚未提炼本会话核心结论";
+      var genBtn = document.createElement("button");
+      genBtn.type = "button";
+      genBtn.className = "intent-btn-primary";
+      genBtn.textContent = "提炼结论";
+      genBtn.addEventListener("click", function () { triggerAnalyzeNow(genBtn); });
+      emptyBox.appendChild(msg);
+      emptyBox.appendChild(genBtn);
+      container.appendChild(emptyBox);
+      return;
+    }
+
+    var verdict = rs.verdict || "achieved";
     var box = document.createElement("div");
-    box.className = "intent-res-box is-" + verdict;
+    box.className = "intent-tldr-card is-" + verdict;
 
     var head = document.createElement("div");
-    head.className = "intent-res-head";
+    head.className = "intent-tldr-head";
     var title = document.createElement("span");
-    title.className = "intent-res-title";
-    title.textContent = verdictLabel;
+    title.className = "intent-tldr-title";
+    title.textContent = verdict === "achieved"
+      ? "一针见血 · 会话结论"
+      : (verdict === "partial" ? "会话结论 · 部分达成" : "会话结论 · 中断/异常");
+
+    var acts = document.createElement("div");
+    acts.className = "intent-tldr-acts";
+    var copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "intent-tldr-act";
+    copyBtn.textContent = "复制";
+    copyBtn.addEventListener("click", function () {
+      var text = buildCopyText(rs);
+      if (navigator.clipboard && text) {
+        navigator.clipboard.writeText(text).then(function () { showHint("已复制核心结论"); }).catch(function () {});
+      }
+    });
+    var refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.className = "intent-tldr-act is-link";
+    refreshBtn.textContent = "重新提炼";
+    refreshBtn.addEventListener("click", function () { triggerAnalyzeNow(refreshBtn); });
+    acts.appendChild(copyBtn);
+    acts.appendChild(refreshBtn);
     head.appendChild(title);
-    if (tags.length) {
-      var ratio = document.createElement("span");
-      ratio.className = "intent-res-ratio mono";
-      ratio.textContent = "约束 " + doneCnt + "/" + tags.length + " 通过";
-      head.appendChild(ratio);
-    }
+    head.appendChild(acts);
     box.appendChild(head);
 
-    if (rs.summary) {
-      var sum = document.createElement("div");
-      sum.className = "intent-res-summary";
-      sum.textContent = rs.summary;
-      box.appendChild(sum);
+    var headlineText = rs.headline || rs.summary || "";
+    if (headlineText) {
+      var hl = document.createElement("div");
+      hl.className = "intent-tldr-headline";
+      hl.textContent = headlineText;
+      box.appendChild(hl);
+    }
+
+    var facts = Array.isArray(rs.key_facts) ? rs.key_facts : [];
+    if (facts.length) {
+      var tbl = document.createElement("div");
+      tbl.className = "intent-facts-table";
+      facts.forEach(function (f) {
+        if (!f || !f.label || !f.value) return;
+        var row = document.createElement("div");
+        row.className = "intent-fact-row";
+        var k = document.createElement("span");
+        k.className = "intent-fact-k";
+        k.textContent = f.label;
+        var v = document.createElement("span");
+        v.className = "intent-fact-v";
+        v.textContent = f.value;
+        row.appendChild(k);
+        row.appendChild(v);
+        tbl.appendChild(row);
+      });
+      box.appendChild(tbl);
     }
 
     var highlights = Array.isArray(rs.highlights) ? rs.highlights : [];
@@ -497,11 +573,12 @@
       pending.forEach(function (p) {
         var row = document.createElement("div");
         row.className = "intent-res-item is-pending";
-        row.textContent = "⚠ 待确认：" + p;
+        row.textContent = "⚠ 下一步：" + p;
         list.appendChild(row);
       });
       box.appendChild(list);
     }
+
     container.appendChild(box);
   }
 
@@ -521,28 +598,23 @@
 
     var isDrift = st.effectiveStatus === "drift";
     var isRunning = st.running !== false;
+    var hasSummary = Boolean(st.result_summary && (st.result_summary.headline || st.result_summary.summary));
     var stepsCount = Number(st.steps) || 0;
     cardEl.classList.toggle("is-drift", isDrift);
 
+    var pillLabel = isDrift ? "疑似偏航" : (isRunning ? "方向一致" : (hasSummary ? "已有结论" : "已完成"));
     if (window.SessionInspector) {
       window.SessionInspector.updateIntentPill({
         visible: true,
         isDrift: isDrift,
-        label: isDrift ? "疑似偏航" : (isRunning ? "方向一致" : "已完成验收"),
+        label: pillLabel,
         badge: isDrift ? "偏航" : "",
         sid: sid,
       });
     }
 
-    var mStatus = cardEl.querySelector(".intent-m-status");
-    mStatus.textContent = isDrift ? "疑似偏航" : (isRunning ? "方向一致" : "已完成");
-    mStatus.className = "ft-m-v intent-m-status " + (isDrift ? "is-warn" : "is-ok");
-    cardEl.querySelector(".intent-m-steps").textContent = stepsCount + " 步";
-    var tags = Array.isArray(st.constraints) ? st.constraints : [];
-    var cStates = (st.constraint_states && typeof st.constraint_states === "object") ? st.constraint_states : {};
-    cardEl.querySelector(".intent-m-cons").textContent = tags.length + " 条";
-
-    // 心跳与阶段元信息条
+    // 极简元信息条（步数 + 类型 + 阶段 | 心跳）
+    cardEl.querySelector(".intent-steps-pill").textContent = stepsCount + " 步";
     var typeEl = cardEl.querySelector(".intent-type-pill");
     if (st.task_type) {
       typeEl.textContent = st.task_type;
@@ -550,19 +622,22 @@
     } else {
       typeEl.classList.add("hidden");
     }
-    cardEl.querySelector(".intent-phase-txt").textContent = st.phase || (isRunning ? "执行中" : "收官验收");
+    cardEl.querySelector(".intent-phase-txt").textContent = st.phase || (isRunning ? "执行中" : "已结束");
+
     var hbEl = cardEl.querySelector(".intent-heartbeat");
     var aCnt = Number(st.analysis_count) || 0;
     if (aCnt > 0) {
-      var parts = ["第" + aCnt + "次"];
-      if (st.last_trigger) parts.push(st.last_trigger);
+      var parts = ["#" + aCnt + (st.last_trigger ? (" " + st.last_trigger) : "")];
       var clk = fmtClock(st.last_analysis_at);
       if (clk) parts.push(clk);
       if (st.last_analysis_duration_s) parts.push(Number(st.last_analysis_duration_s).toFixed(1) + "s");
       hbEl.textContent = parts.join(" · ");
     } else {
-      hbEl.textContent = isRunning ? "首轮识别中…" : "";
+      hbEl.textContent = isRunning ? "识别中…" : "";
     }
+
+    // 结束态：一针见血会话结论卡置顶 C 位
+    renderTldrCard(cardEl.querySelector(".intent-tldr-wrap"), st, isRunning);
 
     // 核心意图
     var goalEl = cardEl.querySelector(".intent-goal");
@@ -576,6 +651,8 @@
     }
 
     // 硬约束（带实时校验状态图标）
+    var tags = Array.isArray(st.constraints) ? st.constraints : [];
+    var cStates = (st.constraint_states && typeof st.constraint_states === "object") ? st.constraint_states : {};
     var doneCnt = 0;
     tags.forEach(function (t) { if (cStates[t] === "done") doneCnt += 1; });
     cardEl.querySelector(".intent-cons-progress").textContent = tags.length ? ("(" + doneCnt + "/" + tags.length + ")") : "";
@@ -626,28 +703,20 @@
       }
     }
 
-    // 动态三阶段展示区
-    var liveTitle = cardEl.querySelector(".intent-live-title");
-    var runTag = cardEl.querySelector(".intent-running-tag");
-    var plannedEl = cardEl.querySelector(".intent-planned");
-    var briefBox = cardEl.querySelector(".intent-brief-box");
-    var resCard = cardEl.querySelector(".intent-result-card");
-    var focusRow = cardEl.querySelector(".intent-focus-row");
+    // 实时监督区（仅运行中显示，结束态由顶部「一针见血结论卡」接管，避免重复啰嗦）
+    var liveSec = cardEl.querySelector(".intent-live-sec");
+    liveSec.classList.toggle("hidden", !isRunning);
+    if (isRunning) {
+      var liveTitle = cardEl.querySelector(".intent-live-title");
+      var runTag = cardEl.querySelector(".intent-running-tag");
+      var plannedEl = cardEl.querySelector(".intent-planned");
+      var focusRow = cardEl.querySelector(".intent-focus-row");
 
-    runTag.textContent = isRunning ? "执行中" : "本轮已结束";
-
-    if (!isRunning && st.result_summary) {
-      liveTitle.textContent = "结果验收";
-      plannedEl.classList.add("hidden");
-      briefBox.classList.add("hidden");
-      renderResultCard(resCard, st.result_summary, tags, cStates);
-    } else {
-      resCard.classList.add("hidden");
-      briefBox.classList.remove("hidden");
-      liveTitle.textContent = isRunning ? (stepsCount === 0 ? "意图定调与计划" : "过程实时监督") : "智能体最近动作";
+      liveTitle.textContent = stepsCount === 0 ? "意图定调与计划" : "实时监督";
+      runTag.textContent = "执行中";
 
       var planned = Array.isArray(st.planned_phases) ? st.planned_phases : [];
-      if (isRunning && stepsCount === 0 && planned.length) {
+      if (stepsCount === 0 && planned.length) {
         plannedEl.classList.remove("hidden");
         plannedEl.replaceChildren();
         planned.forEach(function (p, i) {
@@ -673,26 +742,25 @@
       } else {
         focusRow.classList.add("hidden");
       }
+
+      var trailEl = cardEl.querySelector(".intent-steps-trail");
+      trailEl.replaceChildren();
+      var trail = Array.isArray(st.steps_trail) ? st.steps_trail.slice(-3) : [];
+      trail.forEach(function (item) {
+        var row = document.createElement("div");
+        row.className = "intent-step-row" + (item.ok === false ? " is-warn" : "");
+        var dot = document.createElement("span");
+        dot.className = "intent-step-dot";
+        var label = document.createElement("span");
+        label.className = "intent-step-txt";
+        label.textContent = item.text || "";
+        row.appendChild(dot);
+        row.appendChild(label);
+        trailEl.appendChild(row);
+      });
     }
 
-    // 最近步骤轨迹
-    var trailEl = cardEl.querySelector(".intent-steps-trail");
-    trailEl.replaceChildren();
-    var trail = Array.isArray(st.steps_trail) ? st.steps_trail.slice(-3) : [];
-    trail.forEach(function (item) {
-      var row = document.createElement("div");
-      row.className = "intent-step-row" + (item.ok === false ? " is-warn" : "");
-      var dot = document.createElement("span");
-      dot.className = "intent-step-dot";
-      var label = document.createElement("span");
-      label.className = "intent-step-txt";
-      label.textContent = item.text || "";
-      row.appendChild(dot);
-      row.appendChild(label);
-      trailEl.appendChild(row);
-    });
-
-    // 时间线抽屉
+    // 巡检与结论记录抽屉
     var timeline = Array.isArray(st.timeline) ? st.timeline : [];
     cardEl.querySelector(".intent-timeline-cnt").textContent = String(timeline.length);
     var tlDrawer = cardEl.querySelector(".intent-timeline-drawer");
@@ -722,15 +790,19 @@
       }
     }
 
-    // 底部巡检周期与立即分析按钮
+    // 底部巡检条：运行中显示倒计时/周期切换/立即分析；结束态只保留简洁状态+记录入口
     var sel = cardEl.querySelector(".intent-interval-sel");
     var curInt = String(Math.round(Number(st.poll_interval_s) || 15));
-    if (sel && sel.value !== curInt && (curInt === "15" || curInt === "30" || curInt === "60")) {
-      sel.value = curInt;
+    if (sel) {
+      sel.classList.toggle("hidden", !isRunning);
+      if (sel.value !== curInt && (curInt === "15" || curInt === "30" || curInt === "60")) {
+        sel.value = curInt;
+      }
     }
     var analyzeBtn = cardEl.querySelector(".intent-analyze-btn");
     if (analyzeBtn) {
       analyzeBtn.classList.toggle("hidden", !isRunning);
+      analyzeBtn.textContent = "立即分析";
     }
     updateCountdownDisplay();
 

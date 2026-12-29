@@ -1935,35 +1935,113 @@ function onPaste(e) {
   if (hasFile) e.preventDefault();  // 阻止图片二进制被当文本粘进输入框
 }
 
-// 拖拽：文件走原有内联/分块上传；文件夹走【路径引用】（ZCode local_ref 同款
+function isFileDragEvent(e) {
+  const types = e?.dataTransfer?.types;
+  if (!types) return false;
+  if (typeof types.includes === "function") return types.includes("Files");
+  return Array.prototype.indexOf.call(types, "Files") !== -1;
+}
+
+async function handleDroppedDataTransfer(dt) {
+  if (!dt) return;
+  const items = dt.items;
+  const files = [], dirs = [];
+  // 条目必须在事件处理的同步阶段取走：事件返回后 item 就失效了
+  if (items?.length && typeof items[0].webkitGetAsEntry === "function") {
+    for (const item of items) {
+      const en = item.webkitGetAsEntry();
+      if (!en) { const f = item.getAsFile(); if (f) files.push(f); }
+      else if (en.isFile) { const f = item.getAsFile(); if (f) files.push(f); }
+      else if (en.isDirectory) dirs.push(en);
+    }
+  } else {
+    for (const f of dt.files || []) files.push(f);  // 旧浏览器兜底
+  }
+  for (const f of files) addFileToAttachments(f);
+  for (const en of dirs) {
+    const children = await readDroppedEntryChildren(en);
+    attachDroppedFolder(en.name, children);
+  }
+}
+
+// 全局拖拽上传：文件走原有内联/分块上传；文件夹走【路径引用】（ZCode local_ref 同款
 // 设计）——浏览器拖拽拿不到绝对路径，只把文件夹名发给服务端，在绑定工作区/
 // 主目录下解析出真实路径，agent 直接用文件工具读本机目录。不打包、不上传、
 // 没有文件数限制（一千多个文件的项目目录照样一拖就进）。
-function bindDragAndDrop(el) {
-  ["dragover", "dragenter"].forEach(ev =>
-    el.addEventListener(ev, (e) => { e.preventDefault(); el.classList.add("dragging"); }));
-  ["dragleave", "drop"].forEach(ev =>
-    el.addEventListener(ev, (e) => { e.preventDefault(); el.classList.remove("dragging"); }));
-  el.addEventListener("drop", async (e) => {
-    const items = e.dataTransfer?.items;
-    const files = [], dirs = [];
-    // 条目必须在事件处理的同步阶段取走：事件返回后 item 就失效了
-    if (items?.length && typeof items[0].webkitGetAsEntry === "function") {
-      for (const item of items) {
-        const en = item.webkitGetAsEntry();
-        if (!en) { const f = item.getAsFile(); if (f) files.push(f); }
-        else if (en.isFile) { const f = item.getAsFile(); if (f) files.push(f); }
-        else if (en.isDirectory) dirs.push(en);
-      }
-    } else {
-      for (const f of e.dataTransfer?.files || []) files.push(f);  // 旧浏览器兜底
+function bindDragAndDrop(composerEl) {
+  let overlay = document.getElementById("global-drop-overlay");
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "global-drop-overlay";
+    overlay.className = "global-drop-overlay hidden";
+    overlay.innerHTML =
+      '<div class="global-drop-card">' +
+        '<div class="global-drop-ico">📎</div>' +
+        '<div class="global-drop-title">松开即可上传到当前对话</div>' +
+        '<div class="global-drop-sub">支持任意文件、图片及本地文件夹路径引用</div>' +
+      '</div>';
+    document.body.appendChild(overlay);
+  }
+
+  let dragDepth = 0;
+
+  function isBlockedByContext(e) {
+    const loginPage = document.getElementById("login-page");
+    if (loginPage && !loginPage.classList.contains("hidden")) return true;
+    // 尊重局部专属拖放区（例如自进化多图提报框），避免抢事件或重复上传
+    if (e?.target && typeof e.target.closest === "function" && e.target.closest(".evo-composer")) {
+      return true;
     }
-    for (const f of files) addFileToAttachments(f);
-    for (const en of dirs) {
-      const children = await readDroppedEntryChildren(en);
-      attachDroppedFolder(en.name, children);
+    return false;
+  }
+
+  function showOverlay() {
+    overlay.classList.remove("hidden");
+    composerEl?.classList.add("dragging");
+  }
+
+  function hideOverlay() {
+    dragDepth = 0;
+    overlay.classList.add("hidden");
+    composerEl?.classList.remove("dragging");
+  }
+
+  window.addEventListener("dragenter", (e) => {
+    if (!isFileDragEvent(e)) return;
+    if (isBlockedByContext(e)) { hideOverlay(); return; }
+    e.preventDefault();
+    dragDepth += 1;
+    showOverlay();
+  });
+
+  window.addEventListener("dragover", (e) => {
+    if (!isFileDragEvent(e)) return;
+    if (isBlockedByContext(e)) { hideOverlay(); return; }
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    showOverlay();
+  });
+
+  window.addEventListener("dragleave", (e) => {
+    if (!isFileDragEvent(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0 || !e.relatedTarget) {
+      hideOverlay();
     }
   });
+
+  window.addEventListener("drop", async (e) => {
+    if (!isFileDragEvent(e)) return;
+    if (isBlockedByContext(e)) { hideOverlay(); return; }
+    e.preventDefault();
+    hideOverlay();
+    await handleDroppedDataTransfer(e.dataTransfer);
+    const inp = document.getElementById("input");
+    if (inp && typeof inp.focus === "function") inp.focus();
+  });
+
+  window.addEventListener("dragend", hideOverlay);
+  window.addEventListener("blur", hideOverlay);
 }
 
 // 读取拖入目录的直接子项名（文件/目录都算），作为子项指纹发给后端消歧；
