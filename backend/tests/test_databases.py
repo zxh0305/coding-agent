@@ -181,6 +181,32 @@ class AgentCacheTests(unittest.TestCase):
             self.assertEqual(second['result']['rows'], [['a']])
             self.assertEqual(len(calls), 1)  # 归一化后命中缓存，不再新建连接查库
 
+    def test_query_cache_key_folds_whitespace_outside_literals(self):
+        """多行 SQL 只是换行/缩进不同（引号外空白）也命中缓存；字面量与注释不折叠。"""
+        import json
+        calls = []
+        real_query = service.query
+        def counted(*a, **kw):
+            calls.append(a[3])
+            return real_query(*a, **kw)
+        with patch.object(service, 'query', counted):
+            one = json.loads(self.database_tools.database_query(
+                self.cid, 'SELECT name FROM items WHERE name = \'a\'', self.ctx))
+            two = json.loads(self.database_tools.database_query(
+                self.cid, 'SELECT name\nFROM items\n    WHERE name = \'a\';', self.ctx))
+            self.assertTrue(one['ok'] and two['ok'])
+            self.assertEqual(len(calls), 1)  # 引号外空白折叠后命中缓存
+
+            # 字面量内的空格差异不得误命中：两句都真正执行
+            self.database_tools.database_query(self.cid, "SELECT name FROM items WHERE name = 'a b'", self.ctx)
+            self.database_tools.database_query(self.cid, "SELECT name FROM items WHERE name = 'a  b'", self.ctx)
+            self.assertEqual(len(calls), 3)
+
+            # 含注释的语句不做空白折叠（折叠换行会改变注释吞并范围）
+            c1 = self.database_tools._sql_cache_key('SELECT 1 -- x\nFROM items')
+            c2 = self.database_tools._sql_cache_key('SELECT 1 -- x FROM items')
+            self.assertNotEqual(c1, c2)
+
 
 class _FakeTransport:
     def __init__(self):

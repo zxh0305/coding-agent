@@ -18,8 +18,12 @@ _READ_ONLY_SQL_RE = re.compile(r"^\s*(?:SELECT|WITH|EXPLAIN|SHOW|DESCRIBE|DESC|P
 # 外部变更。key 以 (db.DB_PATH, uid, workspace, cid) 为前缀便于整连接失效。
 _CACHE_LOCK = threading.Lock()
 _CACHE: dict[tuple, tuple[float, str]] = {}
-_QUERY_CACHE_TTL_S = 20.0
-_SCHEMA_CACHE_TTL_S = 60.0
+# TTL 覆盖【一个长回合】而不是几十秒：实测长分析回合 160~240s，模型会把同一句只读 SQL
+# 隔 30~60s 再发一遍复核（probe：database_query×16 里同一句重复 4~5 次），20s TTL 每次
+# 都 miss，每次都要重新建连远端库再查一遍。写操作成功（execute）与连接配置变更都会
+# 立即清空该连接缓存，TTL 只兜底外部人工改动。
+_QUERY_CACHE_TTL_S = 120.0
+_SCHEMA_CACHE_TTL_S = 300.0
 _CACHE_MAX_ENTRIES = 256
 
 
@@ -58,22 +62,38 @@ def _cache_clear(prefix: tuple) -> None:
             _CACHE.pop(key, None)
 
 
+# 引号内片段：单引号字符串字面量（'' 转义）、双引号标识符、MySQL 反引号标识符、
+# PG dollar-quoted 字面量——空白折叠时整段原样保留，避免字面量内容被改写。
+_SQL_QUOTED_SEGMENT_RE = re.compile(
+    r"'(?:[^']|'')*'"
+    r'|"(?:[^"]|"")*"'
+    r"|`(?:[^`]|``)*`"
+    r"|\$\$[\s\S]*?\$\$"
+    r"|\$[A-Za-z_]\w*\$[\s\S]*?\$[A-Za-z_]\w*\$"
+)
+
+
 def _sql_cache_key(sql) -> str:
     """SQL 缓存键：与 databases.query 执行前的归一化保持一致（去首尾空白与结尾分号），
+    并把【引号外】的空白折叠成单个空格。
 
-    只做不改变语义的归一化——同一语句因尾部换行/分号不同再次发出时也能命中缓存；
-    不做空白折叠，避免字符串字面量内的空格差异导致误命中。
+    长回合里模型常把同一句 SQL 换了换行/缩进再发一次（多行 WITH 查询尤其明显），
+    只差空白却整句 miss 缓存、白跑一次远端库。引号内的空白原样保留，避免
+    'a b' 与 'a  b' 这类字面量差异误命中；含 -- / /* 注释的语句不做折叠——
+    折叠换行会改变注释吞并范围，可能把语义不同的两条语句压成同一个键。
+    这里只产出缓存键、不参与执行：执行始终用调用方原文（见 databases.query）。
     """
-    return str(sql or "").strip().removesuffix(";").rstrip()
-
-
-def _sql_cache_key(sql) -> str:
-    """SQL 缓存键：与 databases.query 执行前的归一化保持一致（去首尾空白与结尾分号），
-
-    只做不改变语义的归一化——同一语句因尾部换行/分号不同再次发出时也能命中缓存；
-    不做空白折叠，避免字符串字面量内的空格差异导致误命中。
-    """
-    return str(sql or "").strip().removesuffix(";").rstrip()
+    text = str(sql or "").strip().removesuffix(";").rstrip()
+    if "--" in text or "/*" in text:
+        return text
+    parts: list[str] = []
+    last = 0
+    for m in _SQL_QUOTED_SEGMENT_RE.finditer(text):
+        parts.append(re.sub(r"\s+", " ", text[last:m.start()]))
+        parts.append(m.group(0))
+        last = m.end()
+    parts.append(re.sub(r"\s+", " ", text[last:]))
+    return "".join(parts).strip()
 
 
 def _owner_uid(ctx) -> tuple[int | None, str]:
