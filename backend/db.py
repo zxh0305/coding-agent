@@ -2194,7 +2194,7 @@ def cleanup_orphans() -> dict:
         for name, sql in (
             ("messages", "DELETE FROM messages WHERE session_id NOT IN (SELECT id FROM sessions)"),
             ("session_traces", "DELETE FROM session_traces WHERE session_id NOT IN (SELECT id FROM sessions)"),
-            ("message_usage", "DELETE FROM message_usage WHERE session_id NOT IN (SELECT id FROM sessions)"),
+            ("message_usage", "DELETE FROM message_usage WHERE session_id NOT IN (SELECT id FROM sessions) AND session_id NOT LIKE '\\_\\_%' ESCAPE '\\' AND kind NOT IN ('evolution', 'database_ai', 'vision', 'probe')"),
             ("auth_tokens", "DELETE FROM auth_tokens WHERE user_id NOT IN (SELECT id FROM users)"),
         ):
             counts[name] = conn.execute(sql).rowcount
@@ -2390,7 +2390,10 @@ def _write_artifact(sid: str, mid: str, blob: str) -> tuple[str, int]:
 def _upsert_usage(conn: sqlite3.Connection, sid: str, mid: str, stats: dict) -> None:
     """_stats 落到 message_usage：token 三列按表结构展开（可查询、可聚合），
     完整原样进 stats_json（elapsed_s/cache_hit_rate/stopped 等前端回放要用的
-    字段一个不丢）。主回合行固定 kind='turn'。"""
+    字段一个不丢）。主回合行固定 kind='turn'；若外部通道已通过 record_usage
+    独立归账（usage_recorded=True），则跳过避免重复记账。"""
+    if stats.get("usage_recorded"):
+        return
     usage = stats.get("usage") or {}
     conn.execute(
         "INSERT OR REPLACE INTO message_usage(session_id, mid, prompt_tokens, completion_tokens, "
@@ -2405,7 +2408,7 @@ def _upsert_usage(conn: sqlite3.Connection, sid: str, mid: str, stats: dict) -> 
 # 也不丢数据）。'title'/'memory' 是预留：标题总结与记忆提取的后台调用目前
 # 未接归账（llm.chat 不回传 usage），接上时直接用。
 USAGE_KINDS = (
-    "turn", "subagent", "compact", "title", "memory",
+    "turn", "subagent", "cli", "compact", "title", "memory",
     "evolution", "intent_guard", "database_ai", "vision", "probe", "aborted",
 )
 

@@ -437,6 +437,13 @@
               `${label} ${deps.fmtElapsed ? deps.fmtElapsed(Math.max(0, Date.now() / 1000 - block.startedAt)) : Math.round(Date.now() / 1000 - block.startedAt) + "s"} · ${block.steps} 步`;
           }, 200);
         }
+        // 未来的扩展：如果带有双路会诊快照，挂在过程条上方（历史回放默认折叠，点击展开回看左右分栏）
+        if (block.dualBoard && typeof window !== "undefined" && window.DualBoard && window.DualBoard.renderBoard) {
+          const frag = doc.createDocumentFragment();
+          frag.appendChild(window.DualBoard.renderBoard(block.dualBoard, !block.running));
+          frag.appendChild(d);
+          return frag;
+        }
         return d;
       }
 

@@ -187,12 +187,17 @@
       closePicker(); inputEl.focus();
     }
   }
+  let activeCat = 'all';
+  let previewId = null;
+
   function positionPicker() {
     const rect = el('skills-chip').getBoundingClientRect();
-    picker.style.width = `${Math.min(410, innerWidth - 24)}px`;
-    picker.style.left = `${Math.max(12, Math.min(rect.left, innerWidth - Math.min(410, innerWidth - 24) - 12))}px`;
-    picker.style.bottom = `${Math.max(12, innerHeight - rect.top + 8)}px`;
-    picker.style.maxHeight = `${Math.max(200, rect.top - 24)}px`;
+    const w = Math.min(760, innerWidth - 24);
+    picker.style.width = `${w}px`;
+    const idealLeft = rect.left - 80;
+    picker.style.left = `${Math.max(12, Math.min(idealLeft, innerWidth - w - 12))}px`;
+    picker.style.bottom = `${Math.max(12, innerHeight - rect.top + 10)}px`;
+    picker.style.maxHeight = `${Math.max(300, Math.min(540, rect.top - 22))}px`;
   }
   function closePicker() { if (picker.matches(':popover-open')) picker.hidePopover(); completion = null; }
   async function openPicker(query = '', keepInput = false) {
@@ -201,43 +206,161 @@
     if (!keepInput) el('sp-search').focus();
     if (!keepInput || !catalog.length) await refresh();
   }
+  function shortSkillSummary(desc, fallback) {
+    let s = String(desc || '').replace(/\r?\n/g, ' ').replace(/`/g, '').replace(/\s+/g, ' ').trim();
+    if (!s) return fallback || '';
+    // 截掉面向 LLM 的触发词与约束长尾巴，只留简洁的核心作用
+    const cutMarkers = [
+      '当用户说', '当用户', '触发词', '适用场景：', '适用场景:',
+      'Use when', 'Triggers:', 'Trigger:', '不做：', '不做:', 'Do NOT', '不要',
+    ];
+    for (const mk of cutMarkers) {
+      const idx = s.indexOf(mk);
+      if (idx > 6) { s = s.slice(0, idx).trim(); break; }
+    }
+    // 优先取第一句（避免多句堆砌）
+    const zhEnd = s.indexOf('。');
+    if (zhEnd >= 8 && zhEnd <= 60) {
+      s = s.slice(0, zhEnd);
+    } else {
+      const enEnd = s.indexOf('. ');
+      if (enEnd >= 10 && enEnd <= 64) s = s.slice(0, enEnd);
+    }
+    s = s.replace(/[，,；;：:、.\s]+$/g, '').trim();
+    if (s.length > 56) s = s.slice(0, 55).trim() + '…';
+    return s || fallback || '';
+  }
+
+  function filteredPickerItems() {
+    const query = el('sp-search').value.trim().toLowerCase();
+    const sourceRank = s => s.source === 'project' ? 0 : s.source === 'personal' ? 1 : 2;
+    return catalog
+      .filter(s => {
+        if (activeCat === 'project' && s.source !== 'project') return false;
+        if (activeCat === 'personal' && s.source !== 'personal') return false;
+        if (activeCat === 'global' && s.source !== 'global') return false;
+        if (activeCat === 'fav' && !favorites.includes(s.id)) return false;
+        if (!query) return true;
+        return `${s.name} ${s.description} ${s.id}`.toLowerCase().includes(query);
+      })
+      .sort((a, b) => sourceRank(a) - sourceRank(b) || Number(favorites.includes(b.id)) - Number(favorites.includes(a.id)));
+  }
+
+  function renderCats() {
+    const catsBox = el('sp-cats');
+    if (!catsBox) return;
+    catsBox.replaceChildren();
+    const defs = [
+      ['all', '全部', catalog.length],
+    ];
+    const projCnt = catalog.filter(s => s.source === 'project').length;
+    const persCnt = catalog.filter(s => s.source === 'personal').length;
+    const globCnt = catalog.filter(s => s.source === 'global').length;
+    const favCnt = catalog.filter(s => favorites.includes(s.id)).length;
+    if (projCnt || projectPath()) defs.push(['project', '当前项目', projCnt]);
+    if (persCnt) defs.push(['personal', '个人通用', persCnt]);
+    if (globCnt) defs.push(['global', '本机全局', globCnt]);
+    defs.push(['fav', '已收藏', favCnt]);
+    for (const [key, label, cnt] of defs) {
+      const b = button(`${label} (${cnt})`, () => { activeCat = key; activeIndex = -1; renderPicker(); });
+      b.className = 'sp-cat-btn' + (activeCat === key ? ' active' : '');
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(activeCat === key));
+      catsBox.append(b);
+    }
+    const stat = el('sp-stat');
+    if (stat) {
+      stat.textContent = selected.length ? `已锁定 ${selected.length} 个技能` : '未锁定（内置 Agent 自动按需调用）';
+    }
+  }
+
+  function srcBadgeText(s) {
+    if (s.source === 'project') return '项目';
+    if (s.source === 'global') return '全局';
+    return '个人';
+  }
+
   function renderPicker() {
     const list = el('sp-list'), detail = el('sp-detail');
-    picker.querySelector('header strong').textContent = detailId ? '技能详情' : '选择技能';
-    picker.classList.toggle('detail-mode', !!detailId);
-    list.replaceChildren(); detail.replaceChildren(); detail.hidden = !detailId; list.hidden = !!detailId;
-    el('sp-search').hidden = !!detailId;
-    if (detailId) { renderDetail(); return; }
-    const query = el('sp-search').value.trim().toLowerCase();
-    const items = catalog.filter(s => `${s.name} ${s.description} ${s.id}`.toLowerCase().includes(query));
-    const sourceRank = s => s.source === 'project' ? 0 : s.source === 'personal' ? 1 : 2;
-    const sorted = [...items].sort((a,b) => sourceRank(a) - sourceRank(b) || Number(favorites.includes(b.id)) - Number(favorites.includes(a.id)));
+    const narrow = innerWidth <= 680;
+    picker.classList.toggle('detail-mode', narrow && !!detailId);
+    list.replaceChildren(); detail.replaceChildren();
+    list.hidden = narrow && !!detailId;
+    detail.hidden = narrow && !detailId;
+    renderCats();
+
+    const sorted = filteredPickerItems();
     if (!sorted.length) {
       const empty = document.createElement('p'); empty.className = 'sk-muted';
-      empty.textContent = catalog.length ? '没有匹配的技能。可以创建一个新技能。' : '还没有技能，点击下方“新建技能”开始。'; list.append(empty);
+      empty.textContent = catalog.length ? '没有匹配的技能' : '还没有技能，点击下方“新建技能”开始。';
+      list.append(empty);
     }
     for (const id of defaultIds.filter(id => !catalog.some(s => s.id === id))) {
       const remove = button('移除失效的默认技能 · ' + id.split(':').pop(), () => changeDefault(id, false, remove));
       list.append(remove);
     }
-    let group;
-    sorted.forEach(s => {
-      if (s.source !== group) {
-        group = s.source;
-        const label = document.createElement('small');
-        label.className = 'sk-muted';
-        label.textContent = group === 'project' ? '当前项目' : group === 'global' ? '本机全局（内置 Agent 自动可用）' : '个人通用';
-        list.append(label);
-      }
-      const row = document.createElement('div'); row.className = 'sp-row';
+
+    // 决定右栏当前预览项
+    const targetId = detailId || previewId;
+    if (sorted.length && (!targetId || !sorted.some(s => s.id === targetId))) {
+      previewId = sorted[0].id;
+    } else if (targetId && sorted.some(s => s.id === targetId)) {
+      previewId = targetId;
+    } else if (!selected.some(s => s.id === targetId)) {
+      previewId = null;
+    }
+
+    sorted.forEach((s, idx) => {
       const chosen = selected.some(x => x.id === s.id);
-      const pick = button('', () => toggle(s)); pick.className = 'sp-pick'; pick.setAttribute('aria-pressed', String(chosen));
-      const title = document.createElement('strong'); title.innerHTML = icoText(chosen ? 'circle-check' : 'circle', s.name, 14);
-      const desc = document.createElement('span'); desc.textContent = s.description || s.slug; pick.append(title, desc);
-      const star = favoriteButton(s); star.classList.add('sp-star');
-      const detail = button('', () => openDetail(s.id), `查看 ${s.name} 的选项`); detail.innerHTML = ico('ellipsis', 16); detail.classList.add('sp-detail');
-      row.append(pick, star, detail); list.append(row);
+      const isFocused = (narrow ? detailId : previewId) === s.id;
+      const row = document.createElement('div');
+      row.className = 'sp-row' + (isFocused ? ' is-focused' : '');
+
+      const checkBtn = button('', () => toggle(s), chosen ? `取消选择 ${s.name}` : `选择 ${s.name}`);
+      checkBtn.className = 'sp-check-btn' + (chosen ? ' is-on' : '');
+      checkBtn.setAttribute('aria-pressed', String(chosen));
+      checkBtn.innerHTML = chosen ? ico('check', 11) : '';
+      checkBtn.onclick = e => { e.stopPropagation(); previewId = s.id; toggle(s); };
+
+      const pick = document.createElement('button');
+      pick.type = 'button';
+      pick.className = 'sp-pick' + (idx === activeIndex ? ' keyboard-active' : '');
+      pick.setAttribute('aria-pressed', String(chosen));
+      pick.dataset.skid = s.id;
+      pick.title = s.description || s.name;
+      pick.onclick = () => {
+        if (narrow) { openDetail(s.id); return; }
+        previewId = s.id;
+        detailScope = selected.find(x => x.id === s.id)?.scope || 'once';
+        renderPicker();
+        if (s.body === undefined) {
+          withBody(s, () => { if (previewId === s.id && picker.matches(':popover-open')) renderDetail(); });
+        }
+      };
+      const top = document.createElement('div'); top.className = 'sp-pick-top';
+      const title = document.createElement('strong'); title.textContent = s.name;
+      const badge = document.createElement('span'); badge.className = 'sp-src-tag src-' + s.source; badge.textContent = srcBadgeText(s);
+      top.append(title, badge);
+      const desc = document.createElement('span'); desc.className = 'sp-pick-desc';
+      desc.textContent = shortSkillSummary(s.description, s.slug);
+      pick.append(top, desc);
+
+      row.append(checkBtn, pick);
+      list.append(row);
     });
+
+    if (!narrow || detailId) {
+      renderDetail(narrow ? detailId : previewId);
+    }
+    // 自动懒加载当前预览技能正文（不阻塞列表渲染）
+    const activeSkill = catalog.find(s => s.id === (narrow ? detailId : previewId));
+    if (activeSkill && activeSkill.body === undefined && picker.matches(':popover-open')) {
+      withBody(activeSkill, () => {
+        if ((narrow ? detailId : previewId) === activeSkill.id && picker.matches(':popover-open')) {
+          renderDetail(activeSkill.id);
+        }
+      });
+    }
     positionPicker();
   }
   async function changeDefault(id, enabled, control) {
@@ -252,56 +375,81 @@
       if (stamp === epoch) { renderPicker(); note(e.message); }
     }
   }
-  function renderDetail() {
+  function renderDetail(idArg) {
     const box = el('sp-detail');
-    const chosen = selected.find(s => s.id === detailId), fresh = catalog.find(s => s.id === detailId), s = chosen || fresh;
-    if (!s) { detailId = null; renderPicker(); return; }
-    const scopeText = () => (chosen ? chosen.scope : detailScope) === 'session' ? 'session' : 'once';
-    const hintFor = sc => sc === 'session' ? '本会话后续消息持续使用，直到取消选择。' : '仅用于下一条消息，发送后自动清空。';
+    box.replaceChildren();
+    const tid = idArg !== undefined ? idArg : (detailId || previewId);
+    const chosen = selected.find(s => s.id === tid), fresh = catalog.find(s => s.id === tid), s = chosen || fresh;
+    if (!s) {
+      const empty = document.createElement('div'); empty.className = 'spd-empty';
+      empty.textContent = '从左侧选择一个技能查看说明与生效范围';
+      box.append(empty);
+      return;
+    }
+    const narrow = innerWidth <= 680;
+    const curScope = chosen ? (chosen.scope || 'once') : 'off';
 
-    // 顶部返回行：左返回，右“已选择”状态胶囊
-    const top = document.createElement('div'); top.className = 'spd-top';
-    const back = button('', () => { detailId = null; renderPicker(); el('sp-search').focus(); });
-    back.innerHTML = icoText('arrow-left', '全部技能', 14);
-    back.className = 'sp-back'; top.append(back);
-    if (chosen) { const badge = document.createElement('span'); badge.className = 'spd-badge'; badge.textContent = '已选择'; top.append(badge); }
-    box.append(top);
+    // 窄屏返回行
+    if (narrow && detailId) {
+      const topBack = document.createElement('div'); topBack.className = 'spd-top';
+      const back = button('', () => { detailId = null; renderPicker(); el('sp-search').focus(); });
+      back.innerHTML = icoText('arrow-left', '全部技能', 14);
+      back.className = 'sp-back'; topBack.append(back);
+      box.append(topBack);
+    }
 
-    // 标题与简介
-    const head = document.createElement('div'); head.className = 'spd-head';
-    const title = document.createElement('h3'); title.textContent = s.name || s.id; head.append(title);
-    if (s.description && s.description !== s.name) {
-      const desc = document.createElement('p'); desc.className = 'spd-desc'; desc.textContent = s.description; head.append(desc);
+    // 标题 + 来源徽章 + 收藏星标
+    const head = document.createElement('div'); head.className = 'spd-head-row';
+    const titleWrap = document.createElement('div'); titleWrap.className = 'spd-title-wrap';
+    const title = document.createElement('h3'); title.textContent = s.name || s.id;
+    const srcBadge = document.createElement('span'); srcBadge.className = 'spd-src-pill src-' + (s.source || 'personal');
+    srcBadge.textContent = s.source === 'global' ? `本机全局 · 只读${s.origin ? ' (' + s.origin + ')' : ''}` : s.source === 'project' ? '当前项目' : '个人通用';
+    titleWrap.append(title, srcBadge);
+    head.append(titleWrap);
+    if (fresh) {
+      const star = favoriteButton(fresh);
+      star.classList.add('spd-star');
+      head.append(star);
     }
     box.append(head);
 
-    // 生效范围：分段选择器（未选择时先选范围、再点“选择此技能”一次生效）
+    // 精炼核心作用卡片（不再放长篇英文触发词墙）
+    const purposeText = shortSkillSummary(s.description, '') || s.description || '';
+    if (purposeText && purposeText !== s.name) {
+      const desc = document.createElement('p'); desc.className = 'spd-purpose-card';
+      desc.textContent = purposeText;
+      desc.title = s.description || '';
+      box.append(desc);
+    }
+
+    // 生效范围三段切换：不锁定 / 仅下一条 / 当前会话（一键即时生效）
     if (fresh) {
       const sec = document.createElement('section'); sec.className = 'spd-section';
       const lab = document.createElement('div'); lab.className = 'spd-label'; lab.textContent = '生效范围';
       const seg = document.createElement('div'); seg.className = 'spd-seg'; seg.setAttribute('role', 'radiogroup'); seg.setAttribute('aria-label', '生效范围');
-      const help = document.createElement('p'); help.className = 'spd-hint';
-      const paintSeg = sc => {
-        help.textContent = hintFor(sc);
-        for (const b of seg.querySelectorAll('button')) b.setAttribute('aria-checked', String(b.dataset.scope === sc));
-      };
-      for (const [scope, text] of [['once','仅下一条消息'], ['session','当前会话']]) {
+      for (const [sc, text] of [['off', '不锁定'], ['once', '仅下一条'], ['session', '当前会话']]) {
         const b = button(text, () => {
-          detailScope = scope;
-          if (!chosen) { paintSeg(scope); return; }
-          withBody(s, full => {
-            setSelection(selected.map(x => x.id === s.id ? {...x, scope, fromDefault:false} : x));
-            box.querySelector(`.spd-seg-btn[data-scope="${scope}"]`)?.focus();
-          });
+          if (sc === 'off') {
+            if (chosen) setSelection(selected.filter(x => x.id !== s.id));
+            return;
+          }
+          detailScope = sc;
+          if (!chosen) {
+            withBody(s, full => choose(full, sc));
+          } else {
+            withBody(s, () => {
+              setSelection(selected.map(x => x.id === s.id ? {...x, scope: sc, fromDefault: false} : x));
+            });
+          }
         });
-        b.className = 'spd-seg-btn'; b.dataset.scope = scope; b.setAttribute('role', 'radio');
+        b.className = 'spd-seg-btn'; b.dataset.scope = sc; b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', String(curScope === sc));
         seg.append(b);
       }
-      paintSeg(scopeText());
-      sec.append(lab, seg, help); box.append(sec);
+      sec.append(lab, seg); box.append(sec);
     }
 
-    // 项目默认：独占一行，不与主按钮挤在一起
+    // 项目默认：独占一行
     if (fresh && projectPath()) {
       const label = document.createElement('label'); label.className = 'spd-check';
       const check = document.createElement('input'); check.type = 'checkbox'; check.checked = defaultIds.includes(s.id);
@@ -310,43 +458,48 @@
       label.append(check, txt); box.append(label);
     }
 
-    // 版本更新提示 / 删除提示
-    let updateNotice = '';
-    if (!fresh) updateNotice = '技能已删除，可取消选择或重新创建。';
-    else if (chosen && chosen.version !== fresh.version) updateNotice = '技能库有新版本，当前选择仍保留旧版本。';
+    // 版本更新 / 删除提示
+    if (!fresh) {
+      const n = document.createElement('p'); n.className = 'spd-update-note'; n.textContent = '技能已删除，可取消选择或重新创建。'; box.append(n);
+    } else if (chosen && chosen.version !== fresh.version) {
+      const n = document.createElement('div'); n.className = 'spd-update-bar';
+      const txt = document.createElement('span'); txt.textContent = '技能库有新版本';
+      const upd = button('应用新版', () => { withBody(fresh, full => { setSelection(state.update(selected, full)); note('已应用新版本'); }); });
+      upd.className = 'spd-btn-mini';
+      n.append(txt, upd); box.append(n);
+    }
 
-    // 技能指令卡片
+    // 技能指令预览区（固定舒适高度内部滚动，绝不裁切底部）
     const content = document.createElement('section'); content.className = 'sp-instruction';
     const heading = document.createElement('div'); heading.className = 'sp-instruction-heading';
-    const label = document.createElement('strong'); label.textContent = '技能指令';
-    const source = document.createElement('span'); source.textContent = chosen ? '当前选择的版本' : '技能库版本'; heading.append(label, source);
+    const label = document.createElement('strong'); label.textContent = '完整指令（SKILL.md）';
+    const source = document.createElement('span'); source.textContent = chosen ? '已选版本' : '只读预览';
+    heading.append(label, source);
     const pre = document.createElement('pre'); pre.tabIndex = 0; pre.setAttribute('aria-label', '技能指令');
-    pre.textContent = s.body || '请在管理技能中查看指令。'; content.append(heading, pre); box.append(content);
+    pre.textContent = s.body !== undefined ? (s.body || '（内容为空）') : '正在加载指令内容…';
+    content.append(heading, pre); box.append(content);
 
-    // 主操作区：选择 / 取消选择（管理类按钮放下面次级行）
-    if (fresh || chosen) {
-      const primary = document.createElement('div'); primary.className = 'spd-primary';
-      if (updateNotice) { const n = document.createElement('p'); n.className = 'spd-update-note'; n.textContent = updateNotice; primary.append(n); }
-      if (updateNotice && chosen && fresh && chosen.version !== fresh.version) {
-        const upd = button('应用新版本', () => { withBody(fresh, full => { setSelection(state.update(selected, full)); note('已应用新版本'); }); });
-        upd.className = 'spd-btn spd-btn-primary'; primary.append(upd);
-      }
-      if (chosen) {
-        const cancel = button('取消选择', () => { detailScope = chosen.scope || 'once'; setSelection(selected.filter(x => x.id !== s.id)); });
-        cancel.className = 'spd-btn spd-btn-outline'; primary.append(cancel);
-      } else if (fresh) {
-        const pick = button('选择此技能', () => withBody(s, full => choose(full, detailScope)));
-        pick.className = 'spd-btn spd-btn-primary'; primary.append(pick);
-      }
-      box.append(primary);
-    }
-
+    // 底部操作条（始终完整可见）
     if (fresh) {
       const actions = document.createElement('div'); actions.className = 'sp-detail-actions';
-      actions.append(button('编辑技能', () => openManager(fresh.id)), button('复制技能', () => withBody(fresh, full => openManager(null, {...full, id:'', name:full.name + ' 副本'}))));
+      const hint = document.createElement('span'); hint.className = 'spd-ro-hint';
+      hint.textContent = fresh.source === 'global' ? '全局技能请在原目录修改' : '支持编辑并实时保存';
+      const btns = document.createElement('div'); btns.className = 'spd-act-btns';
+      const copyBtn = button('复制指令', async () => {
+        withBody(fresh, async full => {
+          try { await navigator.clipboard.writeText(full.body || ''); toast(`已复制「${full.name}」指令`); }
+          catch { note('复制失败，请手动选中复制'); }
+        });
+      });
+      btns.append(copyBtn);
+      if (fresh.source !== 'global') {
+        const editBtn = button('编辑', () => openManager(fresh.id));
+        editBtn.className = 'spd-btn-edit';
+        btns.append(editBtn);
+      }
+      actions.append(hint, btns);
       box.append(actions);
     }
-    positionPicker();
   }
   async function openDetail(id) {
     completion = null; detailId = id; note(''); positionPicker();
@@ -381,7 +534,8 @@
       const item = button('', () => { if (canLeave()) withBody(s, edit); }); item.className = 'sk-row' + (editing === s.id ? ' active' : '');
       const name = document.createElement('strong'), desc = document.createElement('span'); name.textContent = s.name;
       const srcTag = s.source === 'project' ? '当前项目' : s.source === 'global' ? `本机全局${s.origin ? '/' + s.origin : ''}` : '个人通用';
-      desc.textContent = srcTag + (s.description ? ' · ' + s.description : '');
+      const summary = shortSkillSummary(s.description, '');
+      desc.textContent = srcTag + (summary ? ' · ' + summary : '');
       item.title = s.description || s.name;
       item.append(name, desc); row.append(item, favoriteButton(s)); list.append(row);
     }
@@ -419,6 +573,7 @@
   }
   el('skills-chip').onclick = () => picker.matches(':popover-open') ? closePicker() : openPicker();
   el('sp-close').onclick = closePicker;
+  if (el('sp-done')) el('sp-done').onclick = closePicker;
   picker.addEventListener('toggle', e => {
     el('skills-chip').setAttribute('aria-expanded', String(e.newState === 'open'));
     if (e.newState === 'closed') completion = null;
@@ -471,14 +626,21 @@
     completion = {start:end - match[2].length - 1, end}; openPicker(match[2], true);
   });
   function navigation(e) {
-    if (e.isComposing || e.keyCode === 229 || !picker.matches(':popover-open') || detailId) return;
+    if (e.isComposing || e.keyCode === 229 || !picker.matches(':popover-open') || (innerWidth <= 680 && detailId)) return;
     const items = [...el('sp-list').querySelectorAll('.sp-pick')];
     if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closePicker(); inputEl.focus(); }
     else if (['ArrowDown','ArrowUp'].includes(e.key) && items.length) {
       e.preventDefault(); e.stopImmediatePropagation(); activeIndex = (activeIndex + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-      items.forEach((b,i) => b.classList.toggle('keyboard-active', i === activeIndex)); items[activeIndex].scrollIntoView({block:'nearest'});
+      const pickedBtn = items[activeIndex];
+      previewId = pickedBtn?.dataset?.skid || previewId;
+      renderPicker();
+      el('sp-list').querySelectorAll('.sp-pick')[activeIndex]?.scrollIntoView({block:'nearest'});
     } else if (e.key === 'Enter' && !e.shiftKey && (completion || activeIndex >= 0)) {
-      e.preventDefault(); e.stopImmediatePropagation(); items[Math.max(0, activeIndex)]?.click();
+      e.preventDefault(); e.stopImmediatePropagation();
+      const idx = Math.max(0, activeIndex);
+      const rowBtn = items[idx];
+      const checkBtn = rowBtn?.closest('.sp-row')?.querySelector('.sp-check-btn');
+      if (checkBtn) checkBtn.click(); else rowBtn?.click();
     }
   }
   inputEl.addEventListener('keydown', navigation, true); el('sp-search').addEventListener('keydown', navigation);

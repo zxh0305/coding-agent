@@ -7,54 +7,146 @@
 (function () {
   "use strict";
 
-  var PREF_KEY = "cli_engine_pref_v1";
+  var PREF_MAP_KEY = "cli_engine_session_prefs_v1";
+  var MAX_SAVED_SESSIONS = 200;
   var engines = [];
   var loaded = false;
-  var pref = loadPref();
+  var boundSid = (typeof currentSession !== "undefined" && currentSession) ? String(currentSession) : null;
+  var pref = loadPrefFor(boundSid);
 
   function $(id) { return document.getElementById(id); }
 
-  function loadPref() {
+  function defaultPref() {
+    return {
+      mode: "builtin",
+      cli_engine: pickDefaultDualCli(),
+      cli_provider_id: "",
+      cli_model: "",
+    };
+  }
+
+  function readPrefMap() {
     try {
-      var raw = localStorage.getItem(PREF_KEY);
+      var raw = localStorage.getItem(PREF_MAP_KEY);
       if (raw) {
         var obj = JSON.parse(raw);
-        if (obj && typeof obj === "object") {
-          return {
-            mode: String(obj.mode || "builtin"),
-            cli_engine: String(obj.cli_engine || "claude"),
-            cli_provider_id: String(obj.cli_provider_id || ""),
-            cli_model: String(obj.cli_model || ""),
-          };
-        }
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) return obj;
       }
     } catch (_) {}
-    return { mode: "builtin", cli_engine: "claude", cli_provider_id: "", cli_model: "" };
+    return {};
+  }
+
+  function writePrefMap(map) {
+    try {
+      var keys = Object.keys(map);
+      if (keys.length > MAX_SAVED_SESSIONS) {
+        keys.slice(0, keys.length - MAX_SAVED_SESSIONS).forEach(function (k) {
+          delete map[k];
+        });
+      }
+      localStorage.setItem(PREF_MAP_KEY, JSON.stringify(map));
+    } catch (_) {}
+  }
+
+  function normalizePref(p) {
+    var changed = false;
+    if (!p || typeof p !== "object") {
+      return { pref: defaultPref(), changed: true };
+    }
+    var out = {
+      mode: String(p.mode || "builtin"),
+      cli_engine: String(p.cli_engine || pickDefaultDualCli()),
+      cli_provider_id: String(p.cli_provider_id || ""),
+      cli_model: String(p.cli_model || ""),
+    };
+    if (loaded) {
+      var curDual = findEngine(out.cli_engine);
+      if (!curDual || !curDual.installed || curDual.auth_ready === false) {
+        var bestDual = pickDefaultDualCli();
+        if (bestDual && bestDual !== out.cli_engine) {
+          out.cli_engine = bestDual;
+          out.cli_provider_id = "";
+          out.cli_model = "";
+          changed = true;
+        }
+      }
+      if (out.mode !== "builtin") {
+        var targetId = out.mode === "dual" ? (out.cli_engine || pickDefaultDualCli()) : out.mode;
+        var target = findEngine(targetId);
+        if (!target || !target.installed || (out.mode === "dual" && target.auth_ready === false)) {
+          if (out.mode === "dual") {
+            var nextDual = engines.find(isEngineReady);
+            if (nextDual) {
+              out.cli_engine = nextDual.id;
+            } else {
+              out.mode = "builtin";
+            }
+          } else {
+            out.mode = "builtin";
+          }
+          changed = true;
+        }
+      }
+    }
+    return { pref: out, changed: changed };
+  }
+
+  function loadPrefFor(sid) {
+    if (!sid) return defaultPref();
+    var map = readPrefMap();
+    var entry = map[String(sid)];
+    if (!entry || typeof entry !== "object") return defaultPref();
+    return normalizePref(entry).pref;
   }
 
   function savePref() {
-    try { localStorage.setItem(PREF_KEY, JSON.stringify(pref)); } catch (_) {}
+    if (!boundSid) return;
+    var map = readPrefMap();
+    // 刷新写入顺序，便于超出 MAX_SAVED_SESSIONS 时淘汰最早条目
+    delete map[boundSid];
+    map[boundSid] = {
+      mode: pref.mode,
+      cli_engine: pref.cli_engine,
+      cli_provider_id: pref.cli_provider_id,
+      cli_model: pref.cli_model,
+    };
+    writePrefMap(map);
   }
 
   function findEngine(id) {
     return engines.find(function (e) { return e.id === id; }) || null;
   }
 
+  function isEngineReady(eng) {
+    return !!(eng && eng.installed && eng.auth_ready !== false);
+  }
+
+  function pickDefaultDualCli() {
+    var ready = engines.filter(isEngineReady);
+    var claude = ready.find(function (e) { return e.id === "claude"; });
+    if (claude) return claude.id;
+    if (ready.length) return ready[0].id;
+    var anyInstalled = engines.find(function (e) { return e.installed; });
+    return anyInstalled ? anyInstalled.id : "claude";
+  }
+
   function activeCliId() {
-    return pref.mode === "dual" ? (pref.cli_engine || "claude") : pref.mode;
+    return pref.mode === "dual" ? (pref.cli_engine || pickDefaultDualCli()) : pref.mode;
   }
 
   function syncChip() {
     var chip = $("engine-chip");
     var label = $("engine-label");
     if (!chip || !label) return;
+    var fallbackNames = { claude: "Claude Code", codex: "Codex", gemini: "Gemini" };
     if (pref.mode === "dual") {
       var sub = findEngine(pref.cli_engine);
-      label.textContent = "双路·" + (sub ? sub.name.replace(" CLI", "") : pref.cli_engine);
+      var subName = sub ? sub.name.replace(" CLI", "") : (fallbackNames[pref.cli_engine] || pref.cli_engine);
+      label.textContent = "双路·" + subName;
       chip.classList.add("is-active", "is-dual");
     } else if (pref.mode !== "builtin") {
       var eng = findEngine(pref.mode);
-      label.textContent = eng ? eng.name : pref.mode;
+      label.textContent = eng ? eng.name : (fallbackNames[pref.mode] || pref.mode);
       chip.classList.add("is-active");
       chip.classList.remove("is-dual");
     } else {
@@ -69,19 +161,9 @@
       var data = await api("/api/cli/engines" + (force ? "?refresh=1" : ""));
       engines = Array.isArray(data && data.engines) ? data.engines : [];
       loaded = true;
-      // 若当前所选 CLI 在新设备未安装，安全回落到内置 Agent（不报错）
-      if (pref.mode !== "builtin") {
-        var target = findEngine(activeCliId());
-        if (!target || !target.installed) {
-          var firstReady = engines.find(function (e) { return e.installed; });
-          if (pref.mode === "dual" && firstReady) {
-            pref.cli_engine = firstReady.id;
-          } else {
-            pref.mode = "builtin";
-          }
-          savePref();
-        }
-      }
+      var norm = normalizePref(pref);
+      pref = norm.pref;
+      if (boundSid && norm.changed) savePref();
       syncChip();
       renderPopover();
     } catch (_) {
@@ -130,18 +212,22 @@
 
     // 2. 双路交叉会诊（内置 Agent + 外部 CLI 并行 → 互审 → 主 Agent 实证裁决）
     var readyClis = engines.filter(function (e) { return e.installed; });
+    var authReadyClis = readyClis.filter(isEngineReady);
     list.appendChild(makeOptionRow({
       id: "dual",
       title: "⚡ 双路交叉会诊",
       desc: "内置 Agent + 外部 CLI 并行查证 → 互审 1 轮 → 主 Agent 验收交 1 份定稿",
-      ready: readyClis.length > 0,
-      badge: readyClis.length > 0 ? "防幻觉" : "需安装 CLI",
+      ready: authReadyClis.length > 0,
+      badge: authReadyClis.length > 0 ? "防幻觉" : (readyClis.length > 0 ? "需配置鉴权" : "需安装 CLI"),
       active: pref.mode === "dual",
       onSelect: function () {
-        if (!readyClis.length) return;
+        if (!authReadyClis.length) return;
         pref.mode = "dual";
-        if (!findEngine(pref.cli_engine) || !findEngine(pref.cli_engine).installed) {
-          pref.cli_engine = readyClis[0].id;
+        var cur = findEngine(pref.cli_engine);
+        if (!isEngineReady(cur)) {
+          pref.cli_engine = pickDefaultDualCli();
+          pref.cli_provider_id = "";
+          pref.cli_model = "";
         }
         savePref();
         syncChip();
@@ -156,20 +242,27 @@
     list.appendChild(sep);
 
     engines.forEach(function (eng) {
+      var authMissing = !!(eng.installed && eng.auth_ready === false);
+      var rowDesc = !eng.installed
+        ? "新设备未安装（不影响启动，可一键安装到 .cli-tools/）"
+        : authMissing
+          ? ((eng.version || "已安装") + " · " + (eng.auth_hint || "需先配置鉴权"))
+          : ((eng.version || "已就绪") + " · 协议: " + eng.api_format);
+      var rowBadge = !eng.installed
+        ? (eng.installing ? "安装中…" : "未安装")
+        : authMissing ? "需配置鉴权" : "已就绪";
       var row = makeOptionRow({
         id: eng.id,
         title: eng.name,
-        desc: eng.installed
-          ? ((eng.version || "已就绪") + " · 协议: " + eng.api_format)
-          : "新设备未安装（不影响启动，可一键安装到 .cli-tools/）",
-        ready: !!eng.installed,
-        badge: eng.installed ? "已就绪" : (eng.installing ? "安装中…" : "未安装"),
+        desc: rowDesc,
+        ready: !!eng.installed && !authMissing,
+        badge: rowBadge,
         active: pref.mode === eng.id,
         installBtn: !eng.installed && !eng.installing ? eng.id : "",
         onSelect: function () {
-          if (!eng.installed) return;
+          if (!eng.installed || authMissing) return;
+          // 仅切换单路模式，不覆写双路会诊默认外部 CLI（pref.cli_engine）
           pref.mode = eng.id;
-          pref.cli_engine = eng.id;
           savePref();
           syncChip();
           renderPopover();
@@ -193,7 +286,8 @@
         readyClis.forEach(function (e) {
           var opt = document.createElement("option");
           opt.value = e.id;
-          opt.textContent = e.name + (e.version ? " (" + e.version + ")" : "");
+          var authSuffix = e.auth_ready === false ? "（需配置鉴权）" : "";
+          opt.textContent = e.name + (e.version ? " (" + e.version + ")" : "") + authSuffix;
           if (e.id === pref.cli_engine) opt.selected = true;
           selCli.appendChild(opt);
         });
@@ -347,10 +441,22 @@
 
   window.CliEngines = {
     refresh: function (force) { return fetchEngines(!!force); },
+    setSession: function (sid) {
+      boundSid = sid ? String(sid) : null;
+      pref = loadPrefFor(boundSid);
+      syncChip();
+      var pop = $("engine-pop");
+      if (pop && !pop.classList.contains("hidden")) renderPopover();
+    },
+    adoptSession: function (sid) {
+      boundSid = sid ? String(sid) : null;
+      if (boundSid) savePref();
+      syncChip();
+    },
     getSubmitParams: function () {
       if (pref.mode === "builtin") return {};
       var out = { engine: pref.mode };
-      if (pref.mode === "dual") out.cli_engine = pref.cli_engine || "claude";
+      if (pref.mode === "dual") out.cli_engine = pref.cli_engine || pickDefaultDualCli();
       if (pref.cli_provider_id) out.cli_provider_id = pref.cli_provider_id;
       if (pref.cli_model) out.cli_model = pref.cli_model;
       return out;

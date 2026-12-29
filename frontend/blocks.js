@@ -362,9 +362,12 @@
       const items = [];
       let steps = 0;
       let lastTool = null;
+      let dualBoard = null;
       for (const e of Array.isArray(trace) ? trace : []) {
         if (!isObj(e)) continue;
-        if (e.type === "round") {
+        if (e.type === "dual_board" && isObj(e.state)) {
+          dualBoard = e.state;
+        } else if (e.type === "round") {
           items.push({ kind: "note", text: `思考 · 第 ${e.round} 轮`, roundHead: true, wrapUp: !!e.wrap_up });
         } else if (e.type === "reasoning") {
           if (e.text) items.push({ kind: "reasoning", text: e.text, live: !!e.live });
@@ -418,12 +421,14 @@
           }
         }
       }
-      if (!items.length) return null;
+      if (!items.length && !dualBoard) return null;
       // running=true：进行中回合的快照块（app.py 历史接口的 running_trace）。
       // 带上 startedAt 后渲染层让秒数现算自跳、末位工具保持 running 徽章，
       // 与实时折叠条观感一致；切回页面不再只剩空壳。
-      return { kind: "process", steps: steps, elapsed: elapsed != null ? elapsed : null,
-               items: items, running: !!running, startedAt: startedAt };
+      const proc = { kind: "process", steps: steps, elapsed: elapsed != null ? elapsed : null,
+                     items: items, running: !!running, startedAt: startedAt };
+      if (dualBoard) proc.dualBoard = dualBoard;
+      return proc;
   }
 
   // 进行中回合的快照块：挂点在 user 消息（回放时还没有 assistant 落库行），

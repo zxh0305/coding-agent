@@ -271,5 +271,38 @@ class PermissionPendingListTest(unittest.TestCase):
         self.assertEqual(gate.pending_count, 0)
 
 
+class SnapshotEphemeralFilterTest(unittest.TestCase):
+    def test_diff_excludes_scratch_and_temp_files(self):
+        import subprocess
+        import snapshot
+
+        with tempfile.TemporaryDirectory(prefix="snap_filter_") as tmp:
+            ws = Path(tmp)
+            subprocess.run(["git", "init"], cwd=str(ws), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=str(ws), check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=str(ws), check=True)
+            (ws / "src").mkdir()
+            (ws / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=str(ws), check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=str(ws), check=True, capture_output=True)
+
+            base = snapshot.create(ws)
+            self.assertTrue(base)
+            # 写入有效代码改动 + 临时草稿/截图/缓存文件
+            (ws / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+            (ws / ".scratch").mkdir()
+            (ws / ".scratch" / "demo.py").write_text("print('tmp')\n", encoding="utf-8")
+            (ws / ".tmp-star-qa").mkdir()
+            (ws / ".tmp-star-qa" / "a.log").write_text("log\n", encoding="utf-8")
+            (ws / "shots").mkdir()
+            (ws / "shots" / "cap.png").write_bytes(b"png")
+
+            d = snapshot.diff(ws, base)
+            self.assertIn("src/app.py", d["diff"])
+            self.assertNotIn(".scratch/demo.py", d["diff"])
+            self.assertNotIn(".tmp-star-qa/a.log", d["diff"])
+            self.assertNotIn("shots/cap.png", d["diff"])
+
+
 if __name__ == "__main__":
     unittest.main()

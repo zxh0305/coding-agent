@@ -26,7 +26,7 @@
       "id": "gemini",
       "name": "Gemini CLI",
       "binary": "gemini",
-      "api_format": "openai",
+      "api_format": "gemini",
       "npm_package": "@google/gemini-cli",
       "version_args": ["--version"],
       "supports_mcp": true,

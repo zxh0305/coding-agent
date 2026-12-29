@@ -66,3 +66,39 @@ test("composer_dock: 仅显示当前会话轮次的修改，不同会话完全�
   store.setSession("s1");
   assert.equal(store.getActive().files.length, 2);
 });
+
+test("parseUnifiedDiffFiles: 自动过滤临时草稿/测试产物/截图/缓存文件", () => {
+  const mixed = [
+    "diff --git a/.scratch/prod-backup.json b/.scratch/prod-backup.json",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/.scratch/prod-backup.json",
+    "@@ -0,0 +1,1 @@",
+    "+{}",
+    "diff --git a/.tmp/test.py b/.tmp/test.py",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/.tmp/test.py",
+    "@@ -0,0 +1,1 @@",
+    "+print(1)",
+    "diff --git a/.tmp-star-qa/a.log b/.tmp-star-qa/a.log",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/.tmp-star-qa/a.log",
+    "@@ -0,0 +1,1 @@",
+    "+ok",
+    "diff --git a/shots/demo.png b/shots/demo.png",
+    "new file mode 100644",
+    "diff --git a/src/app.py b/src/app.py",
+    "--- a/src/app.py",
+    "+++ b/src/app.py",
+    "@@ -1 +1 @@",
+    "-a",
+    "+b",
+  ].join("\n");
+  const files = parseUnifiedDiffFiles(mixed);
+  assert.equal(files.length, 1);
+  assert.equal(files[0].path, "src/app.py");
+  assert.equal(files[0].added, 1);
+  assert.equal(files[0].deleted, 1);
+});

@@ -120,6 +120,32 @@ def _compatible_models(api_format: str) -> list[dict]:
     return items
 
 
+def _check_engine_auth(engine_id: str, compatible_models: list[dict]) -> tuple[bool, str]:
+    """探测外部 CLI 是否已具备可用鉴权（避免未配 key 的 CLI 被选为默认双路引擎）。"""
+    eid = (engine_id or "").lower()
+    if eid == "claude":
+        ok = bool(compatible_models or os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+        return ok, ("" if ok else "需在模型中心配置 anthropic 供应商或设置 ANTHROPIC_API_KEY")
+    if eid == "codex":
+        ok = bool(compatible_models or os.environ.get("OPENAI_API_KEY"))
+        return ok, ("" if ok else "需在模型中心配置 openai 供应商或设置 OPENAI_API_KEY")
+    if eid == "gemini":
+        if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or os.environ.get("GOOGLE_GENAI_USE_VERTEXAI"):
+            return True, ""
+        settings_path = Path.home() / ".gemini" / "settings.json"
+        if settings_path.is_file():
+            try:
+                cfg = json.loads(settings_path.read_text(encoding="utf-8"))
+                selected = (((cfg.get("security") or {}).get("auth") or {}).get("selectedType") or "").strip()
+                if selected:
+                    return True, ""
+            except Exception:
+                pass
+        return False, "需先配置 GEMINI_API_KEY 或完成 gemini 登录"
+    ok = bool(compatible_models)
+    return ok, ("" if ok else "未检测到可用鉴权配置")
+
+
 def probe_engines(force: bool = False) -> list[dict]:
     """探测所有声明的外部 CLI 引擎状态与兼容的系统模型列表。"""
     global _PROBE_CACHE, _PROBE_AT
@@ -149,9 +175,13 @@ def probe_engines(force: bool = False) -> list[dict]:
                 })
             _PROBE_CACHE = [dict(x) for x in base]
             _PROBE_AT = time.time()
-    # 动态附带当前模型中心里协议匹配的供应商/模型列表
+    # 动态附带当前模型中心里协议匹配的供应商/模型列表与鉴权就绪态
     for item in base:
-        item["compatible_models"] = _compatible_models(item["api_format"])
+        models = _compatible_models(item["api_format"])
+        item["compatible_models"] = models
+        auth_ready, auth_hint = _check_engine_auth(item["id"], models)
+        item["auth_ready"] = auth_ready
+        item["auth_hint"] = auth_hint
         item["installing"] = item["id"] in _INSTALLING
     return base
 
@@ -516,6 +546,13 @@ def run_cli_turn(
             yield ("answer_delta", {"mid": answer_mid, "text": final_text})
 
         elapsed = round(time.monotonic() - t0, 2)
+        has_usage = bool(usage_stats["prompt_tokens"] or usage_stats["completion_tokens"] or usage_stats["cached_tokens"])
+        recorded_usage = bool(prov and has_usage)
+        std_usage = {
+            "prompt_tokens": usage_stats["prompt_tokens"],
+            "completion_tokens": usage_stats["completion_tokens"],
+            "prompt_cache_hit_tokens": usage_stats["cached_tokens"],
+        }
         if append_history:
             agent.history.append(user_message)
             agent.history.append({
@@ -523,11 +560,26 @@ def run_cli_turn(
                 "content": final_text,
                 "_mid": answer_mid,
                 "_engine": engine_id,
-                "_stats": {"elapsed_s": elapsed, "usage": usage_stats},
+                "_stats": {
+                    "elapsed_s": elapsed,
+                    "provider_id": str(prov.get("id") or "") if prov else "",
+                    "model": resolved_model,
+                    "usage_recorded": recorded_usage,
+                    "usage": std_usage,
+                },
             })
-        if prov and (usage_stats["prompt_tokens"] or usage_stats["completion_tokens"]):
+        if recorded_usage:
             try:
-                db.record_usage(sid, "cli_" + engine_id, usage_stats, prov["name"], resolved_model)
+                db.record_usage(
+                    sid,
+                    "cli",
+                    {
+                        "engine": engine_id,
+                        "usage": std_usage,
+                    },
+                    str(prov.get("id") or ""),
+                    resolved_model,
+                )
             except Exception:
                 pass
         yield ("done", {

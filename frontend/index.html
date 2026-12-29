@@ -26,7 +26,7 @@
   <script>Icons.mount();</script>
   <link rel="stylesheet" href="style.css?v=20261228-g">
   <!-- 设计系统（2026-12 前端重做）：令牌层 + 组件视觉，必须加载在 style.css 之后 -->
-  <link rel="stylesheet" href="theme.css?v=20261229-cli1">
+  <link rel="stylesheet" href="theme.css?v=20261229-redesign2">
   <link rel="stylesheet" href="vendor/xterm/xterm.css">
   <!-- highlight.js 主题（代码块高亮配色，配合 .md-pre 的深色底）。
        marked / DOMPurify / hljs 三个库 vendor 在 vendor/，任一缺失时
@@ -58,39 +58,37 @@
     <!-- 侧栏收起时的左边缘热区：鼠标滑到这里自动弹出悬浮的会话栏（见 app.js） -->
     <div id="side-hover" class="side-hover hidden" title="悬停显示会话栏"></div>
 
-    <!-- 左侧：任务列表 + 配置 -->
+    <!-- 左侧：任务列表 + 工具（Linear / Claude Desktop 极简风格） -->
     <aside class="sidebar">
       <div class="side-head">
         <span class="brand"><img class="brand-mark" src="assets/icon.svg?v=20261224-bf" alt="" aria-hidden="true"><span>豆沙包coding</span></span>
-        <button id="new-task" class="new-task" type="button" title="新建任务"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg><span>新任务</span></button>
-        <button id="side-collapse" class="side-collapse" type="button" title="收起侧栏" aria-label="收起侧栏"><svg class="ico" aria-hidden="true"><use href="#i-panel-left"/></svg></button>
+        <div class="side-head-acts">
+          <button id="cmd-palette-btn" class="side-icon-btn cmd-trigger" type="button" title="搜索 / 命令面板 (⌘K)" aria-label="打开命令面板"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-search"/></svg></button>
+          <button id="side-collapse" class="side-collapse side-icon-btn" type="button" title="收起侧栏" aria-label="收起侧栏"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-panel-left"/></svg></button>
+        </div>
+      </div>
+      <div class="side-new-row">
+        <button id="new-task" class="new-task" type="button" title="新建对话"><span class="new-task-l"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg><span>新建对话</span></span><span class="side-quick-kbd">⌘N</span></button>
+        <button id="task-filter-toggle" class="side-filter-btn" type="button" title="按标题过滤任务" aria-label="按标题过滤任务" aria-expanded="false"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-sliders-horizontal"/></svg></button>
+      </div>
+      <!-- 会话过滤：默认收起，点漏斗/放大镜展开；⌘K 打开命令面板、Esc 清空 -->
+      <div id="task-filter-wrap" class="task-filter hidden">
+        <svg class="task-filter-ico" width="14" height="14" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="task-filter" type="search" placeholder="过滤任务或项目…" autocomplete="off"
+               title="按标题过滤会话（Esc 清空）">
       </div>
       <div class="task-label">
         任务
         <button id="archive-btn" class="archive-btn" title="归档区">
-          <svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-archive"/></svg><span>归档</span><span id="archive-count" class="archive-count" hidden>0</span>
+          <svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-archive"/></svg><span>归档</span><span id="archive-count" class="archive-count" hidden>0</span>
         </button>
-      </div>
-      <!-- 会话过滤：纯客户端按标题过滤，⌘K/Ctrl+K 聚焦、Esc 清空。
-           逻辑在 session_list.js（过滤生效期间禁用拖动，见那里的说明） -->
-      <div class="task-filter">
-        <svg class="task-filter-ico" width="14" height="14" aria-hidden="true"><use href="#i-search"/></svg>
-        <input id="task-filter" type="search" placeholder="搜索任务" autocomplete="off"
-               title="按标题过滤会话（⌘K 聚焦 · Esc 清空）">
       </div>
       <ul id="task-list" class="task-list"></ul>
-      <button id="exp-open" class="new-task" type="button"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-flask-conical"/></svg><span>实验与运行记录</span></button>
-
-      <!-- 左下角快捷条（Cmd+K 命令面板 + Light/Dark 双主题一键切换） -->
-      <div class="side-quick-bar">
-        <button id="cmd-palette-btn" class="side-quick-btn cmd-trigger" type="button" title="打开命令面板 (⌘K)">
-          <span>命令面板</span>
-          <span class="side-quick-kbd">⌘K</span>
-        </button>
-        <button id="theme-toggle-btn" class="side-quick-btn icon-only" type="button" title="切换深浅色主题" aria-label="切换深浅色主题"></button>
+      <div class="side-tools">
+        <button id="exp-open" class="new-task side-tool-item" type="button"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-flask-conical"/></svg><span>实验与运行记录</span></button>
       </div>
 
-      <!-- 左下角：头像 + 用户名，点击打开设置面板 -->
+      <!-- 左下角：头像 + 用户名，点击打开极简设置弹层 -->
       <button id="user-btn" class="user-btn">
         <span id="user-avatar" class="user-avatar">牛</span>
         <span id="user-name" class="user-name">—</span>
@@ -452,29 +450,36 @@
     </div>
   </div>
 
-  <!-- 左下角用户设置面板：账号信息 + 模型概览 + 退出 -->
+  <!-- 左下角极简账户弹层（仅保留高频操作，无冗余模型副标与 SQLite 文案） -->
   <div id="user-pop" class="user-pop hidden">
-    <div class="up-row up-head">
+    <div class="up-head">
       <span id="pop-avatar" class="user-avatar">牛</span>
       <div class="up-who">
         <b id="pop-name">—</b>
-        <span class="hint">已登录</span>
+        <i class="up-online-dot" aria-hidden="true"></i>
       </div>
     </div>
-    <div class="up-sec">模型配置</div>
-    <div class="up-row"><span>当前模型</span><b id="up-model" class="mono">—</b></div>
-    <div class="up-row"><span>供应商</span><b id="up-provider">—</b></div>
-    <div class="up-row"><span>上下文窗口</span><b id="up-window" class="mono">—</b></div>
-    <button id="up-manage" class="up-btn"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-settings-2"/></svg> 管理模型</button>
-    <div class="up-sec">外观</div>
-    <div class="up-theme" role="radiogroup" aria-label="界面主题">
-      <button type="button" class="up-theme-opt" data-theme-mode="light" role="radio"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-sun"/></svg>浅色</button>
-      <button type="button" class="up-theme-opt" data-theme-mode="dark" role="radio"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-moon"/></svg>深色</button>
-      <button type="button" class="up-theme-opt" data-theme-mode="system" role="radio"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-monitor"/></svg>跟随系统</button>
+    <div class="up-menu">
+      <button id="up-manage" class="up-menu-item" type="button">
+        <span class="up-mi-l"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-settings-2"/></svg><span>模型设置与用量中心</span></span>
+        <span class="up-mi-r">›</span>
+      </button>
+      <div class="up-theme-row">
+        <span class="up-theme-lbl">界面外观</span>
+        <div class="up-theme" role="radiogroup" aria-label="界面主题">
+          <button type="button" class="up-theme-opt" data-theme-mode="light" role="radio" title="浅色外观">浅</button>
+          <button type="button" class="up-theme-opt" data-theme-mode="dark" role="radio" title="深色外观">深</button>
+          <button type="button" class="up-theme-opt" data-theme-mode="system" role="radio" title="跟随系统">系统</button>
+        </div>
+      </div>
+      <button id="up-cmd" class="up-menu-item" type="button">
+        <span class="up-mi-l"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-search"/></svg><span>命令面板与快捷键</span></span>
+        <span class="side-quick-kbd">⌘K</span>
+      </button>
     </div>
-    <div class="up-sec">数据</div>
-    <p class="hint up-hint">任务与对话保存在本机 agent_data.db（SQLite），重启不丢。</p>
-    <button id="pop-logout" class="up-btn danger"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-log-out"/></svg> 退出登录</button>
+    <div class="up-foot">
+      <button id="pop-logout" class="up-menu-item danger" type="button"><span class="up-mi-l"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-log-out"/></svg><span>退出登录</span></span></button>
+    </div>
   </div>
 
   <!-- 记忆面板：两层记忆的查看/编辑/删除/换层。
@@ -672,10 +677,30 @@
     <footer><span id="message-skill-status" role="status"></span><button id="message-skill-retry" type="button" hidden>重试加载</button><button id="message-skill-copy" type="button" disabled>复制指令</button></footer>
   </div>
   <div id="skill-picker" class="skill-picker" popover="auto" role="dialog" aria-label="选择技能">
-    <header><strong>选择技能</strong><button id="sp-close" type="button" aria-label="关闭技能选择"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button></header>
-    <input id="sp-search" placeholder="搜索技能…（也可在输入框输入 $）" aria-label="搜索技能">
-    <div id="sp-list"></div><div id="sp-detail" hidden></div>
-    <footer><button id="sp-new" type="button"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-plus"/></svg> 新建技能</button><button id="sp-manage" type="button">管理技能 <svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-arrow-right"/></svg></button></footer>
+    <div class="sp-search-bar">
+      <svg class="ico sp-search-ico" width="15" height="15" aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="sp-search" placeholder="搜索技能名称或用途…（输入框打 / 快速唤起）" aria-label="搜索技能" autocomplete="off">
+      <button id="sp-close" class="sp-esc-btn" type="button" aria-label="关闭技能选择">ESC</button>
+    </div>
+    <div class="sp-cat-bar">
+      <div id="sp-cats" class="sp-cats" role="tablist" aria-label="技能分类"></div>
+      <span id="sp-stat" class="sp-stat"></span>
+    </div>
+    <div class="sp-split">
+      <div id="sp-list" class="sp-list"></div>
+      <div id="sp-detail" class="sp-detail-pane"></div>
+    </div>
+    <footer>
+      <div class="sp-foot-left">
+        <span class="sp-kbd-hint"><kbd>↑↓</kbd> 切换</span>
+        <span class="sp-kbd-hint"><kbd>↵</kbd> 勾选</span>
+        <button id="sp-new" type="button"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-plus"/></svg> 新建技能</button>
+      </div>
+      <div class="sp-foot-right">
+        <button id="sp-manage" type="button">管理技能库 <svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-arrow-right"/></svg></button>
+        <button id="sp-done" class="sp-done-btn" type="button">完成</button>
+      </div>
+    </footer>
     <p id="sp-status" role="status"></p>
   </div>
   <dialog id="skills-dialog" class="skills-dialog" aria-labelledby="skills-title">
@@ -716,8 +741,8 @@
   <script src="device_mode.js?v=20261225-d"></script>
   <script src="drafts.js?v=20261225-d"></script>
   <script src="bubble_actions.js?v=20261225-d"></script>
-  <script src="blocks.js?v=20261226-a"></script>
-  <script src="render_blocks.js?v=20261228-b"></script>
+  <script src="blocks.js?v=20261229-dual1"></script>
+  <script src="render_blocks.js?v=20261229-dual1"></script>
   <!-- 回合状态机与排队队列的纯逻辑（有单测：queue_state.test.mjs）。
        与 blocks.js / render_blocks.js 同属"纯模块 + 单测"三层：数据→结构、
        结构→DOM、状态→动作。必须排在 app.js 之前。 -->
@@ -728,18 +753,19 @@
   <script src="image_editor.js?v=20261225-d"></script>
   <script src="server_queue.js?v=20261226-b"></script>
   <script src="conversation_inputs.js?v=20261226-b"></script>
-  <script src="app.js?v=20261229-cli1"></script>
-  <script src="cli_engines.js?v=20261229-cli1"></script>
-  <script src="model_center.js?v=20261228-d"></script>
+  <script src="app.js?v=20261229-redesign2"></script>
+  <script src="dual_board.js?v=20261229-dual2"></script>
+  <script src="cli_engines.js?v=20261229-dual3"></script>
+  <script src="model_center.js?v=20261229-cli1"></script>
   <script src="browser_view.js?v=20261228-g"></script>
   <script src="skills_state.js?v=20261225-d"></script>
-  <script src="skills_view.js?v=20261229-slash-skills"></script>
+  <script src="skills_view.js?v=20261229-redesign2"></script>
   <script src="project_context_view.js?v=20261228-a"></script>
   <script src="experiments_view.js?v=20261225-d"></script>
   <script src="experiments.js?v=20261225-d"></script>
 <script src="sql_completion.js?v=20261225-d"></script>
 <script src="sql_completion_ui.js?v=20261225-d"></script>
-<script src="databases.js?v=20261226-j"></script>
+<script src="databases.js?v=20261229-redesign2"></script>
 <script src="vendor/xterm/xterm.js"></script>
 <script src="vendor/xterm/addon-fit.js"></script>
 <script src="side_pane.js?v=20261225-s"></script>
@@ -747,6 +773,6 @@
 <script src="session_inspector.js?v=20261229-v4"></script>
 <script src="intent_guard.js?v=20261229-v4b"></script>
 <script src="evolution.js?v=20261228-c"></script>
-<script src="composer_dock.js?v=20261225-v"></script>
+<script src="composer_dock.js?v=20261229-filter1"></script>
 </body>
 </html>

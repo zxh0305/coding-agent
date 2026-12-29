@@ -92,9 +92,53 @@ def create(ws: Path) -> str | None:
         return None
 
 
-def _changed_fingerprint(ws, base, env=None, max_bytes=32 * 1024 * 1024):
+_EPHEMERAL_SEGMENTS = {
+    ".scratch",
+    ".tmp",
+    ".agent-memory",
+    ".pytest_cache",
+    "__pycache__",
+    "shots",
+}
+
+_EPHEMERAL_EXCLUDES = (
+    ":(exclude).scratch",
+    ":(exclude).tmp",
+    ":(glob,exclude)**/.scratch/**",
+    ":(glob,exclude)**/.tmp/**",
+    ":(glob,exclude).tmp-*",
+    ":(glob,exclude).tmp-*/**",
+    ":(glob,exclude)**/.tmp-*/**",
+    ":(exclude).agent-memory",
+    ":(glob,exclude)**/.agent-memory/**",
+    ":(exclude).pytest_cache",
+    ":(glob,exclude)**/.pytest_cache/**",
+    ":(exclude)__pycache__",
+    ":(glob,exclude)**/__pycache__/**",
+    ":(exclude)shots",
+    ":(glob,exclude)**/shots/**",
+    ":(glob,exclude)**/.DS_Store",
+    ":(exclude).DS_Store",
+)
+
+
+def _is_ephemeral_path(path: str) -> bool:
+    """判定路径是否属于临时草稿/测试脚本/截图/缓存目录（不纳入有效项目改动）。"""
+    parts = [seg for seg in str(path or "").replace("\\", "/").split("/") if seg]
+    if not parts:
+        return False
+    if parts[-1] == ".DS_Store":
+        return True
+    for seg in parts:
+        if seg in _EPHEMERAL_SEGMENTS or seg.startswith(".tmp-"):
+            return True
+    return False
+
+
+def _changed_fingerprint(ws, base, env=None, max_bytes=32 * 1024 * 1024,
+                         pathspecs: tuple[str, ...] = ()):
     digest, total = hashlib.sha256(), 0
-    paths = _git(ws, "diff", "--name-only", "-z", base, "--", env=env).split("\0")
+    paths = _git(ws, "diff", "--name-only", "-z", base, "--", *pathspecs, env=env).split("\0")
     for name in sorted(path for path in paths if path):
         path = ws / name
         digest.update(name.encode() + b"\0")
@@ -119,7 +163,7 @@ def _changed_fingerprint(ws, base, env=None, max_bytes=32 * 1024 * 1024):
 
 
 def diff(ws: Path, base: str, max_chars: int = MAX_DIFF_CHARS) -> dict:
-    """base 快照 → 当前工作树的完整改动，包含未跟踪的新文件。
+    """base 快照 → 当前工作树的完整改动，包含未跟踪的新文件（自动排除临时产物）。
 
     未跟踪文件经**临时索引**纳入（GIT_INDEX_FILE 指向 mkstemp 出来的文件，
     read-tree 到 base 后 `add -N` 再 diff）：用户真实的 .git/index 一个字节
@@ -129,7 +173,9 @@ def diff(ws: Path, base: str, max_chars: int = MAX_DIFF_CHARS) -> dict:
     # 的路径会被 core.quotePath 包成 "new.py"，按行切再截前两字符就把引号
     # 一起切掉了，pathspec 直接不匹配（实测过）。
     untracked = [p for p in _git(ws, "ls-files", "-z", "--others",
-                                 "--exclude-standard").split("\0") if p]
+                                 "--exclude-standard").split("\0")
+                 if p and not _is_ephemeral_path(p)]
+    pathspecs = _EPHEMERAL_EXCLUDES
     if untracked:
         fd, idx = tempfile.mkstemp(prefix="agent-snapshot-")
         os.close(fd)
@@ -137,18 +183,18 @@ def diff(ws: Path, base: str, max_chars: int = MAX_DIFF_CHARS) -> dict:
             env = dict(os.environ, GIT_INDEX_FILE=idx)
             _git(ws, "read-tree", base, env=env)
             _git(ws, "add", "-N", "--", *untracked, env=env)
-            text = _git(ws, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, "--", env=env)
-            version = _changed_fingerprint(ws, base, env)
-            stat_text = _git(ws, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--stat", base, "--", env=env).strip()
+            text = _git(ws, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, "--", *pathspecs, env=env)
+            version = _changed_fingerprint(ws, base, env, pathspecs=pathspecs)
+            stat_text = _git(ws, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--stat", base, "--", *pathspecs, env=env).strip()
         finally:
             try:
                 os.unlink(idx)
             except OSError:
                 pass
     else:
-        text = _git(ws, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, "--")
-        version = _changed_fingerprint(ws, base)
-        stat_text = _git(ws, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--stat", base, "--").strip()
+        text = _git(ws, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, "--", *pathspecs)
+        version = _changed_fingerprint(ws, base, pathspecs=pathspecs)
+        stat_text = _git(ws, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--stat", base, "--", *pathspecs).strip()
 
     return {"base": base, "stat": stat_text, "diff": text[:max_chars],
             "fingerprint": version,

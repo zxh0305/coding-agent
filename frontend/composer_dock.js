@@ -9,8 +9,29 @@
 (function () {
   "use strict";
 
+  var EPHEMERAL_SEGMENTS = {
+    ".scratch": true,
+    ".tmp": true,
+    ".agent-memory": true,
+    ".pytest_cache": true,
+    "__pycache__": true,
+    "shots": true,
+  };
+
+  function isEphemeralPath(p) {
+    var parts = String(p || "").replace(/\\/g, "/").split("/").filter(Boolean);
+    if (!parts.length) return false;
+    if (parts[parts.length - 1] === ".DS_Store") return true;
+    for (var i = 0; i < parts.length; i++) {
+      var seg = parts[i];
+      if (EPHEMERAL_SEGMENTS[seg] || seg.indexOf(".tmp-") === 0) return true;
+    }
+    return false;
+  }
+
   /**
    * 将 unified diff 文本解析为逐文件列表：[{ path, status, added, deleted, diff }]。
+   * 自动过滤临时草稿、测试产物、截图与缓存目录，仅保留项目内有效文件改动。
    */
   function parseUnifiedDiffFiles(diffText) {
     var raw = String(diffText || "").trim();
@@ -34,7 +55,7 @@
         else if (ln.startsWith("+") && !ln.startsWith("+++")) added += 1;
         else if (ln.startsWith("-") && !ln.startsWith("---")) deleted += 1;
       }
-      if (!path) continue;
+      if (!path || isEphemeralPath(path)) continue;
       files.push({ path: path, status: status, added: added, deleted: deleted, diff: sec.trim() });
     }
     return files;

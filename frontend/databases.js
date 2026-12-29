@@ -25,7 +25,7 @@
   chip.title = '数据库工作台';
   chip.setAttribute('aria-label', '数据库工作台');
   chip.setAttribute('aria-haspopup', 'dialog');
-  chip.innerHTML = icon('database', 16) + '<span class="chip-label">数据库工作台</span>';
+  chip.innerHTML = icon('database', 15) + '<span class="chip-label">数据库工作台</span>';
   document.getElementById('exp-open')?.before(chip);
 
   // 主工作台弹窗（完全独立的 db2-dialog 命名空间，避免与旧版 style.css 冲突）
@@ -51,24 +51,39 @@
     <div class="db2-body">
       <aside class="db2-sidebar">
         <div class="db2-side-sec db2-conn-sec">
-          <div class="db2-side-head">
-            <span>数据库连接</span>
-            <button id="db2-add-conn" class="db2-link-btn" type="button">＋ 新建</button>
-          </div>
           <select id="db-list" hidden aria-label="数据库连接"></select>
-          <div id="db2-conn-list" class="db2-conn-list"></div>
+          <div class="db2-sw-row">
+            <button id="db2-switcher-btn" class="db2-switcher-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="点击切换数据库连接">
+              <span class="db2-sw-main">
+                <span class="db2-sw-top">
+                  <i id="db2-sw-dot" class="db2-dot"></i>
+                  <span id="db2-sw-name" class="db2-sw-name">未选择连接</span>
+                  <span id="db2-sw-env" class="db2-mini-badge env-dev">DEV</span>
+                </span>
+                <span id="db2-sw-sub" class="db2-sw-sub">点击添加或切换连接</span>
+              </span>
+              <span class="db2-sw-caret" aria-hidden="true">${icon('chevrons-up-down', 14)}</span>
+            </button>
+            <button id="db2-add-conn" class="db2-sw-add" type="button" title="新建数据库连接" aria-label="新建数据库连接">${icon('plus', 15)}</button>
+          </div>
         </div>
         <div class="db2-side-sec db2-tree-sec">
           <div class="db2-side-head">
             <span id="db2-tree-title">表与视图</span>
-            <button id="db2-refresh-tables" class="db2-link-btn muted" type="button">刷新</button>
+            <div class="db2-tree-tools">
+              <div class="db2-tree-seg" role="group" aria-label="筛选表">
+                <button id="db2-tf-all" class="db2-tf-btn active" type="button">全部</button>
+                <button id="db2-tf-fav" class="db2-tf-btn" type="button">常用</button>
+              </div>
+              <button id="db2-refresh-tables" class="db2-icon-btn" type="button" title="刷新表列表" aria-label="刷新表列表">${icon('refresh-cw', 13)}</button>
+            </div>
           </div>
           <div class="db2-search-wrap">${icon('search', 13)}<input id="db-search" type="text" placeholder="搜索表名或注释…" aria-label="搜索表名"></div>
           <div id="db-table-list" class="db2-table-list"></div>
-          <div class="db2-pager">
+          <div id="db2-pager-wrap" class="db2-pager" hidden>
             <button id="db-table-prev" type="button">上一页</button>
             <span id="db-table-page"></span>
-            <button id="db-table-next" type="button">下一页</button>
+            <button id="db-table-next" type="button">加载更多</button>
           </div>
         </div>
       </aside>
@@ -186,6 +201,17 @@
           <div id="db2-audit-list" class="db2-audit-list"></div>
         </section>
       </main>
+    </div>
+    <div id="db2-conn-pop" class="db2-conn-pop hidden" role="listbox" aria-label="切换数据库连接">
+      <div class="db2-conn-pop-search">
+        ${icon('search', 13)}
+        <input id="db2-conn-search" type="text" placeholder="搜索连接名、库名或主机…" autocomplete="off">
+      </div>
+      <div id="db2-conn-list" class="db2-conn-list"></div>
+      <div class="db2-conn-pop-foot">
+        <span id="db2-conn-count" class="db2-muted">共 0 个连接</span>
+        <button id="db2-conn-pop-add" class="db2-link-btn" type="button">＋ 新建连接</button>
+      </div>
     </div>
     <div id="db2-toast" class="db2-toast hidden" role="alert">
       <span id="db2-toast-msg"></span>
@@ -567,41 +593,181 @@
       : '请先添加数据库连接';
   }
 
+  const FAV_KEY = 'db2_fav_tables_v1';
+  let tableFilterMode = 'all';
+  let catalogItems = [];
+  function readFavMap() {
+    try { const obj = JSON.parse(localStorage.getItem(FAV_KEY) || '{}'); return obj && typeof obj === 'object' ? obj : {}; } catch { return {}; }
+  }
+  function isFavTable(connId, name) {
+    const arr = readFavMap()[connId];
+    return Array.isArray(arr) && arr.includes(name);
+  }
+  function toggleFavTable(connId, name) {
+    const map = readFavMap();
+    const arr = Array.isArray(map[connId]) ? map[connId].slice() : [];
+    const idx = arr.indexOf(name);
+    if (idx >= 0) arr.splice(idx, 1); else arr.push(name);
+    map[connId] = arr;
+    try { localStorage.setItem(FAV_KEY, JSON.stringify(map)); } catch {}
+  }
+  function closeConnPop() {
+    const pop = el('db2-conn-pop');
+    if (pop) pop.classList.add('hidden');
+    el('db2-switcher-btn')?.setAttribute('aria-expanded', 'false');
+  }
+  function positionConnPop() {
+    const pop = el('db2-conn-pop');
+    const btn = el('db2-switcher-btn');
+    if (!pop || !btn || pop.classList.contains('hidden')) return;
+    const dlgRect = dialog.getBoundingClientRect();
+    const swRect = btn.getBoundingClientRect();
+    const popW = Math.min(316, Math.max(220, dlgRect.width - 20));
+    pop.style.width = `${popW}px`;
+    const left = Math.max(10, Math.min(swRect.left - dlgRect.left, dlgRect.width - popW - 10));
+    const top = Math.max(10, swRect.bottom - dlgRect.top + 6);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+  }
   function renderConnections() {
+    const cur = activeConn();
+    const swName = el('db2-sw-name'), swEnv = el('db2-sw-env'), swSub = el('db2-sw-sub'), swDot = el('db2-sw-dot');
+    if (cur) {
+      const env = String(cur.env || 'dev').toLowerCase();
+      const kind = String(cur.kind || 'db').toLowerCase() === 'postgresql' ? 'PG' : String(cur.kind || 'db').toUpperCase();
+      const dbSub = (cur.database || (cur.path || '').split(/[\\/]/).pop() || '') + (cur.ssh_enabled ? ' · SSH' : '');
+      const connected = connectionStates[cur.id] === true;
+      const isConnecting = connectingIds.has(cur.id);
+      if (swName) swName.textContent = cur.name || '未命名连接';
+      if (swEnv) { swEnv.textContent = env.toUpperCase(); swEnv.className = `db2-mini-badge env-${env}`; }
+      if (swSub) swSub.textContent = `${kind} · ${dbSub}` + (isConnecting ? ' · 连接中…' : connected ? '' : ' · 未连接');
+      if (swDot) swDot.className = `db2-dot ${isConnecting ? 'busy' : connected ? 'on' : env === 'prod' ? 'env-prod' : ''}`;
+    } else {
+      if (swName) swName.textContent = '未选择连接';
+      if (swEnv) { swEnv.textContent = 'DEV'; swEnv.className = 'db2-mini-badge env-dev'; }
+      if (swSub) swSub.textContent = '点击右侧 + 添加连接';
+      if (swDot) swDot.className = 'db2-dot';
+    }
+
     const list = el('db2-conn-list');
+    const countEl = el('db2-conn-count');
+    if (countEl) countEl.textContent = `共 ${connections.length} 个连接`;
     list.replaceChildren();
     if (!connections.length) {
-      list.innerHTML = '<div class="db2-side-empty">暂无连接，点击「＋ 新建」</div>';
+      list.innerHTML = '<div class="db2-side-empty">暂无连接，点击「＋ 新建连接」</div>';
       renderTopbar();
       return;
     }
-    for (const item of connections) {
-      const card = document.createElement('div');
-      card.className = 'db2-conn-card' + (item.id === el('db-list').value ? ' active' : '');
-      const env = String(item.env || 'dev').toLowerCase();
-      const kind = String(item.kind || 'db').toLowerCase() === 'postgresql' ? 'PG' : String(item.kind || 'db').toUpperCase();
-      const connected = connectionStates[item.id] === true;
-      const isConnecting = connectingIds.has(item.id);
-      const stCls = isConnecting ? 'busy' : connected ? 'on' : 'off';
-      const stTxt = isConnecting ? '连接中…' : connected ? '已连接' : '未连接';
-      const dbSub = (item.database || (item.path || '').split(/[\\/]/).pop() || '') + (item.ssh_enabled ? ' (SSH)' : '');
-      card.innerHTML = `
-        <div class="db2-cc-top">
-          <span class="db2-cc-name" title="${escHtml(item.name)}">${escHtml(item.name)}</span>
-          <span class="db2-mini-badge env-${env}">${env.toUpperCase()}</span>
-        </div>
-        <div class="db2-cc-sub">
-          <span class="db2-cc-db" title="${escHtml(kind + ' · ' + dbSub)}">${escHtml(kind)} · ${escHtml(dbSub)}</span>
-          <span class="db2-cc-status ${stCls}"><i class="db2-dot ${stCls}"></i>${stTxt}</span>
-        </div>`;
-      card.onclick = () => {
-        if (executing) return;
-        el('db-list').value = item.id;
-        el('db-list').dispatchEvent(new Event('change'));
-      };
-      list.append(card);
+    const q = (el('db2-conn-search')?.value || '').trim().toLowerCase();
+    const groups = [
+      ['prod', '生产环境 (PROD)'],
+      ['stg', '测试 / 预发 (STG)'],
+      ['dev', '本地 / 开发 (DEV)'],
+    ];
+    let rendered = 0;
+    for (const [envKey, envTitle] of groups) {
+      const items = connections.filter(item => {
+        const e = String(item.env || 'dev').toLowerCase();
+        if (e !== envKey) return false;
+        if (!q) return true;
+        return `${item.name || ''} ${item.database || ''} ${item.host || ''} ${item.path || ''} ${item.aliases || ''}`.toLowerCase().includes(q);
+      });
+      if (!items.length) continue;
+      const hd = document.createElement('div');
+      hd.className = 'db2-conn-grp-hd';
+      hd.textContent = envTitle;
+      list.append(hd);
+      for (const item of items) {
+        rendered++;
+        const card = document.createElement('button');
+        card.type = 'button';
+        const isActive = item.id === el('db-list').value;
+        card.className = 'db2-conn-card' + (isActive ? ' active' : '');
+        const env = String(item.env || 'dev').toLowerCase();
+        const kind = String(item.kind || 'db').toLowerCase() === 'postgresql' ? 'PG' : String(item.kind || 'db').toUpperCase();
+        const connected = connectionStates[item.id] === true;
+        const isConnecting = connectingIds.has(item.id);
+        const stCls = isConnecting ? 'busy' : connected ? 'on' : 'off';
+        const stTxt = isActive ? '当前' : (isConnecting ? '连接中…' : connected ? '已连接' : '未连接');
+        const dbSub = (item.database || (item.path || '').split(/[\\/]/).pop() || '') + (item.ssh_enabled ? ' (SSH)' : '');
+        card.innerHTML = `
+          <div class="db2-cc-top">
+            <span class="db2-cc-left"><i class="db2-dot ${isConnecting ? 'busy' : connected ? 'on' : 'env-' + env}"></i><span class="db2-cc-name" title="${escHtml(item.name)}">${escHtml(item.name)}</span></span>
+            <span class="db2-cc-status ${stCls}">${stTxt}</span>
+          </div>
+          <div class="db2-cc-sub">
+            <span class="db2-cc-db" title="${escHtml(kind + ' · ' + dbSub)}">${escHtml(kind)} · ${escHtml(dbSub)}</span>
+            <span class="db2-mini-badge env-${env}">${env.toUpperCase()}</span>
+          </div>`;
+        card.onclick = () => {
+          closeConnPop();
+          if (executing || item.id === el('db-list').value) return;
+          el('db-list').value = item.id;
+          el('db-list').dispatchEvent(new Event('change'));
+        };
+        list.append(card);
+      }
     }
+    if (!rendered) list.innerHTML = '<div class="db2-side-empty">没有匹配的连接</div>';
     renderTopbar();
+  }
+
+  function renderTableRows() {
+    const id = el('db-list').value;
+    const list = el('db-table-list');
+    list.replaceChildren();
+    const visible = catalogItems.filter(item => tableFilterMode === 'all' || isFavTable(id, item.name));
+    visible.sort((a, b) => Number(isFavTable(id, b.name)) - Number(isFavTable(id, a.name)));
+    el('db2-tree-title').textContent = tableFilterMode === 'fav'
+      ? `常用表 (${visible.length})`
+      : `表与视图 (${catalogItems.length}${hasTables ? '+' : ''})`;
+    for (const item of visible) {
+      const row = document.createElement('div');
+      row.className = 'db2-table-item' + (selectedTable === item.name ? ' active' : '');
+      row.title = item.comment || item.name;
+      const fav = isFavTable(id, item.name);
+      const rowsTxt = fmtRows(item.rows);
+      row.innerHTML = `
+        <button type="button" class="db2-ti-star ${fav ? 'is-fav' : ''}" title="${fav ? '取消常用' : '设为常用'}" aria-label="${fav ? '取消常用' : '设为常用'}">${fav ? '★' : '☆'}</button>
+        <span class="db2-ti-name">${escHtml(item.name)}</span>
+        ${rowsTxt ? `<span class="db2-ti-rows">${rowsTxt}</span>` : ''}
+        <button type="button" class="db2-ti-schema" title="查看表结构">结构</button>`;
+      row.querySelector('.db2-ti-star').onclick = e => {
+        e.stopPropagation();
+        toggleFavTable(id, item.name);
+        renderTableRows();
+      };
+      row.querySelector('.db2-ti-schema').onclick = e => {
+        e.stopPropagation();
+        selectedTable = item.name;
+        rowPage = 0; lastGridData = null; el('db2-where').value = '';
+        syncTabLabels(); renderTableRows();
+        switchTab('schema'); void run(viewSchema);
+      };
+      row.onclick = () => {
+        selectedTable = item.name;
+        rowPage = 0; lastGridData = null; el('db2-where').value = '';
+        syncTabLabels();
+        for (const n of list.children) n.classList.toggle('active', n === row);
+        if (activeTab === 'schema') void run(viewSchema);
+        else { switchTab('data'); void run(viewData); }
+      };
+      list.append(row);
+    }
+    if (!visible.length) {
+      list.innerHTML = `<div class="db2-side-empty">${tableFilterMode === 'fav' ? '还没有常用表，悬停表名点 ☆ 收藏' : '没有匹配的表'}</div>`;
+    }
+    // 平时 <= 100 张表直接整栏滚动直览，不显示丑分页条；超过 100 张才露出精致加载更多按钮
+    const pager = el('db2-pager-wrap');
+    if (pager) pager.hidden = true;
+    if (hasTables) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'db2-load-more';
+      more.textContent = `加载更多表（已显示 ${catalogItems.length} 张）…`;
+      more.onclick = () => { tablePage++; void run(v => loadCatalog(v, true)); };
+      list.append(more);
+    }
   }
 
   // ---------- 表目录 & 表视图 ----------
@@ -620,16 +786,20 @@
     if (tab === 'schema' && selectedTable) void run(viewSchema);
   }
 
-  async function loadCatalog(version) {
+  async function loadCatalog(version, append = false) {
     const id = el('db-list').value;
-    el('db-table-list').replaceChildren();
+    if (!append) {
+      catalogItems = [];
+      el('db-table-list').replaceChildren();
+    }
     if (!id) { el('db2-tree-title').textContent = '表与视图'; return; }
     if (connectionStates[id] === false) {
       el('db-table-list').innerHTML = '<div class="db2-side-empty">连接已断开，点击右上角「未连接 · 点击连接」</div>';
       return;
     }
-    connectingIds.add(id);
-    renderConnections();
+    if (!append) {
+      connectingIds.add(id);
+      renderConnections();
       try {
         await request({ action: 'connect', id }, version);
         connectionStates[id] = true;
@@ -642,32 +812,16 @@
         connectingIds.delete(id);
         renderConnections();
       }
+    }
     const data = await request({ action: 'catalog', id, page: tablePage, search }, version);
     hasTables = !!data.has_more;
-    el('db2-tree-title').textContent = `表与视图 (${data.items.length}${hasTables ? '+' : ''})`;
-    for (const item of data.items) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'db2-table-item' + (selectedTable === item.name ? ' active' : '');
-      btn.title = item.comment || item.name;
-      const rowsTxt = fmtRows(item.rows);
-      btn.innerHTML = `<span class="db2-ti-name">${escHtml(item.name)}</span>${rowsTxt ? `<span class="db2-ti-rows">${rowsTxt}</span>` : ''}`;
-      btn.onclick = () => {
-        selectedTable = item.name;
-        rowPage = 0;
-        lastGridData = null;
-        el('db2-where').value = '';
-        syncTabLabels();
-        for (const n of el('db-table-list').children) n.classList.toggle('active', n === btn);
-        if (activeTab === 'schema') void run(viewSchema);
-        else { switchTab('data'); void run(viewData); }
-      };
-      el('db-table-list').append(btn);
+    if (append) {
+      const seen = new Set(catalogItems.map(x => x.name));
+      for (const it of data.items) { if (!seen.has(it.name)) catalogItems.push(it); }
+    } else {
+      catalogItems = data.items || [];
     }
-    if (!data.items.length) el('db-table-list').innerHTML = '<div class="db2-side-empty">没有匹配的表</div>';
-    el('db-table-page').textContent = `第 ${tablePage + 1} 页`;
-    el('db-table-prev').disabled = !tablePage;
-    el('db-table-next').disabled = !hasTables;
+    renderTableRows();
   }
 
   async function viewData(version) {
@@ -1259,14 +1413,54 @@
     }, setSqlStatus);
   };
 
-  // 表浏览与搜索
+  // 连接切换器浮层与新建入口
+  el('db2-switcher-btn').onclick = e => {
+    e.stopPropagation();
+    const pop = el('db2-conn-pop');
+    const willOpen = pop.classList.contains('hidden');
+    if (willOpen) {
+      pop.classList.remove('hidden');
+      el('db2-switcher-btn').setAttribute('aria-expanded', 'true');
+      positionConnPop();
+      if (el('db2-conn-search')) { el('db2-conn-search').value = ''; el('db2-conn-search').focus(); }
+      renderConnections();
+    } else {
+      closeConnPop();
+    }
+  };
+  window.addEventListener('resize', () => { if (dialog.open) positionConnPop(); });
+  el('db2-conn-search').oninput = renderConnections;
+  el('db2-conn-pop-add').onclick = () => { closeConnPop(); el('db2-add-conn').click(); };
+  dialog.addEventListener('click', e => {
+    const pop = el('db2-conn-pop');
+    if (pop && !pop.classList.contains('hidden') && !pop.contains(e.target) && !e.target.closest('#db2-switcher-btn')) {
+      closeConnPop();
+    }
+  });
+  dialog.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !el('db2-conn-pop').classList.contains('hidden')) {
+      e.preventDefault(); e.stopPropagation(); closeConnPop();
+    }
+  }, true);
+
+  // 表筛选（全部 / 常用）与搜索
+  el('db2-tf-all').onclick = () => {
+    tableFilterMode = 'all';
+    el('db2-tf-all').classList.add('active'); el('db2-tf-fav').classList.remove('active');
+    renderTableRows();
+  };
+  el('db2-tf-fav').onclick = () => {
+    tableFilterMode = 'fav';
+    el('db2-tf-fav').classList.add('active'); el('db2-tf-all').classList.remove('active');
+    renderTableRows();
+  };
   el('db2-refresh-tables').onclick = () => { tablePage = 0; void run(loadCatalog); };
   el('db-search').oninput = () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => { search = el('db-search').value; tablePage = 0; void run(loadCatalog); }, 220);
   };
   el('db-table-prev').onclick = () => { if (tablePage) { tablePage--; void run(loadCatalog); } };
-  el('db-table-next').onclick = () => { if (hasTables) { tablePage++; void run(loadCatalog); } };
+  el('db-table-next').onclick = () => { if (hasTables) { tablePage++; void run(v => loadCatalog(v, true)); } };
   el('db2-where-run').onclick = () => { rowPage = 0; void run(viewData); };
   const isImeComposing = e => !!(e.isComposing || e.keyCode === 229);
   el('db2-where').addEventListener('keydown', e => { if (e.key === 'Enter' && !isImeComposing(e)) { rowPage = 0; void run(viewData); } });

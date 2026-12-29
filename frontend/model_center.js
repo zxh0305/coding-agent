@@ -17,6 +17,7 @@
   var KIND_META = {
     turn:         { label: "主对话",     color: "#3b82f6" },
     subagent:     { label: "子代理",     color: "#8b5cf6" },
+    cli:          { label: "外部 CLI",   color: "#0ea5e9" },
     evolution:    { label: "自进化",     color: "#10b981" },
     intent_guard: { label: "意图守卫",   color: "#f59e0b" },
     database_ai:  { label: "数据库 AI",  color: "#06b6d4" },
@@ -220,7 +221,7 @@
           '<section class="mc-panel mc-kinds-panel">' +
             '<div class="mc-kinds-head">' +
               '<span class="mc-panel-title">消耗来源拆解</span>' +
-              '<span class="mc-panel-sub">已接通 6 大 LLM 通道（含主对话 / 子代理 / 自进化 / 意图守卫 / 数据库 AI / 中断回合，升级后新调用起自动归账）</span>' +
+              '<span class="mc-panel-sub">已接通 7 大 LLM 通道（含主对话 / 子代理 / 外部 CLI / 自进化 / 意图守卫 / 数据库 AI / 中断回合，升级后新调用起自动归账）</span>' +
             '</div>' +
             '<div id="mc-kinds-bar" class="mc-kinds-bar"></div>' +
           '</section>' +
@@ -829,8 +830,8 @@
       byKind.set(r.kind || "turn", { calls: Number(r.calls) || 0, total: total });
     });
 
-    // 固定展示 6 大核心通道 + 任何已有消耗的辅助通道，让用户一眼确认全链路通道状态
-    var coreOrder = ["turn", "subagent", "evolution", "intent_guard", "database_ai", "aborted"];
+    // 固定展示 7 大核心通道 + 任何已有消耗的辅助通道，让用户一眼确认全链路通道状态
+    var coreOrder = ["turn", "subagent", "cli", "evolution", "intent_guard", "database_ai", "aborted"];
     var extraKeys = Array.from(byKind.keys()).filter(function (k) {
       return coreOrder.indexOf(k) < 0 && (byKind.get(k).total > 0 || byKind.get(k).calls > 0);
     });

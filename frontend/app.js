@@ -59,6 +59,7 @@ function showLogin() {
   sessionViewVersion++;
   if (window.ExperimentsUI) window.ExperimentsUI.close();
   if (window.SkillUI) SkillUI.reset();
+  if (window.CliEngines) CliEngines.setSession(null);
   Auth.clear();
   authToken = "";
   who = "";
@@ -640,6 +641,7 @@ async function doDeleteSession(id) {
     discardSessionQueue(id);
     renderQueueBar();
     currentSession = null;
+    if (window.CliEngines) CliEngines.setSession(null);
     rememberSession(null);   // 当前任务被删：刷新后回到新任务，不再自动打开已删会话
     resetStreamState();
     chatEl.innerHTML = "";
@@ -665,6 +667,7 @@ async function newTask(presetProject = null) {
   saveDraft?.(currentSession);   // 离开当前会话前存草稿
   closePicker();
   currentSession = null;
+  if (window.CliEngines) CliEngines.setSession(null);
   rememberSession(null);   // 用户主动开新任务：刷新后也回到新任务，不自动跳回旧会话
   setComposerArchived(false);
   sessionList?.clearDeleteConfirm();   // 新任务视图：取消挂着的删除确认
@@ -1269,6 +1272,7 @@ async function doSwitchSession(id, forceReload) {
   closeEvents();
   closePicker();
   currentSession = id;
+  if (window.CliEngines) CliEngines.setSession(id);
   rememberSession(id);   // 记录当前打开的会话，刷新后回到这里
   markSessionSeen(id);            // 进入即视为已读：清掉该任务的未读徽标
   resetStreamState();  // 流式状态随旧会话一起复位（事件流已在上一步断开）
@@ -4458,6 +4462,7 @@ function applyEvent(evt, seq) {
     metaEl = null; pendingCalls = [];
     thinkBox = null; thinkSeg = null; noteBox = null; curRoundNo = 0; roundNeedHead = true;
     subagentBox = null; subagentCards.clear();  // 子代理嵌套卡随回合重置
+    window.DualBoard?.resetLive();
     liveTracker.reset();  // 工具记账随回合重置（与 blocksFromEvents 的 turn_start 行为一致）
     // 服务端回合起点喂给记账器：补发/切会话场景下 qStart 为 0，traceTick 的
     // traceStart() 退回 tracker.startedAt——没有这条，秒数基准会漂移闪跳。
@@ -4576,6 +4581,8 @@ function applyEvent(evt, seq) {
     // 子代理过程（嵌套 trace，协议 §4.3）：按 parent 挂进当前 spawn_subagent
     // 调用行下方的嵌套卡；不进平铺配对、不计步数（与回放/记账器同一口径）。
     applySubagentEvent(evt);
+  } else if (t === "dual_board") {
+    window.DualBoard?.updateLive(evt);
   } else if (t === "permission_request") {
     liveTracker.feed(evt);  // 记账（tool_wait），DOM 由 showPermissionCard 画
     showPermissionCard(evt);
@@ -4690,6 +4697,7 @@ function applyEvent(evt, seq) {
       scrollBottom();
     }
   } else if (t === "turn_end") {
+    window.DualBoard?.finalizeLive();
     // 回合结束（服务端已落盘）：驱动排队队列推进的唯一信号——原来靠 POST
     // 收尾推进，现在 POST 立即返回，队列只能跟着回合生命周期走
     if (evt.user_mid) { historyMids.add(evt.user_mid); historyCompletedMids.add(evt.user_mid); }
@@ -5494,6 +5502,7 @@ async function performSend(item) {
       rememberSession(currentSession);   // 新会话实体化：刷新后回到这个任务
       if (lastSent?.nonce === item.nonce) lastSent.sessionId = currentSession;
       if (window.SkillUI) SkillUI.adoptSession(currentSession);
+      if (window.CliEngines) CliEngines.adoptSession(currentSession);
       localStorage.removeItem(`draft_${DRAFT_NEW}`);  // 新任务已实体化：清掉 __new__ 草稿位
       openEvents(currentSession);  // 立刻接事件流：turn_start 可能已在缓冲里等着补发
       loadWorkspace();             // 新任务按用户默认解析了自己的工作区，工具栏对齐
@@ -5647,11 +5656,11 @@ document.addEventListener("keydown", (e) => {
     const el = $(id);
     if (el && !el.classList.contains("hidden") && !el.classList.contains("hosted")) {
       el.classList.add("hidden");
-      if (pop === "git-pop") {
+      if (id === "git-pop") {
         $("git-branch-pop")?.classList.add("hidden");
         $("git-chip")?.classList.remove("is-active");
       }
-      if (pop === "attach-pop") {
+      if (id === "attach-pop") {
         $("attach-chip")?.classList.remove("is-active");
       }
     }
@@ -5714,15 +5723,32 @@ function toggleUserPop() {
   $("pop-name").textContent = who || "—";
   $("pop-avatar").textContent = (who || "牛").slice(0, 1);
   if (lastCfg) {
-    $("up-model").textContent = lastCfg.model || "—";
-    $("up-provider").textContent = lastCfg.provider_name || "—";
-    $("up-window").textContent = fmtWan(lastCfg.context_window) + " tokens";
+    if ($("up-model")) $("up-model").textContent = lastCfg.model || "—";
+    if ($("up-provider")) $("up-provider").textContent = lastCfg.provider_name || "—";
+    if ($("up-window")) $("up-window").textContent = fmtWan(lastCfg.context_window) + " tokens";
   }
   const rect = $("user-btn").getBoundingClientRect();
   pop.style.left = "10px";
   pop.style.bottom = (innerHeight - rect.top + 8) + "px";
   pop.classList.remove("hidden");
 }
+
+// 侧栏搜索过滤展开/收起 + 账户弹层「命令面板」入口
+$("task-filter-toggle")?.addEventListener("click", () => {
+  const wrap = $("task-filter-wrap");
+  const inp = $("task-filter");
+  if (!wrap || !inp) return;
+  const willOpen = wrap.classList.contains("hidden");
+  wrap.classList.toggle("hidden", !willOpen);
+  $("task-filter-toggle").setAttribute("aria-expanded", String(willOpen));
+  $("task-filter-toggle").classList.toggle("active", willOpen);
+  if (willOpen) { inp.focus(); }
+  else if (inp.value) { inp.value = ""; inp.dispatchEvent(new Event("input", { bubbles: true })); }
+});
+$("up-cmd")?.addEventListener("click", () => {
+  $("user-pop")?.classList.add("hidden");
+  $("cmd-palette-btn")?.click();
+});
 
 async function logoutNow() {
   try { await api("/api/auth/logout", { method: "POST" }); } catch { /* 掉线也继续本地登出 */ }
@@ -5743,11 +5769,11 @@ document.addEventListener("click", (e) => {
     if (!el.classList.contains("hidden") && !el.contains(e.target) && !inner
         && !e.target.closest?.("#" + btn)) {
       el.classList.add("hidden");
-      if (pop === "git-pop") {
+      if (id === "git-pop") {
         $("git-branch-pop")?.classList.add("hidden");
         $("git-chip")?.classList.remove("is-active");
       }
-      if (pop === "attach-pop") {
+      if (id === "attach-pop") {
         $("attach-chip")?.classList.remove("is-active");
       }
       if (pop === "ctx-pop") {

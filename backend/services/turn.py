@@ -300,8 +300,8 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                         _maybe_snapshot()  # 思考流是"切回来像没反应"的重灾区：跟着 delta 节流落快照
                     else:
                         bus.publish({"type": kind, **payload})
-                        if kind in ("tool_call", "tool_result"):
-                            _maybe_snapshot()  # 工具步骤同样进快照（非思考模型的回合只有工具流）
+                        if kind in ("tool_call", "tool_result", "dual_board"):
+                            _maybe_snapshot()  # 工具步骤与双路分栏同样进快照
                         if kind == "todo_update":
                             # 清单随会话持久化（迁移 19）：右上角清单浮窗在刷新/
                             # 切会话后仍能回放当前清单与完成状态，不再只存内存
