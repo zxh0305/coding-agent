@@ -608,10 +608,26 @@ _OUT_OF_WORKSPACE_FIND_RE = re.compile(
 _EXTERNAL_PIP_DOWNLOAD_RE = re.compile(
     r"(?:^|[;&|]\s*|\n\s*)(?:\S*python(?:\d+(?:\.\d+)*)?\s+-m\s+pip|pip3?)\s+download\b"
 )
+# ssh/scp/sftp 等远程连接命令：每次都卡在 TCP 超时或交互式认证上（单次 15~30s），
+# 实测一个回合连试 4~5 次（ssh -o ConnectTimeout=15 → ssh -p 32122 …）就吃掉 100s+，
+# 且为了找主机往往顺带翻 ~/.ssh 里的密钥/配置。只在【命令位置】匹配（行首 / ; /
+# && / || / 换行之后），避免误伤 `grep -E "Host|ssh" file`、`grep "ssh_host" .`
+# 这类把 ssh 当参数的检索命令；单竖线不作为命令分隔——grep 的裸 `|` 正则是合法参数。
+_SSH_CMD_RE = re.compile(
+    r"(?:^|;|&&|\|\||\n)\s*"
+    r"(?:\w+=\S+\s+)*"
+    r"(?:(?:sudo|timeout\s+\S+|env|command|nohup)\s+)*"
+    r"(?:[\w./~-]*/)?(?:ssh|scp|sftp|sshpass|mosh)(?=\s|$)"
+)
+# ~/.ssh（含 $HOME/.ssh、/root/.ssh、/home/*/.ssh、/Users/*/.ssh）是宿主凭据目录：
+# 既越出工作区边界，又含私钥/known_hosts，不允许进入命令参数或输出。
+_SSH_SECRET_PATH_RE = re.compile(
+    r"(?:~|\$HOME|\$\{HOME\}|/root|/home/[^/\s]+|/Users/[^/\s]+)/\.ssh(?:/|\b)"
+)
 
 
 def _check_workspace_bash_guard(command: str) -> str | None:
-    """拦截明显越出工作区的全盘扫描或外部源码下载，避免白白卡死 60-90 秒。"""
+    """拦截明显越出工作区的全盘扫描、外部源码下载与远程 ssh 探测，避免白白卡死 60-90 秒。"""
     if _OUT_OF_WORKSPACE_FIND_RE.search(command):
         return _err(
             "禁止在工作区之外执行全盘或大范围 find 扫描（耗时极长且越出工作区边界）",
@@ -623,6 +639,19 @@ def _check_workspace_bash_guard(command: str) -> str | None:
             "禁止使用 pip download 下载外部包源码",
             "请直接阅读当前工作区内的源码、git 历史与测试来定位和修复问题",
             code="EXTERNAL_DOWNLOAD_BLOCKED",
+        )
+    if _SSH_CMD_RE.search(command):
+        return _err(
+            "禁止通过 shell 发起 ssh/scp/sftp 远程连接：每次都卡在 TCP 超时或交互式认证上（单次 15~30s），"
+            "反复试探会把单回合拖到分钟级",
+            "本工作区任务基于仓库内源码与测试定位问题；确需远端信息时先向用户说明需求，由用户自行执行或显式授权",
+            code="REMOTE_SSH_BLOCKED",
+        )
+    if _SSH_SECRET_PATH_RE.search(command):
+        return _err(
+            "禁止读取 ~/.ssh 等宿主凭据目录（越出工作区边界，且含私钥/known_hosts）",
+            "只在工作区目录 `.` 内检索；部署/连接信息请读仓库内已脱敏的 deploy、justfile 或 skills 配置",
+            code="SSH_SECRET_PATH_BLOCKED",
         )
     return None
 

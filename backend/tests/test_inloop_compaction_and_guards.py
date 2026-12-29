@@ -170,6 +170,46 @@ class WorkspaceBashGuardTests(unittest.TestCase):
             self.assertFalse(res["ok"], f"should block: {cmd}")
             self.assertEqual(res.get("error_code"), "EXTERNAL_DOWNLOAD_BLOCKED")
 
+    def test_blocks_remote_ssh_commands(self):
+        import code_tools
+
+        for cmd in [
+            "ssh -o ConnectTimeout=15 maiya-aliyun 'grep -c ^BRAND_LOGO_FETCH_ENABLED /opt/maiya/app/.env'",
+            "ssh -p 32122 -o ConnectTimeout=12 -o BatchMode=yes deploy@47.93.227.168 'echo OK'",
+            "cd /tmp && scp ./a.txt deploy@47.93.227.168:/tmp/a.txt",
+            "FOO=1 ssh host uptime",
+            "timeout 20 ssh host uptime",
+        ]:
+            res = json.loads(code_tools.run_bash(cmd))
+            self.assertFalse(res["ok"], f"should block: {cmd}")
+            self.assertEqual(res.get("error_code"), "REMOTE_SSH_BLOCKED")
+
+    def test_blocks_ssh_credential_dir_access(self):
+        import code_tools
+
+        for cmd in [
+            "ls ~/.ssh/ 2>/dev/null; grep -n maiya-aliyun ~/.ssh/config 2>/dev/null | head",
+            "cut -d' ' -f1 ~/.ssh/known_hosts | tr ',' '\\n' | sort -u | head -20",
+            "cat $HOME/.ssh/id_rsa",
+            "grep -n '^Host' /Users/meta/.ssh/config | head -20",
+        ]:
+            res = json.loads(code_tools.run_bash(cmd))
+            self.assertFalse(res["ok"], f"should block: {cmd}")
+            self.assertEqual(res.get("error_code"), "SSH_SECRET_PATH_BLOCKED")
+
+    def test_ssh_guard_no_false_positive_on_search_commands(self):
+        import code_tools
+
+        for cmd in [
+            "grep -rn 'ssh' .agents/skills/maiya-geo-pg/ | head",
+            "grep -n '^Host' deploy/nginx.conf | head -20",
+            "grep -n '7897\\|ProxyCommand\\|ssh_host\\|MAIYA_PG\\|ssh ' .agents/skills/maiya-geo-pg/SKILL.md",
+            'grep -E "Host|ssh" deploy/app.conf',
+            "echo ssh host",
+            "rg -n 'sshd' backend | head",
+        ]:
+            self.assertIsNone(code_tools._check_workspace_bash_guard(cmd), f"should allow: {cmd}")
+
     def test_allows_workspace_find_and_normal_commands(self):
         import code_tools
 
