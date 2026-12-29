@@ -313,6 +313,15 @@ class SessionRoutes:
         mid = uuid.uuid4().hex
         user_message["_mid"] = mid
         user_message["_input_text"] = _text
+        _eng = str(body.get("engine") or "builtin").strip()
+        if _eng and _eng != "builtin":
+            user_message["_engine"] = _eng
+            if body.get("cli_engine"):
+                user_message["_cli_engine"] = str(body.get("cli_engine")).strip()
+            if body.get("cli_provider_id"):
+                user_message["_cli_provider_id"] = str(body.get("cli_provider_id")).strip()
+            if body.get("cli_model"):
+                user_message["_cli_model"] = str(body.get("cli_model")).strip()
         payload = [plain, user_message, atts]
         db.record_submission(self.user["id"], nonce, digest, sid, mid, workspace, payload,
                              new_session=not sid_or_none, initial_workspace=initial_workspace)

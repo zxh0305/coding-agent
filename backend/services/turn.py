@@ -213,10 +213,27 @@ def _run_round(sid: str, agent: Agent, plain: str, user_message: dict,
                 "web_fetch", "web_search", "read_memory", "list_memory",
             }
             try:
-                _turn_stream = (
-                    agent.run(plain, user_message, user_mid=user_mid, resume=True)
-                    if resume else agent.run(plain, user_message)
-                )
+                _eng = str((user_message or {}).get("_engine") or "builtin").strip()
+                if _eng == "dual":
+                    from services import dual_verify
+                    _cli_eng = str((user_message or {}).get("_cli_engine") or "claude").strip()
+                    _turn_stream = dual_verify.run_dual_turn(
+                        _cli_eng, sid, agent, plain, user_message,
+                        cli_provider_id=(user_message or {}).get("_cli_provider_id"),
+                        cli_model=(user_message or {}).get("_cli_model"),
+                    )
+                elif _eng and _eng != "builtin":
+                    from services import cli_engines
+                    _turn_stream = cli_engines.run_cli_turn(
+                        _eng, sid, agent, plain, user_message,
+                        provider_id=(user_message or {}).get("_cli_provider_id"),
+                        model=(user_message or {}).get("_cli_model"),
+                    )
+                else:
+                    _turn_stream = (
+                        agent.run(plain, user_message, user_mid=user_mid, resume=True)
+                        if resume else agent.run(plain, user_message)
+                    )
                 for kind, payload in _turn_stream:
                     # 诊断：轮与工具的边界事件（只记结构化字段，不记正文）
                     if kind == "round":

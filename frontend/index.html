@@ -26,7 +26,7 @@
   <script>Icons.mount();</script>
   <link rel="stylesheet" href="style.css?v=20261228-g">
   <!-- 设计系统（2026-12 前端重做）：令牌层 + 组件视觉，必须加载在 style.css 之后 -->
-  <link rel="stylesheet" href="theme.css?v=20261229-v4b">
+  <link rel="stylesheet" href="theme.css?v=20261229-cli1">
   <link rel="stylesheet" href="vendor/xterm/xterm.css">
   <!-- highlight.js 主题（代码块高亮配色，配合 .md-pre 的深色底）。
        marked / DOMPurify / hljs 三个库 vendor 在 vendor/，任一缺失时
@@ -174,6 +174,7 @@
             <div id="stat-bar" class="stat-bar hidden">
               <button class="stat-seg" id="stat-seg-ctx" title="查看上下文容量"><span class="stat-ico"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-circle-dashed"/></svg></span><span id="stat-ctx-label">—</span></button>
             </div>
+            <button id="engine-chip" class="chip" type="button" title="切换执行引擎（内置 Agent / Claude Code / Codex / 双路交叉会诊）"><svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span id="engine-label">内置</span></button>
             <button id="model-chip" class="chip" type="button" title="切换模型 / 管理模型"><svg class="ico" aria-hidden="true"><use href="#i-cpu"/></svg><span id="model-label">模型</span></button>
           </div>
           </div>
@@ -294,6 +295,7 @@
 
   <!-- 模型切换气泡：按供应商分组列出已启用模型。
        标题行区分两件事：任务内切换（只改这个任务）与设默认（新任务的初始模型） -->
+  <div id="engine-pop" class="engine-pop hidden" role="dialog" aria-label="执行引擎与双路会诊"></div>
   <div id="model-pop" class="model-pop hidden">
     <div id="model-pop-head" class="model-pop-head"></div>
     <!-- 切换后果提示：消除"切模型会不会影响别的任务/丢历史"的疑虑 -->
@@ -709,7 +711,7 @@
   <script src="trace_status.js?v=20261225-d"></script>
   <script src="trace_summary.js?v=20261225-d"></script>
   <script src="stream_buffer.js?v=20261225-h"></script>
-  <script src="live_trace.js?v=20261228-b"></script>
+  <script src="live_trace.js?v=20261229-cli1"></script>
   <script src="stall_runtime.js?v=20261225-d"></script>
   <script src="device_mode.js?v=20261225-d"></script>
   <script src="drafts.js?v=20261225-d"></script>
@@ -726,7 +728,8 @@
   <script src="image_editor.js?v=20261225-d"></script>
   <script src="server_queue.js?v=20261226-b"></script>
   <script src="conversation_inputs.js?v=20261226-b"></script>
-  <script src="app.js?v=20261229-drop1"></script>
+  <script src="app.js?v=20261229-cli1"></script>
+  <script src="cli_engines.js?v=20261229-cli1"></script>
   <script src="model_center.js?v=20261228-d"></script>
   <script src="browser_view.js?v=20261228-g"></script>
   <script src="skills_state.js?v=20261225-d"></script>

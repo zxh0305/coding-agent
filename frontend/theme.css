@@ -955,6 +955,63 @@ html[data-theme="dark"] .task.active {
 .trace-nested > summary { font-size: var(--fs-13); font-weight: 500; color: var(--fg-3); }
 .trace-nested > summary::before { margin-right: 6px; }
 
+/* ---------- 执行引擎切换胶囊 & CLI 管理气泡 ---------- */
+#engine-chip.is-active { background: var(--accent-bg, rgb(37 99 235 / 9%)); color: var(--accent); border-color: var(--accent-line, rgb(37 99 235 / 26%)); }
+#engine-chip.is-dual { font-weight: 550; }
+.engine-pop {
+  position: fixed; z-index: 95; width: 360px; max-width: calc(100vw - 24px);
+  background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--r-lg);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 16%); overflow: hidden; font-size: var(--fs-12);
+}
+.engine-pop.hidden { display: none; }
+.ep-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 9px 12px; background: var(--panel-c); border-bottom: 1px solid var(--line);
+  font-weight: 600; color: var(--fg-2);
+}
+.ep-ref-btn {
+  border: 1px solid var(--line); background: var(--panel); color: var(--fg-3);
+  font-size: 11px; padding: 2px 7px; border-radius: 5px; cursor: pointer;
+}
+.ep-ref-btn:hover { color: var(--fg); border-color: var(--line-3); }
+.ep-list { padding: 6px; display: flex; flex-direction: column; gap: 3px; max-height: 320px; overflow-y: auto; }
+.ep-sep { padding: 6px 8px 3px; font-size: 11px; font-weight: 550; color: var(--fg-4); }
+.ep-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 9px; border-radius: var(--r-md); cursor: pointer;
+  border: 1px solid transparent; transition: background var(--dur-fast), border-color var(--dur-fast);
+}
+.ep-row:hover { background: var(--fill-hover); }
+.ep-row.active { background: var(--accent-bg, rgb(37 99 235 / 8%)); border-color: var(--accent-line, rgb(37 99 235 / 24%)); }
+.ep-row.disabled { opacity: .65; cursor: default; }
+.ep-row.disabled:hover { background: transparent; }
+.ep-row-main { min-width: 0; flex: 1; }
+.ep-row-top { display: flex; align-items: center; gap: 6px; }
+.ep-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-4); flex: none; }
+.ep-dot.ok { background: var(--ok, #15803d); }
+.ep-row-title { font-weight: 550; color: var(--fg); }
+.ep-badge {
+  margin-left: auto; font-size: 10.5px; padding: 1px 6px; border-radius: 99px;
+  background: var(--fill-soft); color: var(--fg-4); border: 1px solid var(--line);
+}
+.ep-badge.ok { background: var(--ok-bg, rgb(21 128 61 / 8%)); color: var(--ok, #15803d); border-color: transparent; }
+.ep-row-desc { font-size: 11px; color: var(--fg-4); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ep-install-btn {
+  flex: none; border: 1px solid var(--line-2); background: var(--panel); color: var(--fg-2);
+  font-size: 11px; padding: 3px 8px; border-radius: 6px; cursor: pointer;
+}
+.ep-install-btn:hover { background: var(--fill-hover); color: var(--fg); }
+.ep-cfg {
+  padding: 9px 12px; border-top: 1px solid var(--line); background: var(--panel-c);
+  display: flex; flex-direction: column; gap: 7px;
+}
+.ep-field { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--fg-3); }
+.ep-field select {
+  height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line-2);
+  background: var(--panel); color: var(--fg); font-family: inherit; font-size: 12px;
+}
+.ep-note { font-size: 10.5px; color: var(--fg-4); }
+
 /* 回合内补充清单 */
 .turn-input-list { font-size: var(--fs-12); color: var(--fg-3); }
 .turn-input-list summary::before { color: var(--fg-4); }

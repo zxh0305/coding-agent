@@ -28,6 +28,7 @@ workspace/
 backend/experiments/cases/*/experiment.local.json
 
 # Portable local runtime
+.cli-tools/
 .venv/
 
 # 设计/规划等文档（本地参考稿，非代码，不进版本库）

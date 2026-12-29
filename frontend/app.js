@@ -5474,6 +5474,7 @@ async function performSend(item) {
     // 创建即绑定项目（原子——回合启动前落库）
     workspace: (creating && bindPath) || undefined,
     expected_workspace: creating ? undefined : (item.expectedWorkspace ?? confirmedWorkspace),
+    ...(window.CliEngines ? window.CliEngines.getSubmitParams() : {}),
   });
   try {
     item.state = "sending";

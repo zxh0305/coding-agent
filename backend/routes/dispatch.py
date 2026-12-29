@@ -233,6 +233,10 @@ class DispatchMixin:
                 # 任务清单：todo_write 落库后的最新一份（空数组 = 已清空）
                 return self._json({"todos": db.get_todos(sid)})
             return self._handle_session_messages(sid)
+        elif path == "/api/cli/engines":
+            from services import cli_engines
+            force = (self._query().get("refresh") or [""])[0] in ("1", "true")
+            return self._json({"engines": cli_engines.probe_engines(force=force)})
         elif path == "/api/memory":
             # 记忆（两层）：?layer=personal|project&session_id=&name=
             return self._handle_memory_list()
@@ -273,6 +277,11 @@ class DispatchMixin:
                 return self._handle_skills()
             if path == "/api/experiments" or path.startswith("/api/experiments/"):
                 return self._handle_experiments(path, "POST")
+            if path == "/api/cli/engines/install":
+                from services import cli_engines
+                eid = str(self._body().get("engine_id") or "").strip()
+                res = cli_engines.install_engine(eid)
+                return self._json(res, 200 if res.get("ok") else 400)
             if path == "/api/databases":
                 self._handle_databases()
             elif path == "/api/chat/stop":

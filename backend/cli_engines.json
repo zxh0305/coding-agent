@@ -1,0 +1,37 @@
+{
+  "engines": [
+    {
+      "id": "claude",
+      "name": "Claude Code",
+      "binary": "claude",
+      "api_format": "anthropic",
+      "npm_package": "@anthropic-ai/claude-code",
+      "version_args": ["--version"],
+      "supports_mcp": true,
+      "supports_resume": true,
+      "description": "Anthropic 官方 Agent CLI，直连本系统 anthropic 协议供应商（如 maiya生产/测试）并自动挂载本地 MCP 数据库工作台"
+    },
+    {
+      "id": "codex",
+      "name": "Codex CLI",
+      "binary": "codex",
+      "api_format": "openai",
+      "npm_package": "@openai/codex",
+      "version_args": ["--version"],
+      "supports_mcp": true,
+      "supports_resume": true,
+      "description": "OpenAI 官方 Agent CLI，直连本系统 openai 协议供应商（如 DeepSeek）并自动挂载本地 MCP 数据库工作台"
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini CLI",
+      "binary": "gemini",
+      "api_format": "openai",
+      "npm_package": "@google/gemini-cli",
+      "version_args": ["--version"],
+      "supports_mcp": true,
+      "supports_resume": false,
+      "description": "Google Gemini CLI，新设备未安装时静默降级，支持一键安装到项目隔离目录 .cli-tools/"
+    }
+  ]
+}
