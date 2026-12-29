@@ -158,6 +158,7 @@
             <div class="db2-editor-wrap" id="db-sql-editor">
               <textarea id="db-sql" class="db2-sql-textarea" aria-label="SQL 查询" spellcheck="false" placeholder="输入 SQL（按 ⌘+Enter 执行，支持表名/字段自动补全）"></textarea>
             </div>
+            <div id="db2-sql-resizer" class="db2-sql-resizer" title="上下拖动调整 SQL 编辑器与结果区高度" role="separator" aria-orientation="horizontal"></div>
             <div class="db2-sql-res-head">
               <span id="db2-sql-status" class="db2-muted" role="status">按 ⌘+Enter 或点击「运行」执行查询</span>
               <div class="db2-foot-acts">
@@ -313,6 +314,7 @@
   let activeTab = 'sql', sqlSubTab = 'snippets', search = '', searchTimer = null;
   let lastGridData = null, lastSqlData = null, lastDdl = '', selectedCell = null;
   let lastSqlMeta = { sql: '', title: '' };
+  let sqlSideUserToggled = false;
 
   const key = () => JSON.stringify([typeof authToken !== 'undefined' ? authToken : '']);
   const valid = v => dialog.open && context && context.key === key() && (v === undefined || v === generation);
@@ -619,10 +621,12 @@
   function positionConnPop() {
     const pop = el('db2-conn-pop');
     const btn = el('db2-switcher-btn');
+    const side = dialog.querySelector('.db2-sidebar');
     if (!pop || !btn || pop.classList.contains('hidden')) return;
     const dlgRect = dialog.getBoundingClientRect();
     const swRect = btn.getBoundingClientRect();
-    const popW = Math.min(316, Math.max(220, dlgRect.width - 20));
+    const sideW = side ? side.getBoundingClientRect().width : 268;
+    const popW = Math.min(Math.max(228, Math.round(sideW - 20)), Math.max(220, dlgRect.width - 20));
     pop.style.width = `${popW}px`;
     const left = Math.max(10, Math.min(swRect.left - dlgRect.left, dlgRect.width - popW - 10));
     const top = Math.max(10, swRect.bottom - dlgRect.top + 6);
@@ -730,19 +734,11 @@
       row.innerHTML = `
         <button type="button" class="db2-ti-star ${fav ? 'is-fav' : ''}" title="${fav ? '取消常用' : '设为常用'}" aria-label="${fav ? '取消常用' : '设为常用'}">${fav ? '★' : '☆'}</button>
         <span class="db2-ti-name">${escHtml(item.name)}</span>
-        ${rowsTxt ? `<span class="db2-ti-rows">${rowsTxt}</span>` : ''}
-        <button type="button" class="db2-ti-schema" title="查看表结构">结构</button>`;
+        ${rowsTxt ? `<span class="db2-ti-rows">${rowsTxt}</span>` : ''}`;
       row.querySelector('.db2-ti-star').onclick = e => {
         e.stopPropagation();
         toggleFavTable(id, item.name);
         renderTableRows();
-      };
-      row.querySelector('.db2-ti-schema').onclick = e => {
-        e.stopPropagation();
-        selectedTable = item.name;
-        rowPage = 0; lastGridData = null; el('db2-where').value = '';
-        syncTabLabels(); renderTableRows();
-        switchTab('schema'); void run(viewSchema);
       };
       row.onclick = () => {
         selectedTable = item.name;
@@ -889,6 +885,10 @@
     const q = (el('db2-side-search').value || '').trim().toLowerCase();
     el('db2-sn-count').textContent = snippets.length;
     el('db2-hi-count').textContent = userHistory.length;
+    el('db2-toggle-side').textContent = `★ 常用 / 历史 (${snippets.length + userHistory.length})`;
+    if (!sqlSideUserToggled) {
+      el('db2-sql-side').classList.toggle('hidden', snippets.length === 0 && userHistory.length === 0);
+    }
     el('db2-new-snippet').classList.toggle('hidden', sqlSubTab !== 'snippets');
     el('db2-clear-history').classList.toggle('hidden', sqlSubTab !== 'history');
 
@@ -1206,6 +1206,7 @@
 
   function open() {
     generation++; statusRevision++; connectionStates = {};
+    sqlSideUserToggled = false;
     context = { key: key(), workspace: 'global' };
     try { preferredConnection = localStorage.getItem('database-last-' + (typeof who !== 'undefined' ? who : 'u')); } catch {}
     sqlCatalog.clear(); sqlColumnCache.clear(); sqlColumnPending.clear();
@@ -1284,7 +1285,44 @@
     dialog.querySelectorAll('.db2-seg-btn').forEach(x => x.classList.toggle('active', x.dataset.sub === sqlSubTab));
     renderSqlSide();
   }));
-  el('db2-toggle-side').onclick = () => el('db2-sql-side').classList.toggle('hidden');
+  el('db2-toggle-side').onclick = () => {
+    sqlSideUserToggled = true;
+    el('db2-sql-side').classList.toggle('hidden');
+  };
+  // SQL 编辑器高度拖拽（持久化到 localStorage）
+  const SQL_H_KEY = 'db2_sql_editor_h_v1';
+  const sqlEditorBox = el('db-sql-editor');
+  const sqlResizer = el('db2-sql-resizer');
+  try {
+    const savedH = Number(localStorage.getItem(SQL_H_KEY));
+    if (savedH >= 110 && savedH <= 440 && sqlEditorBox) sqlEditorBox.style.height = `${savedH}px`;
+  } catch {}
+  if (sqlResizer && sqlEditorBox) {
+    let draggingSql = false, sqlStartY = 0, sqlStartH = 0;
+    sqlResizer.addEventListener('pointerdown', e => {
+      draggingSql = true;
+      sqlStartY = e.clientY;
+      sqlStartH = sqlEditorBox.getBoundingClientRect().height;
+      sqlResizer.setPointerCapture?.(e.pointerId);
+      document.body.style.cursor = 'row-resize';
+      e.preventDefault();
+    });
+    sqlResizer.addEventListener('pointermove', e => {
+      if (!draggingSql) return;
+      const paneH = el('db2-pane-sql')?.getBoundingClientRect().height || 560;
+      const maxH = Math.min(440, Math.max(220, Math.round(paneH - 180)));
+      const nextH = Math.max(110, Math.min(maxH, Math.round(sqlStartH + (e.clientY - sqlStartY))));
+      sqlEditorBox.style.height = `${nextH}px`;
+    });
+    const endSqlDrag = () => {
+      if (!draggingSql) return;
+      draggingSql = false;
+      document.body.style.cursor = '';
+      try { localStorage.setItem(SQL_H_KEY, String(Math.round(sqlEditorBox.getBoundingClientRect().height))); } catch {}
+    };
+    sqlResizer.addEventListener('pointerup', endSqlDrag);
+    sqlResizer.addEventListener('pointercancel', endSqlDrag);
+  }
   el('db2-side-search').oninput = renderSqlSide;
 
   el('db-list').onchange = () => {

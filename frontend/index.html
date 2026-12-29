@@ -26,7 +26,7 @@
   <script>Icons.mount();</script>
   <link rel="stylesheet" href="style.css?v=20261228-g">
   <!-- 设计系统（2026-12 前端重做）：令牌层 + 组件视觉，必须加载在 style.css 之后 -->
-  <link rel="stylesheet" href="theme.css?v=20261229-redesign3">
+  <link rel="stylesheet" href="theme.css?v=20261229-redesign6">
   <link rel="stylesheet" href="vendor/xterm/xterm.css">
   <!-- highlight.js 主题（代码块高亮配色，配合 .md-pre 的深色底）。
        marked / DOMPurify / hljs 三个库 vendor 在 vendor/，任一缺失时
@@ -172,6 +172,7 @@
             <div id="stat-bar" class="stat-bar hidden">
               <button class="stat-seg" id="stat-seg-ctx" title="查看上下文容量"><span class="stat-ico"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-circle-dashed"/></svg></span><span id="stat-ctx-label">—</span></button>
             </div>
+            <span class="toolbar-sep" aria-hidden="true"></span>
             <button id="engine-chip" class="chip" type="button" title="切换执行引擎（内置 Agent / Claude Code / Codex / 双路交叉会诊）"><svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span id="engine-label">内置</span></button>
             <button id="model-chip" class="chip" type="button" title="切换模型 / 管理模型"><svg class="ico" aria-hidden="true"><use href="#i-cpu"/></svg><span id="model-label">模型</span></button>
           </div>
@@ -704,7 +705,7 @@
     <p id="sp-status" role="status"></p>
   </div>
   <dialog id="skills-dialog" class="skills-dialog" aria-labelledby="skills-title">
-    <header class="sk-head"><div><h2 id="skills-title"><svg class="ico" width="16" height="16" aria-hidden="true"><use href="#i-sparkles"/></svg> 我的技能</h2><p>把常用的工作方法保存下来，选择后随下一条消息使用。</p></div><button id="sk-close" type="button" aria-label="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button></header>
+    <header class="sk-head"><div><h2 id="skills-title">技能库管理</h2><p>跨项目或当前项目可复用指令 · SKILL.md</p></div><button id="sk-close" type="button" aria-label="关闭"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-x"/></svg></button></header>
     <div class="sk-layout">
       <aside class="sk-side"><div class="sk-actions"><button id="sk-new" type="button"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-plus"/></svg> 新建</button><button id="sk-import" type="button"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-upload"/></svg> 导入 .md</button><input id="sk-file" type="file" accept=".md,text/markdown,text/plain" hidden></div><input id="sk-search" placeholder="搜索技能…" aria-label="搜索技能"><div id="sk-list"></div></aside>
       <section class="sk-editor"><div id="sk-empty"><h3>让常用方法随手可用</h3><p>新建一个技能，写下希望助手遵循的步骤、输出格式和注意事项。也可以导入已有的 SKILL.md。</p><button id="sk-example" type="button">从“代码审查”示例开始</button></div>
@@ -752,20 +753,21 @@
   <script src="turn_checks.js?v=20261225-d"></script>
   <script src="image_editor.js?v=20261225-d"></script>
   <script src="server_queue.js?v=20261226-b"></script>
-  <script src="conversation_inputs.js?v=20261226-b"></script>
-  <script src="app.js?v=20261229-redesign2"></script>
+  <script src="supplement_parser.js?v=20261229-redesign6"></script>
+  <script src="conversation_inputs.js?v=20261229-redesign6"></script>
+  <script src="app.js?v=20261229-redesign4"></script>
   <script src="dual_board.js?v=20261229-dual2"></script>
   <script src="cli_engines.js?v=20261229-dual3"></script>
   <script src="model_center.js?v=20261229-cli1"></script>
   <script src="browser_view.js?v=20261228-g"></script>
   <script src="skills_state.js?v=20261225-d"></script>
-  <script src="skills_view.js?v=20261229-redesign2"></script>
+  <script src="skills_view.js?v=20261229-redesign4"></script>
   <script src="project_context_view.js?v=20261228-a"></script>
   <script src="experiments_view.js?v=20261225-d"></script>
   <script src="experiments.js?v=20261225-d"></script>
 <script src="sql_completion.js?v=20261225-d"></script>
 <script src="sql_completion_ui.js?v=20261225-d"></script>
-<script src="databases.js?v=20261229-redesign2"></script>
+<script src="databases.js?v=20261229-redesign4"></script>
 <script src="vendor/xterm/xterm.js"></script>
 <script src="vendor/xterm/addon-fit.js"></script>
 <script src="side_pane.js?v=20261225-s"></script>

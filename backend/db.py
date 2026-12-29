@@ -1853,24 +1853,27 @@ def list_attachments(sid: str) -> list[dict]:
 
 
 def list_session_folder_attachments(sid: str) -> list[dict]:
-    """从会话历史消息中提取附带的本机文件夹引用（供附件浮窗展示与查看）。"""
+    """从会话历史消息及回合补充（turn_inputs）中提取附带的本机文件夹引用（供附件浮窗展示与查看）。"""
     import re as _re
-    rows = []
     with _conn() as c:
         rows = c.execute(
             "SELECT content FROM messages WHERE session_id=? AND role='user' ORDER BY ord DESC",
             (sid,),
         ).fetchall()
+        input_rows = c.execute(
+            "SELECT content_json FROM turn_inputs WHERE session_id=? AND content_json IS NOT NULL ORDER BY created DESC",
+            (sid,),
+        ).fetchall()
     seen: set[str] = set()
     out: list[dict] = []
     pat = _re.compile(r"### 附件文件夹：([^\r\n]+)")
-    for (raw,) in rows:
-        try:
-            msg = json.loads(raw)
-        except Exception:
-            continue
-        content = msg.get("content")
-        parts = [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"] if isinstance(content, list) else ([content] if isinstance(content, str) else [])
+
+    def _collect_from_content(content):
+        parts = (
+            [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"]
+            if isinstance(content, list)
+            else ([content] if isinstance(content, str) else [])
+        )
         for txt in parts:
             for m in pat.finditer(txt):
                 folder_p = m.group(1).strip()
@@ -1899,6 +1902,19 @@ def list_session_folder_attachments(sid: str) -> list[dict]:
                     "mtime": mtime,
                     "exists": exists,
                 })
+
+    for (raw,) in rows:
+        try:
+            msg = json.loads(raw)
+        except Exception:
+            continue
+        _collect_from_content(msg.get("content"))
+    for (raw,) in input_rows:
+        try:
+            content = json.loads(raw)
+        except Exception:
+            continue
+        _collect_from_content(content)
     return out
 
 

@@ -176,3 +176,26 @@ class TurnInputApiTest(ApiTestBase):
         joined=" ".join(p.get("text","") for p in content if isinstance(p,dict))
         self.assertIn("read_attachment",joined)
         self.assertIn(str(folder),joined)
+
+    def test_accepted_folder_only_steer_is_whitelisted_for_preview(self):
+        db.save_messages("s1",[{"role":"user","content":"original","_mid":"root"}],{})
+        db.turn_started("s1","root");inputs.TurnInputs("s1","root")
+        folder=Path(self.tmp)/"steer_docs";folder.mkdir(exist_ok=True)
+        (folder/"demo.txt").write_text("hello from steer folder",encoding="utf-8")
+        body={
+            "user_mid":"root",
+            "nonce":"steer-folder-only",
+            "message":"",
+            "attachments":[{"kind":"folder","name":"steer_docs","path":str(folder),"data":""}],
+        }
+        code,res=self.call("POST","/api/sessions/s1/inputs",body)
+        self.assertEqual(code,200,res)
+        saved_items=inputs.list_inputs("s1","root")
+        self.assertEqual(len(saved_items),1)
+        self.assertEqual(saved_items[0]["state"],"accepted")
+        listed=db.list_session_folder_attachments("s1")
+        self.assertTrue(any(it["path"]==str(folder) for it in listed),listed)
+        tree=db.browse_session_folder("s1",str(folder))
+        self.assertTrue(any(f["rel"]=="demo.txt" for f in tree["files"]),tree)
+        detail=db.browse_session_folder("s1",str(folder),rel_file="demo.txt")
+        self.assertEqual(detail["content"],"hello from steer folder")

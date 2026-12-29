@@ -199,6 +199,28 @@ window.ConversationInputsUI = (() => {
     if(!user || !message.supplements?.length)return;
     renderSupplements(user,message.supplements);
   }
+  function parseSupplementContent(item) {
+    if (window.SupplementParser && typeof window.SupplementParser.parseSupplementContent === "function") {
+      return window.SupplementParser.parseSupplementContent(item);
+    }
+    return { text: String(item?.text || "").trim(), atts: [] };
+  }
+
+  async function openSuppAttachment(att) {
+    if (typeof loadAttachments === "function") await loadAttachments();
+    const pop = document.getElementById("attach-pop");
+    if (pop && pop.classList.contains("hidden") && typeof toggleAttachPop === "function") {
+      toggleAttachPop();
+    } else if (typeof renderAttachList === "function") {
+      renderAttachList();
+    }
+    if (att.kind === "folder") {
+      if (att.path && typeof openFolderAttachment === "function") openFolderAttachment(att.path);
+    } else {
+      if (typeof openAttachment === "function") openAttachment(att.name);
+    }
+  }
+
   function renderSupplements(user,items) {
     const group=user.closest(".msg-group") || user;
     // user 气泡本身就是 .msg-group（还没包动作条）：组上的 is-user 决定对齐，
@@ -206,28 +228,113 @@ window.ConversationInputsUI = (() => {
     group.classList.add("is-user");
     let list=group.querySelector(".turn-input-list");
     if(!list){list=document.createElement("div");list.className="turn-input-list";group.append(list);}
-    const opened=new Set([...list.querySelectorAll("details[open]")].map(node=>node.dataset.supplementId));
+    const expanded=new Set([...list.querySelectorAll(".supplement-item.is-expanded")].map(node=>node.dataset.supplementId));
     list.replaceChildren();
+    const iconSvg=(name,size)=>(typeof Icons!=="undefined" && Icons.svg && Icons.has(name) ? Icons.svg(name,size) : "");
+
     for(const item of items){
-      const detail=document.createElement("details");detail.dataset.supplementId=item.id;detail.open=opened.has(item.id);
-      detail.classList.add("supplement-item",`st-${item.state}`);
-      const summary=document.createElement("summary");
-      // 折叠态只有一行：▸ 补充 [状态胶囊] 正文预览（CSS 单行省略，不按字数截，
-      // 免得宽屏浪费空间/窄屏反而溢出）。点开才出全文与引用/复制按钮。
-      const tag=document.createElement("span");tag.className="supp-tag";tag.textContent="补充";
+      const parsed=parseSupplementContent(item);
+      const card=document.createElement("div");
+      card.dataset.supplementId=item.id;
+      card.className=`supplement-item st-${item.state}`+(expanded.has(item.id) ? " is-expanded" : "");
+
+      // 头部：↳ 补充 + 状态徽标 + 悬停图标复制按钮（仅纯文本/带正文补充显示）
+      const head=document.createElement("div");head.className="supp-head";
+      const headL=document.createElement("div");headL.className="supp-head-l";
+      const tag=document.createElement("span");tag.className="supp-tag";tag.textContent="↳ 补充";
       const state=document.createElement("span");state.className="supp-state";
       state.textContent={accepted:"等待纳入",applied:"已纳入",expired:"未纳入"}[item.state] || item.state;
       state.title={accepted:"已收到，将在下一次模型请求前纳入",applied:"已纳入本次任务的上下文",
         expired:"任务结束或中断，本条补充未被采用"}[item.state] || "";
-      const preview=document.createElement("span");preview.className="supp-text";
-      preview.textContent=item.text.replace(/\s+/g," ").trim();
-      summary.append(tag,state,preview);
-      const text=document.createElement("p");text.textContent=item.text;
-      detail.append(summary,text);
-      for(const reference of item.references || [])detail.append(referenceButton(reference));
-      const copy=document.createElement("button");copy.type="button";copy.textContent="复制补充";
-      copy.onclick=async()=>toast(await copyText(item.text) ? "已复制补充内容" : "复制失败");
-      detail.append(copy);list.append(detail);
+      headL.append(tag,state);
+      head.append(headL);
+
+      if(parsed.text){
+        const copy=document.createElement("button");copy.type="button";copy.className="supp-copy-btn";
+        copy.title="复制补充内容";copy.setAttribute("aria-label","复制补充内容");
+        const copyIco=iconSvg("copy",13);
+        if(copyIco) copy.innerHTML=copyIco; else copy.textContent="复制";
+        copy.onclick=async(e)=>{
+          e.stopPropagation();
+          toast(await copyText(parsed.text) ? "已复制补充内容" : "复制失败");
+        };
+        head.append(copy);
+      }
+      card.append(head);
+
+      // 正文（长文本自动折叠至 5 行，可展开全文）
+      if(parsed.text){
+        const prose=document.createElement("div");
+        prose.className="supp-prose";
+        prose.textContent=parsed.text;
+        const needClamp=parsed.text.length>240 || parsed.text.split("\n").length>6;
+        if(needClamp && !expanded.has(item.id)) prose.classList.add("is-clamped");
+        card.append(prose);
+        if(needClamp){
+          const more=document.createElement("button");more.type="button";more.className="supp-more-btn";
+          more.textContent=expanded.has(item.id) ? "收起" : "展开全文";
+          more.onclick=(e)=>{
+            e.stopPropagation();
+            const isExp=card.classList.toggle("is-expanded");
+            prose.classList.toggle("is-clamped",!isExp);
+            more.textContent=isExp ? "收起" : "展开全文";
+          };
+          card.append(more);
+        }
+      }
+
+      // 图片缩略图（点击进灯箱大图预览）
+      const imgs=parsed.atts.filter(a=>a.kind==="image" && a.preview);
+      if(imgs.length){
+        const sources=imgs.map(a=>a.preview);
+        const media=document.createElement("div");media.className="supp-media";
+        imgs.forEach((a,idx)=>{
+          const img=document.createElement("img");
+          img.className="supp-img clickable";
+          img.src=a.preview;
+          img.alt="补充图片";
+          img.loading="lazy";
+          img.onclick=(e)=>{
+            e.stopPropagation();
+            if(typeof openLightbox==="function") openLightbox(a.preview,sources,idx);
+          };
+          media.append(img);
+        });
+        card.append(media);
+      }
+
+      // 文件与文件夹芯片（点击直接打开会话附件浮窗预览）
+      const fileAtts=parsed.atts.filter(a=>a.kind!=="image");
+      if(fileAtts.length){
+        const attBox=document.createElement("div");attBox.className="supp-atts";
+        for(const a of fileAtts){
+          const btn=document.createElement("button");
+          btn.type="button";
+          btn.className="att-file clickable supp-att-chip";
+          const ico=iconSvg(a.kind==="folder" ? "folder" : "file-text",13);
+          const lbl=document.createElement("span");lbl.textContent=a.name;
+          if(ico) btn.innerHTML=ico;
+          btn.append(lbl);
+          if(a.kind==="folder"){
+            btn.title=a.path ? `点击查看文件夹：${a.path}` : "点击查看文件夹";
+          } else {
+            btn.title="点击查看附件";
+          }
+          btn.onclick=(e)=>{
+            e.stopPropagation();
+            void openSuppAttachment(a);
+          };
+          attBox.append(btn);
+        }
+        card.append(attBox);
+      }
+
+      if(item.references?.length){
+        const refs=document.createElement("div");refs.className="supp-refs";
+        for(const reference of item.references) refs.append(referenceButton(reference));
+        card.append(refs);
+      }
+      list.append(card);
     }
   }
   async function refresh() {

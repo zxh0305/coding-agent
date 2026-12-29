@@ -970,9 +970,9 @@ function rebuildRail() {
   railEl.innerHTML = "";
   railTicks = [];
   if (railPopEl) railPopEl.classList.remove("visible");
-  if (!railItems.length) { railEl.classList.add("hidden"); return; }
-  railEl.classList.remove("hidden");
   const nodes = buildRailNodes(railItems);
+  if (nodes.length < 2) { railEl.classList.add("hidden"); return; }
+  railEl.classList.remove("hidden");
   const hasDays = nodes.some(n => n.kind === "day");
   let sepAdded = false;
   const frag = document.createDocumentFragment();
