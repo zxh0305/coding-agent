@@ -6214,11 +6214,16 @@ html[data-theme="dark"] .task.active {
   display: grid;
   grid-template-columns: 44% 56%;
   flex: 1 1 auto;
+  height: 410px;
   min-height: 300px;
   max-height: 410px;
   overflow: hidden;
 }
-.sp-list {
+#sp-list.sp-list {
+  height: 100%;
+  max-height: none;
+  min-height: 0;
+  margin-top: 0;
   overflow-y: auto;
   padding: 8px 8px 14px;
   border-right: 1px solid var(--line);
@@ -6319,7 +6324,9 @@ html[data-theme="dark"] .task.active {
   white-space: nowrap;
   line-height: 1.4 !important;
 }
-.sp-detail-pane {
+#sp-detail.sp-detail-pane {
+  height: 100%;
+  min-height: 0;
   overflow-y: auto;
   padding: 14px 16px;
   display: flex;
@@ -6386,16 +6393,16 @@ html[data-theme="dark"] .task.active {
   line-height: 1.5;
   color: var(--fg-2);
 }
-.sp-detail-pane .spd-section {
+#sp-detail.sp-detail-pane .spd-section {
   margin: 0 !important;
 }
-.sp-detail-pane .spd-label {
+#sp-detail.sp-detail-pane .spd-label {
   font-size: 11.5px;
   font-weight: 550;
   color: var(--fg-3);
   margin-bottom: 5px;
 }
-.sp-detail-pane .spd-seg {
+#sp-detail.sp-detail-pane .spd-seg {
   display: grid !important;
   grid-template-columns: repeat(3, 1fr);
   width: 100%;
@@ -6405,7 +6412,7 @@ html[data-theme="dark"] .task.active {
   background: var(--fill-soft);
   border: 1px solid var(--line);
 }
-.sp-detail-pane .spd-seg-btn {
+#sp-detail.sp-detail-pane .spd-seg-btn {
   padding: 5px 6px !important;
   border-radius: 6px;
   font-size: 12px;
@@ -6415,16 +6422,17 @@ html[data-theme="dark"] .task.active {
   border: 0;
   cursor: pointer;
 }
-.sp-detail-pane .spd-seg-btn[aria-checked="true"] {
+#sp-detail.sp-detail-pane .spd-seg-btn[aria-checked="true"] {
   background: var(--panel-c);
   color: var(--fg);
   font-weight: 600;
   box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
 }
-.spd-check {
+#sp-detail.sp-detail-pane .spd-check {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  margin: 0;
   font-size: 12px;
   color: var(--fg-2);
   cursor: pointer;
@@ -6449,47 +6457,54 @@ html[data-theme="dark"] .task.active {
   font-weight: 600;
   cursor: pointer;
 }
-.sp-detail-pane .sp-instruction {
+#sp-detail.sp-detail-pane .sp-instruction {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
-  min-height: 88px;
+  min-height: 96px;
   margin: 0 !important;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--canvas);
   overflow: hidden;
 }
-.sp-detail-pane .sp-instruction-heading {
+#sp-detail.sp-detail-pane .sp-instruction-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  margin: 0;
   padding: 6px 10px;
   border-bottom: 1px solid var(--line);
   font-size: 11px;
   color: var(--fg-3);
+  flex: none;
 }
-.sp-detail-pane .sp-instruction pre {
+#sp-detail.sp-detail-pane .sp-instruction pre {
   margin: 0;
-  padding: 8px 10px;
+  padding: 9px 11px;
   flex: 1;
-  max-height: 168px;
+  min-height: 0;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
   overflow-y: auto;
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 11.5px;
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--fg-2);
   background: transparent;
 }
-.sp-detail-pane .sp-detail-actions {
+#sp-detail.sp-detail-pane .sp-detail-actions {
   margin-top: auto;
   padding-top: 8px;
   border-top: 1px solid var(--line);
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex: none;
 }
 .spd-ro-hint {
   font-size: 11px;
@@ -6499,33 +6514,40 @@ html[data-theme="dark"] .task.active {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: none;
 }
-.skill-picker .spd-act-btns button {
-  padding: 4px 10px;
+#sp-detail.sp-detail-pane .sp-detail-actions .spd-act-btns button {
+  flex: none;
+  min-width: 0;
+  padding: 5px 12px;
   border-radius: 7px;
   border: 1px solid var(--line-2);
   background: var(--panel-c);
   color: var(--fg-2);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
 }
-.skill-picker .spd-act-btns button:hover {
+#sp-detail.sp-detail-pane .sp-detail-actions .spd-act-btns button:hover {
   background: var(--fill-hover);
   color: var(--fg);
 }
-.skill-picker .spd-act-btns button.spd-btn-edit {
-  background: var(--fg);
-  border-color: var(--fg);
-  color: var(--canvas);
+#sp-detail.sp-detail-pane .sp-detail-actions .spd-act-btns button.spd-btn-edit {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
   font-weight: 550;
 }
-.skill-picker .spd-act-btns button.spd-btn-edit:hover {
-  opacity: 0.9;
+#sp-detail.sp-detail-pane .sp-detail-actions .spd-act-btns button.spd-btn-edit:hover {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
+  color: var(--on-primary);
 }
 .skill-picker footer {
   display: flex !important;
   align-items: center;
   justify-content: space-between;
+  margin-top: 0 !important;
   padding: 8px 14px !important;
   border-top: 1px solid var(--line);
   background: var(--fill-soft);
@@ -6575,9 +6597,12 @@ html[data-theme="dark"] .task.active {
 @media (max-width: 680px) {
   .sp-split {
     grid-template-columns: 1fr;
+    height: auto;
   }
-  .sp-list {
+  #sp-list.sp-list {
     border-right: 0;
+    height: auto;
+    max-height: 300px;
   }
   .sp-kbd-hint {
     display: none;
@@ -6871,14 +6896,14 @@ html[data-theme="dark"] .task.active {
 
 /* 深色模式：分段控制器高对比度激活态 */
 html[data-theme="dark"] .user-pop .up-theme,
-html[data-theme="dark"] .sp-detail-pane .spd-seg,
+html[data-theme="dark"] #sp-detail.sp-detail-pane .spd-seg,
 html[data-theme="dark"] .db2-tree-seg {
   background: var(--canvas) !important;
   border-color: var(--line-2);
 }
 html[data-theme="dark"] .user-pop .up-theme-opt.active,
 html[data-theme="dark"] .skill-picker .sp-cat-btn.active,
-html[data-theme="dark"] .sp-detail-pane .spd-seg-btn[aria-checked="true"],
+html[data-theme="dark"] #sp-detail.sp-detail-pane .spd-seg-btn[aria-checked="true"],
 html[data-theme="dark"] .db2-tf-btn.active {
   background: color-mix(in srgb, var(--fg) 14%, var(--panel-c)) !important;
   color: var(--fg) !important;
